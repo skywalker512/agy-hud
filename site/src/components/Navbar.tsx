@@ -66,28 +66,22 @@ export function Navbar({
           <nav aria-label="Primary" class="hidden items-center gap-1 md:flex">
             <a
               href="#overview"
-              class="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+              class="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] no-underline transition-colors hover:text-[var(--fg)]"
             >
               {copy.nav.overview}
             </a>
             <a
               href="./pulse/"
-              class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--fg)] transition-colors hover:bg-[var(--surface)]"
+              class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--fg)] no-underline transition-colors hover:bg-[var(--surface)]"
             >
               <span class="h-1.5 w-1.5 rounded-full bg-[var(--seg-cache)]" />
               <span>{copy.nav.pulse}</span>
             </a>
             <a
-              href="#credits"
-              class="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-            >
-              {copy.nav.credits}
-            </a>
-            <a
               href={guideHref}
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] no-underline transition-colors hover:text-[var(--fg)]"
             >
               <span>{copy.nav.docs}</span>
               <IconArrowUpRight size={12} class="text-[var(--faint)]" />
@@ -101,7 +95,7 @@ export function Navbar({
             class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)] md:hidden"
           >
             <span class="h-1.5 w-1.5 rounded-full bg-[var(--seg-cache)]" />
-            <span>Pulse</span>
+            <span>{copy.nav.pulse}</span>
           </a>
           <ThemePicker
             locale={locale}
@@ -127,10 +121,17 @@ export function Navbar({
             href="https://github.com/skywalker512/agy-hud"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)]"
+            aria-label="GitHub"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)]"
           >
             <IconGitHub size={14} />
-            <span class="hidden sm:inline">{copy.nav.github}</span>
+          </a>
+
+          <a
+            href="#install"
+            class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-white no-underline transition-opacity hover:opacity-90 sm:inline-flex"
+          >
+            {copy.nav.install}
           </a>
         </div>
       </div>

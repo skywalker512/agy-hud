@@ -16,6 +16,7 @@ import { QuotaRulesCard } from './QuotaRulesCard';
 import { SpendGrid } from './SpendGrid';
 
 interface AccountTabProps {
+  view: 'quota' | 'insights';
   snap: StatsSnapshot | null;
   t: Translations;
   updateStatus: UpdateStatusResponse | null;
@@ -45,6 +46,7 @@ function detectWindowsClient(): boolean {
 }
 
 export function AccountTab({
+  view,
   snap,
   t,
   updateStatus,
@@ -64,6 +66,7 @@ export function AccountTab({
 }: AccountTabProps) {
   const [copiedCli, setCopiedCli] = useState(false);
   const [copyCliErr, setCopyCliErr] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [quotaFeedback, setQuotaFeedback] = useState<'none' | 'ok' | 'error'>('none');
   const [dismissedVer, setDismissedVer] = useState<string>(() => {
     try {
@@ -164,14 +167,35 @@ export function AccountTab({
     cliTimerRef.current = setTimeout(() => setCopiedCli(false), 1100);
   };
 
+  const showUpdateDetails = Boolean(
+    updatesOpen || highlightUpdates || isAvailable || updateApplying || isApplied || effectiveError,
+  );
+
+  if (view === 'insights') {
+    return (
+      <section id="tab-insights" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
+        <GeminiPulseCard
+          pulse={snap?.geminiPulse}
+          refreshing={pulseRefreshing}
+          onRefresh={onRefreshPulse}
+          onToggleEnabled={onTogglePulse}
+          t={t}
+        />
+        <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
+        <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
+      </section>
+    );
+  }
+
   return (
-    <section id="tab-account" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
+    <section id="tab-quota" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
       {isAvailable && latestVer && dismissedVer !== latestVer && (
         <div className="hud-card !py-2 !px-2.5 flex items-center justify-between gap-2 border-hud-accent/40 bg-tint-accent">
           <button
             type="button"
             className="flex items-center gap-1.5 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer font-hud text-[11px] font-semibold text-hud-accent-ink truncate"
             onClick={() => {
+              setUpdatesOpen(true);
               document.getElementById('plugin-updates-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }}
           >
@@ -262,23 +286,17 @@ export function AccountTab({
         </div>
       </section>
 
-      <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
-      <GeminiPulseCard
-        pulse={snap?.geminiPulse}
-        refreshing={pulseRefreshing}
-        onRefresh={onRefreshPulse}
-        onToggleEnabled={onTogglePulse}
-        t={t}
-      />
       <QuotaRulesCard quota={q} t={t} />
-      <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
 
-      {/* Compact Plugin & Updates Card */}
+      {/* Compact Collapsible Plugin & Updates Bar (expands on demand or when update/error is active) */}
       <section
         id="plugin-updates-card"
-        className={`hud-card${highlightUpdates ? ' is-jump-highlight' : ''}`}
+        className={`hud-card !py-2${highlightUpdates ? ' is-jump-highlight' : ''}`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none"
+          onClick={() => setUpdatesOpen((v) => !v)}
+        >
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span className="card-k">{t.updateCardTitle}</span>
             <span className="inline-flex items-center px-1.5 py-[1px] rounded-full font-hud-mono text-[10px] font-semibold text-hud-fg bg-hud-surface-2 tabular-nums">
@@ -293,7 +311,7 @@ export function AccountTab({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
             {checkedClock && (
               <span className="font-hud-mono text-[9.5px] text-hud-muted tabular-nums">
                 {t.updateLastChecked(checkedClock)}
@@ -302,14 +320,18 @@ export function AccountTab({
             <button
               type="button"
               disabled={updateChecking || updateApplying}
-              className="hud-btn !py-[2.5px] !px-2 !text-[10px]"
-              onClick={() => void onCheckUpdates(true)}
+              className="hud-btn !py-[2px] !px-2 !text-[10px]"
+              onClick={() => {
+                setUpdatesOpen(true);
+                void onCheckUpdates(true);
+              }}
             >
               {updateChecking ? t.updateBtnChecking : t.updateBtnCheck}
             </button>
           </div>
         </div>
 
+        {showUpdateDetails && (
         <div className="l2-well mt-2 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
           {updateApplying ? (
             <div className="flex items-center gap-2 font-hud text-[11px] text-hud-accent-ink">
@@ -412,7 +434,38 @@ export function AccountTab({
               </button>
             </div>
           )}
+
+          {/* Low-frequency privacy toggle: Gemini Pulse external sync */}
+          <div className="pt-1.5 border-t border-hud-hairline flex flex-wrap items-center justify-between gap-2 font-hud text-[10px]">
+            <div className="min-w-0">
+              <div className="text-hud-fg-2 font-medium">
+                {t.lang === 'zh' ? 'Gemini 大盘外网同步' : 'Gemini Pulse External Sync'}
+              </div>
+              <div className="text-[9.5px] text-hud-muted">
+                {t.lang === 'zh'
+                  ? '经 agy-hud Worker 只读拉取大盘基线，不上传任何本机数据'
+                  : 'Read-only fetch via agy-hud Worker; zero local telemetry uploaded'}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={snap?.geminiPulse?.enabled !== false}
+              className={`px-2 py-[2px] rounded-full border font-hud text-[9.5px] cursor-pointer transition-colors shrink-0 ${
+                snap?.geminiPulse?.enabled !== false
+                  ? 'bg-tint-ok border-hud-ok/30 text-hud-ok font-semibold'
+                  : 'bg-hud-fill border-hud-hairline text-hud-muted'
+              }`}
+              data-tip={snap?.geminiPulse?.enabled !== false ? t.pulseDisableTip : t.pulseEnableTip}
+              onClick={() => onTogglePulse(snap?.geminiPulse?.enabled === false)}
+            >
+              {snap?.geminiPulse?.enabled !== false
+                ? t.lang === 'zh' ? '已开启' : 'Enabled'
+                : t.lang === 'zh' ? '纯离线' : 'Offline'}
+            </button>
+          </div>
         </div>
+        )}
       </section>
     </section>
   );

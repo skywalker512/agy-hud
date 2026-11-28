@@ -37,7 +37,74 @@ export const INTRADAY_BUCKET_MS = 5 * 60_000;
 export const INTRADAY_MAX_AGE_MS = 24 * 3_600_000;
 export const INTRADAY_MAX_POINTS = 288;
 
+export const PULSE_TTFT_THRESHOLDS = Object.freeze({
+  warnSec: 4.0,
+  badSec: 8.0,
+  degradedP50Sec: 9.0,
+  degradedP90Sec: 20.0,
+  outageUptimePct: 85,
+  degradedUptimePct: 98,
+  dualSourceHealthyTtftSec: 3.5,
+});
+
 export type PulseHealthStatus = 'ok' | 'degraded' | 'outage';
+
+export type PulseStatusReason =
+  | 'ok'
+  | 'gcp_incident'
+  | 'uptime_outage'
+  | 'uptime_degraded'
+  | 'provider_degraded'
+  | 'high_p50'
+  | 'high_p90'
+  | 'openrouter_routing';
+
+export interface PulseRouteInfo {
+  tag: string;
+  provider: string;
+  status: number;
+  uptime5mPct: number | null;
+  uptime30mPct: number | null;
+  uptime1dPct: number | null;
+  promptPricePerM: number | null;
+  completionPricePerM: number | null;
+  contextLength: number | null;
+}
+
+export interface GeminiVercelEndpointPulse {
+  provider: string;
+  providerSlug: string;
+  status: number;
+  p50TtftSec: number | null;
+  p95TtftSec: number | null;
+  p50Tps: number | null;
+  p95Tps: number | null;
+  uptime15mPct: number | null;
+  uptime1hPct: number | null;
+  uptime1dPct: number | null;
+}
+
+export interface GeminiSourcePulse {
+  p50TtftSec: number | null;
+  p90TtftSec?: number | null;
+  p95TtftSec?: number | null;
+  p50Tps: number | null;
+  p95Tps?: number | null;
+  uptime15mPct?: number | null;
+  uptime30mPct?: number | null;
+  uptime1hPct?: number | null;
+  uptime1dPct?: number | null;
+  cacheHitPct?: number | null;
+  windowMinutes: number;
+  primaryProvider: string;
+  degradedProviders?: string[];
+  endpoints?: GeminiVercelEndpointPulse[];
+}
+
+export interface GeminiModelSources {
+  openrouter?: GeminiSourcePulse | null;
+  vercel?: GeminiSourcePulse | null;
+}
 
 export interface GeminiEndpointPulse {
   endpointId: string;
@@ -87,6 +154,9 @@ export interface GeminiIntradayPoint {
   uptime5mPct?: number | null;
   uptime30mPct: number | null;
   requestCount30m?: number;
+  vercelTtftSec?: number | null;
+  vercelTps?: number | null;
+  vercelUptime1hPct?: number | null;
   byProvider?: Record<string, { ttft?: number | null; tps?: number | null; cache?: number | null }>;
 }
 
@@ -129,6 +199,7 @@ export interface OpenRouterEndpointsParsed {
   degradedProviders: string[];
   permaslugFallback: string | null;
   endpointCount: number;
+  routes: PulseRouteInfo[];
 }
 
 export function roundNum(v: number | null | undefined, digits = 2): number | null {
@@ -347,6 +418,11 @@ export function parseOpenRouterComparisonSeries(
     });
   }
 
+  // OpenRouter's uptime-comparison endpoint returns 11-31 days while other 7d curves return ~8 days;
+  // trim uptime to the latest 8 points so 7d charts align cleanly across metrics.
+  if (kind === 'uptime' && out.length > 8) {
+    return out.slice(-8);
+  }
   return out;
 }
 
@@ -551,6 +627,7 @@ export function parseOpenRouterEndpointsJson(raw: any): OpenRouterEndpointsParse
       degradedProviders: [],
       permaslugFallback: null,
       endpointCount: 0,
+      routes: [],
     };
   }
 
@@ -588,6 +665,25 @@ export function parseOpenRouterEndpointsJson(raw: any): OpenRouterEndpointsParse
     }
   }
 
+  const routes: PulseRouteInfo[] = eps.slice(0, 12).map((e: any) => {
+    const tag = String(e?.tag || e?.provider_name || 'provider').slice(0, 80);
+    const rawPrompt = e?.pricing?.prompt !== undefined ? Number(e.pricing.prompt) : NaN;
+    const rawComp = e?.pricing?.completion !== undefined ? Number(e.pricing.completion) : NaN;
+    return {
+      tag,
+      provider: normalizeProviderLabel(String(e?.provider_name || tag)),
+      status: typeof e?.status === 'number' && Number.isFinite(e.status) ? e.status : 0,
+      uptime5mPct: clampPct(e?.uptime_last_5m, 1),
+      uptime30mPct: clampPct(e?.uptime_last_30m, 1),
+      uptime1dPct: clampPct(e?.uptime_last_1d, 1),
+      promptPricePerM: Number.isFinite(rawPrompt) && rawPrompt >= 0 ? roundNum(rawPrompt * 1_000_000, 3) : null,
+      completionPricePerM: Number.isFinite(rawComp) && rawComp >= 0 ? roundNum(rawComp * 1_000_000, 2) : null,
+      contextLength: typeof e?.context_length === 'number' && Number.isFinite(e.context_length) && e.context_length > 0
+        ? Math.round(e.context_length)
+        : null,
+    };
+  });
+
   return {
     uptime5mPct: uptimes5m.length > 0 ? roundNum(Math.min(...uptimes5m), 1) : null,
     uptime30mPct: uptimes30m.length > 0 ? roundNum(Math.min(...uptimes30m), 1) : null,
@@ -595,6 +691,97 @@ export function parseOpenRouterEndpointsJson(raw: any): OpenRouterEndpointsParse
     degradedProviders,
     permaslugFallback,
     endpointCount: eps.length,
+    routes,
+  };
+}
+
+/**
+ * Parse Vercel AI Gateway `/v1/models/<slug>/endpoints` JSON (1h latency/throughput + 15m/1h/1d uptime).
+ * Handles nullable `latency_last_1h` / `throughput_last_1h` cleanly (e.g. `google` provider).
+ */
+export function parseVercelEndpointsJson(raw: any): GeminiSourcePulse | null {
+  const eps = Array.isArray(raw?.data?.endpoints) ? raw.data.endpoints : [];
+  if (!eps.length) return null;
+
+  const parsedEps: GeminiVercelEndpointPulse[] = [];
+  const up15s: number[] = [];
+  const up1hs: number[] = [];
+  const up1ds: number[] = [];
+  const degradedProviders: string[] = [];
+
+  for (const e of eps) {
+    if (!e || typeof e !== 'object') continue;
+    const slug = String(e.provider_name || e.name || '').trim().toLowerCase();
+    const provider = slug === 'vertex'
+      ? 'Google Vertex'
+      : slug === 'google'
+        ? 'Google AI'
+        : normalizeProviderLabel(String(e.provider_name || e.name || 'Provider'));
+    const status = typeof e.status === 'number' && Number.isFinite(e.status) ? e.status : 0;
+    const lat = e.latency_last_1h && typeof e.latency_last_1h === 'object' ? e.latency_last_1h : null;
+    const thr = e.throughput_last_1h && typeof e.throughput_last_1h === 'object' ? e.throughput_last_1h : null;
+    const p50Ms = finiteNum(lat?.p50);
+    const p95Ms = finiteNum(lat?.p95);
+    const p50Tps = finiteNum(thr?.p50);
+    const p95Tps = finiteNum(thr?.p95);
+    const u15 = clampPct(e.uptime_last_15m, 1);
+    const u1h = clampPct(e.uptime_last_1h, 1);
+    const u1d = clampPct(e.uptime_last_1d, 1);
+    if (u15 !== null) up15s.push(u15);
+    if (u1h !== null) up1hs.push(u1h);
+    if (u1d !== null) up1ds.push(u1d);
+    if (status < 0 || (u1h !== null && u1h < 95)) {
+      if (!degradedProviders.includes(provider)) degradedProviders.push(provider);
+    }
+    parsedEps.push({
+      provider,
+      providerSlug: slug.slice(0, 48),
+      status,
+      p50TtftSec: p50Ms !== null && p50Ms > 0 ? roundNum(p50Ms / 1000, 2) : null,
+      p95TtftSec: p95Ms !== null && p95Ms > 0 ? roundNum(p95Ms / 1000, 2) : null,
+      p50Tps: p50Tps !== null && p50Tps > 0 ? roundNum(p50Tps, 1) : null,
+      p95Tps: p95Tps !== null && p95Tps > 0 ? roundNum(p95Tps, 1) : null,
+      uptime15mPct: u15,
+      uptime1hPct: u1h,
+      uptime1dPct: u1d,
+    });
+  }
+
+  if (!parsedEps.length) return null;
+
+  // Prefer Vertex when it carries live 1h latency/throughput; otherwise first endpoint with live latency/TPS
+  const withPerf = parsedEps.filter((e) => e.p50TtftSec !== null || e.p50Tps !== null);
+  const primary =
+    withPerf.find((e) => e.providerSlug === 'vertex') ||
+    withPerf[0] ||
+    parsedEps.find((e) => e.providerSlug === 'vertex') ||
+    parsedEps[0];
+
+  const uptime15mPct = up15s.length > 0 ? roundNum(Math.min(...up15s), 1) : null;
+  const uptime1hPct = up1hs.length > 0 ? roundNum(Math.min(...up1hs), 1) : null;
+  const uptime1dPct = up1ds.length > 0 ? roundNum(Math.min(...up1ds), 1) : null;
+
+  if (
+    primary.p50TtftSec === null &&
+    primary.p50Tps === null &&
+    uptime15mPct === null &&
+    uptime1hPct === null
+  ) {
+    return null;
+  }
+
+  return {
+    p50TtftSec: primary.p50TtftSec,
+    ...(primary.p95TtftSec !== null ? { p95TtftSec: primary.p95TtftSec } : {}),
+    p50Tps: primary.p50Tps,
+    ...(primary.p95Tps !== null ? { p95Tps: primary.p95Tps } : {}),
+    ...(uptime15mPct !== null ? { uptime15mPct } : {}),
+    ...(uptime1hPct !== null ? { uptime1hPct } : {}),
+    ...(uptime1dPct !== null ? { uptime1dPct } : {}),
+    windowMinutes: 60,
+    primaryProvider: primary.provider,
+    ...(degradedProviders.length > 0 ? { degradedProviders } : {}),
+    endpoints: parsedEps,
   };
 }
 
@@ -633,29 +820,80 @@ export function parseGcpGeminiIncidents(raw: any): GcpActiveIncident[] {
   return out;
 }
 
+export function classifyModelPulseWithReason(
+  params: {
+    uptime30mPct: number | null;
+    degradedProviders: string[];
+    p50TtftSec: number | null;
+    p90TtftSec: number | null;
+    vercel?: GeminiSourcePulse | null;
+  },
+  activeIncidents: GcpActiveIncident[],
+): { status: PulseHealthStatus; reason: PulseStatusReason } {
+  const hasHighIncident = activeIncidents.some((i) => i.severity === 'high' || /OUTAGE/i.test(i.impact));
+  if (hasHighIncident) {
+    return { status: 'outage', reason: 'gcp_incident' };
+  }
+  const v = params.vercel ?? null;
+  const vUptime = v?.uptime1hPct ?? v?.uptime15mPct ?? null;
+  if (
+    (params.uptime30mPct !== null && params.uptime30mPct < PULSE_TTFT_THRESHOLDS.outageUptimePct) ||
+    (vUptime !== null && vUptime < PULSE_TTFT_THRESHOLDS.outageUptimePct)
+  ) {
+    return { status: 'outage', reason: 'uptime_outage' };
+  }
+  if (activeIncidents.length > 0) {
+    return { status: 'degraded', reason: 'gcp_incident' };
+  }
+  if (
+    (params.uptime30mPct !== null && params.uptime30mPct < PULSE_TTFT_THRESHOLDS.degradedUptimePct) ||
+    (vUptime !== null && vUptime < PULSE_TTFT_THRESHOLDS.degradedUptimePct)
+  ) {
+    return { status: 'degraded', reason: 'uptime_degraded' };
+  }
+  if (params.degradedProviders.length > 0 || (v?.degradedProviders && v.degradedProviders.length > 0)) {
+    return { status: 'degraded', reason: 'provider_degraded' };
+  }
+
+  const orSlowP50 = params.p50TtftSec !== null && params.p50TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP50Sec;
+  const orSlowP90 = params.p90TtftSec !== null && params.p90TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP90Sec;
+  if (orSlowP50 || orSlowP90) {
+    // Dual-source consensus: if Vercel Vertex is fast (<=3.5s) and healthy (>=99% uptime),
+    // flag OpenRouter routing slowness rather than full upstream Gemini degradation.
+    const vercelHealthy =
+      v !== null &&
+      v.p50TtftSec !== null &&
+      v.p50TtftSec <= PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec &&
+      (vUptime === null || vUptime >= 99);
+    if (vercelHealthy) {
+      return { status: 'ok', reason: 'openrouter_routing' };
+    }
+    return { status: 'degraded', reason: orSlowP50 ? 'high_p50' : 'high_p90' };
+  }
+
+  if (
+    params.p50TtftSec === null &&
+    v !== null &&
+    v.p50TtftSec !== null &&
+    v.p50TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP50Sec
+  ) {
+    return { status: 'degraded', reason: 'high_p50' };
+  }
+
+  return { status: 'ok', reason: 'ok' };
+}
+
 export function classifyModelPulseStatus(
   params: {
     uptime30mPct: number | null;
     degradedProviders: string[];
     p50TtftSec: number | null;
     p90TtftSec: number | null;
+    vercel?: GeminiSourcePulse | null;
   },
   activeIncidents: GcpActiveIncident[],
 ): PulseHealthStatus {
-  const hasHighIncident = activeIncidents.some((i) => i.severity === 'high' || /OUTAGE/i.test(i.impact));
-  if (hasHighIncident || (params.uptime30mPct !== null && params.uptime30mPct < 85)) {
-    return 'outage';
-  }
-  if (
-    activeIncidents.length > 0 ||
-    (params.uptime30mPct !== null && params.uptime30mPct < 98) ||
-    params.degradedProviders.length > 0 ||
-    (params.p90TtftSec !== null && params.p90TtftSec >= 20) ||
-    (params.p50TtftSec !== null && params.p50TtftSec >= 9)
-  ) {
-    return 'degraded';
-  }
-  return 'ok';
+  return classifyModelPulseWithReason(params, activeIncidents).status;
 }
 
 export function hasAnyLiveMetric(sample: {
@@ -689,6 +927,9 @@ export function mergeIntradayHistory(
     uptime5mPct?: number | null;
     uptime30mPct: number | null;
     requestCount30m?: number;
+    vercelTtftSec?: number | null;
+    vercelTps?: number | null;
+    vercelUptime1hPct?: number | null;
     endpoints?: Array<{
       providerName?: string;
       providerSlug?: string;
@@ -735,6 +976,9 @@ export function mergeIntradayHistory(
       ...(typeof current.requestCount30m === 'number' && current.requestCount30m > 0
         ? { requestCount30m: Math.round(current.requestCount30m) }
         : {}),
+      ...(finiteNum(current.vercelTtftSec) !== null ? { vercelTtftSec: finiteNum(current.vercelTtftSec) } : {}),
+      ...(finiteNum(current.vercelTps) !== null ? { vercelTps: finiteNum(current.vercelTps) } : {}),
+      ...(clampPct(current.vercelUptime1hPct, 1) !== null ? { vercelUptime1hPct: clampPct(current.vercelUptime1hPct, 1) } : {}),
       ...(Object.keys(byProvider).length > 0 ? { byProvider } : {}),
     });
   }
@@ -815,6 +1059,9 @@ export function sanitizeIntradayPoints(raw: unknown, maxLen = INTRADAY_MAX_POINT
       ...(finiteNum(r.requestCount30m) !== null && (r.requestCount30m as number) > 0
         ? { requestCount30m: Math.round(r.requestCount30m as number) }
         : {}),
+      ...(finiteNum(r.vercelTtftSec) !== null ? { vercelTtftSec: finiteNum(r.vercelTtftSec) } : {}),
+      ...(finiteNum(r.vercelTps) !== null ? { vercelTps: finiteNum(r.vercelTps) } : {}),
+      ...(clampPct(r.vercelUptime1hPct, 1) !== null ? { vercelUptime1hPct: clampPct(r.vercelUptime1hPct, 1) } : {}),
     };
     if (r.byProvider && typeof r.byProvider === 'object' && !Array.isArray(r.byProvider)) {
       const bp: Record<string, { ttft?: number | null; tps?: number | null; cache?: number | null }> = {};
@@ -867,4 +1114,119 @@ export function sanitizeEndpointPulses(raw: unknown, maxLen = 8): GeminiEndpoint
     });
   }
   return out;
+}
+
+export function sanitizePulseRoutes(raw: unknown, maxLen = 12): PulseRouteInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PulseRouteInfo[] = [];
+  for (const item of raw) {
+    if (out.length >= maxLen) break;
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const tag = typeof r.tag === 'string' ? r.tag.slice(0, 80) : '';
+    if (!tag) continue;
+    out.push({
+      tag,
+      provider: typeof r.provider === 'string' ? r.provider.slice(0, 64) : normalizeProviderLabel(tag),
+      status: finiteNum(r.status) ?? 0,
+      uptime5mPct: clampPct(r.uptime5mPct, 1),
+      uptime30mPct: clampPct(r.uptime30mPct, 1),
+      uptime1dPct: clampPct(r.uptime1dPct, 1),
+      promptPricePerM: finiteNum(r.promptPricePerM),
+      completionPricePerM: finiteNum(r.completionPricePerM),
+      contextLength: finiteNum(r.contextLength) !== null && (r.contextLength as number) > 0
+        ? Math.round(r.contextLength as number)
+        : null,
+    });
+  }
+  return out;
+}
+
+function sanitizeSourcePulse(raw: unknown): GeminiSourcePulse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const p50TtftSec = finiteNum(r.p50TtftSec);
+  const p50Tps = finiteNum(r.p50Tps);
+  const uptime15mPct = clampPct(r.uptime15mPct, 1);
+  const uptime30mPct = clampPct(r.uptime30mPct, 1);
+  const uptime1hPct = clampPct(r.uptime1hPct, 1);
+  const uptime1dPct = clampPct(r.uptime1dPct, 1);
+  if (
+    p50TtftSec === null &&
+    p50Tps === null &&
+    uptime15mPct === null &&
+    uptime30mPct === null &&
+    uptime1hPct === null
+  ) {
+    return null;
+  }
+  const degradedProviders = Array.isArray(r.degradedProviders)
+    ? r.degradedProviders.filter((p): p is string => typeof p === 'string').map((p) => p.slice(0, 64))
+    : [];
+  const endpoints: GeminiVercelEndpointPulse[] = [];
+  if (Array.isArray(r.endpoints)) {
+    for (const ep of r.endpoints.slice(0, 6)) {
+      if (!ep || typeof ep !== 'object') continue;
+      const e = ep as Record<string, unknown>;
+      endpoints.push({
+        provider: typeof e.provider === 'string' ? e.provider.slice(0, 64) : 'Provider',
+        providerSlug: typeof e.providerSlug === 'string' ? e.providerSlug.slice(0, 48) : '',
+        status: finiteNum(e.status) ?? 0,
+        p50TtftSec: finiteNum(e.p50TtftSec),
+        p95TtftSec: finiteNum(e.p95TtftSec),
+        p50Tps: finiteNum(e.p50Tps),
+        p95Tps: finiteNum(e.p95Tps),
+        uptime15mPct: clampPct(e.uptime15mPct, 1),
+        uptime1hPct: clampPct(e.uptime1hPct, 1),
+        uptime1dPct: clampPct(e.uptime1dPct, 1),
+      });
+    }
+  }
+  return {
+    p50TtftSec,
+    ...(finiteNum(r.p90TtftSec) !== null ? { p90TtftSec: finiteNum(r.p90TtftSec) } : {}),
+    ...(finiteNum(r.p95TtftSec) !== null ? { p95TtftSec: finiteNum(r.p95TtftSec) } : {}),
+    p50Tps,
+    ...(finiteNum(r.p95Tps) !== null ? { p95Tps: finiteNum(r.p95Tps) } : {}),
+    ...(uptime15mPct !== null ? { uptime15mPct } : {}),
+    ...(uptime30mPct !== null ? { uptime30mPct } : {}),
+    ...(uptime1hPct !== null ? { uptime1hPct } : {}),
+    ...(uptime1dPct !== null ? { uptime1dPct } : {}),
+    ...(clampPct(r.cacheHitPct, 1) !== null ? { cacheHitPct: clampPct(r.cacheHitPct, 1) } : {}),
+    windowMinutes: finiteNum(r.windowMinutes) !== null && (r.windowMinutes as number) > 0
+      ? Math.round(r.windowMinutes as number)
+      : 60,
+    primaryProvider: typeof r.primaryProvider === 'string' ? r.primaryProvider.slice(0, 64) : '',
+    ...(degradedProviders.length > 0 ? { degradedProviders } : {}),
+    ...(endpoints.length > 0 ? { endpoints } : {}),
+  };
+}
+
+export function sanitizeModelSources(raw: unknown): GeminiModelSources | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const openrouter = sanitizeSourcePulse(r.openrouter);
+  const vercel = sanitizeSourcePulse(r.vercel);
+  if (!openrouter && !vercel) return undefined;
+  return {
+    ...(openrouter ? { openrouter } : {}),
+    ...(vercel ? { vercel } : {}),
+  };
+}
+
+const VALID_STATUS_REASONS = new Set<PulseStatusReason>([
+  'ok',
+  'gcp_incident',
+  'uptime_outage',
+  'uptime_degraded',
+  'provider_degraded',
+  'high_p50',
+  'high_p90',
+  'openrouter_routing',
+]);
+
+export function sanitizeStatusReason(raw: unknown): PulseStatusReason | undefined {
+  return typeof raw === 'string' && VALID_STATUS_REASONS.has(raw as PulseStatusReason)
+    ? (raw as PulseStatusReason)
+    : undefined;
 }

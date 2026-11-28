@@ -13,9 +13,6 @@ const METRICS: ChartMetric[] = ['ttft', 'tps', 'out', 'cache', 'ctx', 'quota'];
 export interface TrendHeaderProps {
   t: Translations;
   tt: TrendTranslations;
-  showGlobalToggle: boolean;
-  isGlobalSource: boolean;
-  onSwitchChartSource: (next: 'session' | 'global') => void;
   totalInvocations: number;
   metric: ChartMetric;
   onSelectMetric: (m: ChartMetric) => void;
@@ -49,9 +46,6 @@ function metricLabel(m: ChartMetric, t: Translations): string {
 export function TrendHeader({
   t,
   tt,
-  showGlobalToggle,
-  isGlobalSource,
-  onSwitchChartSource,
   totalInvocations,
   metric,
   onSelectMetric,
@@ -74,59 +68,33 @@ export function TrendHeader({
 }: TrendHeaderProps) {
   return (
     <div className="flex flex-col gap-1.5 min-w-0">
-      {/* Row 1: Title + Source Switch (Session vs Global Curves) + Metric Tabs */}
+      {/* Row 1: Title + Call Count + Metric Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <span className="card-k">{t.chartTitle}</span>
-          {showGlobalToggle ? (
-            <div className="metric-tabs" role="tablist" aria-label={tt.sourceAria}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!isGlobalSource}
-                className={`metric-tab${!isGlobalSource ? ' is-active' : ''}`}
-                onClick={() => onSwitchChartSource('session')}
-              >
-                {tt.sourceSession}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isGlobalSource}
-                className={`metric-tab${isGlobalSource ? ' is-active' : ''}`}
-                onClick={() => onSwitchChartSource('global')}
-              >
-                {tt.sourceGlobal}
-              </button>
-            </div>
-          ) : null}
-          {!isGlobalSource && (
-            <span className="trend-count-badge inline-flex items-center px-1.5 py-px rounded-full font-hud-mono tabular-nums font-medium text-hud-muted bg-hud-fill">
-              {t.chartMeta(totalInvocations)}
-            </span>
-          )}
+          <span className="trend-count-badge inline-flex items-center px-1.5 py-px rounded-full font-hud-mono tabular-nums font-medium text-hud-muted bg-hud-fill">
+            {t.chartMeta(totalInvocations)}
+          </span>
         </div>
 
-        {!isGlobalSource && (
-          <div className="metric-tabs" role="tablist" aria-label={t.chartTitle}>
-            {METRICS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="tab"
-                aria-selected={metric === m}
-                className={`metric-tab${metric === m ? ' is-active' : ''}`}
-                onClick={() => onSelectMetric(m)}
-              >
-                {metricLabel(m, t)}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="metric-tabs" role="tablist" aria-label={t.chartTitle}>
+          {METRICS.map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={metric === m}
+              className={`metric-tab${metric === m ? ' is-active' : ''}`}
+              onClick={() => onSelectMetric(m)}
+            >
+              {metricLabel(m, t)}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Row 2: Model Pills + Unified Range / Zoom / Axis Strip (Session mode only) */}
-      {!isGlobalSource && (showModelPills || totalCount > 0) && (
+      {/* Row 2: Model Pills + Unified Range / Zoom / Axis Strip */}
+      {(showModelPills || totalCount > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
           {showModelPills && (
             <div className="flex flex-wrap items-center gap-1 min-w-0">

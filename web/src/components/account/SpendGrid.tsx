@@ -62,10 +62,7 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
   const selfTag = rosterName ? `@${rosterName}` : (isZh ? '当前子会话' : 'Subsession');
   const rootTreeShortLabel = rootTree?.isSwarm ? (isZh ? '蜂群' : 'Swarm') : (isZh ? '主树' : 'Tree');
 
-  const sessionCellLabel = hasRootTree
-    ? (isZh ? '当前子会话' : 'SUBSESSION')
-    : t.spendSession;
-
+  const sessionLabel = hasRootTree ? (isZh ? '当前子会话' : 'Subsession') : t.spendSession;
   const sessionSub = hasChildRollup
     ? isZh
       ? `含${childCount}子 · 省${fmtUsd(effSaved)}`
@@ -79,24 +76,27 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
   const rootTreeTipSection = hasRootTree && rootTree
     ? isZh
       ? `• 所属${rootTree.isSwarm ? '蜂群' : '主会话树'}总计（含 ${rootTree.descendantCount} 个子会话）：${fmtUsd(rootTree.costUSD)}（省 ${fmtUsd(rootTree.savedUSD)}，${rootTree.calls} 次调用）\n` +
-        `• 当前子会话（${selfTag}）：${fmtUsd(effCost)}（省 ${fmtUsd(effSaved)}，${effCalls} 次调用）\n` +
-        `提示：顶部点击返回父会话可查看整棵任务树明细。\n\n`
+        `• 当前子会话（${selfTag}）：${fmtUsd(effCost)}（省 ${fmtUsd(effSaved)}，${effCalls} 次调用）\n\n`
       : `• Parent ${rootTree.isSwarm ? 'Swarm' : 'session tree'} total (${rootTree.descendantCount} subagents): ${fmtUsd(rootTree.costUSD)} (saved ${fmtUsd(rootTree.savedUSD)}, ${rootTree.calls} calls)\n` +
-        `• This subsession (${selfTag}): ${fmtUsd(effCost)} (saved ${fmtUsd(effSaved)}, ${effCalls} calls)\n` +
-        `Tip: click the parent breadcrumb at the top to view the full tree.\n\n`
+        `• This subsession (${selfTag}): ${fmtUsd(effCost)} (saved ${fmtUsd(effSaved)}, ${effCalls} calls)\n\n`
     : '';
 
   const sessionBreakdownTip = hasChildRollup
     ? isZh
-      ? `本会话总计（含 Swarm / 递归子会话）：${fmtUsd(effCost)}（省 ${fmtUsd(effSaved)}，${effCalls} 次调用）\n` +
+      ? `本会话总计（含 Swarm / 子会话）：${fmtUsd(effCost)}（省 ${fmtUsd(effSaved)}，${effCalls} 次）\n` +
         `• 主会话：${fmtUsd(rootCost)}（${rootCalls} 次）\n` +
-        `• ${tree?.swarmWorkerCount ? `Swarm / 子会话` : '子会话'}（${childCount} 个）：${fmtUsd(childCost)}（${childCalls} 次）\n` +
-        `${rootTreeTipSection ? `\n${rootTreeTipSection}` : '\n'}${t.spendSessionTip}`
-      : `Session total (incl. Swarm / recursive subagents): ${fmtUsd(effCost)} (saved ${fmtUsd(effSaved)}, ${effCalls} calls)\n` +
-        `• Main session: ${fmtUsd(rootCost)} (${rootCalls} calls)\n` +
-        `• ${tree?.swarmWorkerCount ? 'Swarm / subagents' : 'Subagents'} (${childCount}): ${fmtUsd(childCost)} (${childCalls} calls)\n` +
-        `${rootTreeTipSection ? `\n${rootTreeTipSection}` : '\n'}${t.spendSessionTip}`
+        `• 子会话（${childCount} 个）：${fmtUsd(childCost)}（${childCalls} 次）\n` +
+        `${rootTreeTipSection}${t.spendSessionTip}`
+      : `Session total (incl. Swarm / subagents): ${fmtUsd(effCost)} (saved ${fmtUsd(effSaved)}, ${effCalls} calls)\n` +
+        `• Main: ${fmtUsd(rootCost)} (${rootCalls} calls)\n` +
+        `• Subagents (${childCount}): ${fmtUsd(childCost)} (${childCalls} calls)\n` +
+        `${rootTreeTipSection}${t.spendSessionTip}`
     : `${rootTreeTipSection}${t.spendSessionTip}`;
+
+  // Sum last 7 days from local heatmap for apples-to-apples Today / 7d / Month / Total columns
+  const local7dDays = (h?.dailyHeatmap?.days || []).slice(-7);
+  const local7dUsd = local7dDays.reduce((acc, d) => acc + (d.costUSD || 0), 0);
+  const local7dCalls = local7dDays.reduce((acc, d) => acc + (d.calls || 0), 0);
 
   const cliDbs = h?.dbCountBySource?.cli || 0;
   const cliCalls = h?.callsBySource?.cli || 0;
@@ -111,35 +111,6 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
           cliDbs,
         )
       : '';
-
-  const cells = [
-    {
-      k: sessionCellLabel,
-      v: effPriced > 0 || effCost > 0 ? fmtUsd(effCost) : '--',
-      sub: sessionSub,
-      tip: sessionBreakdownTip,
-    },
-    {
-      k: t.spendToday,
-      v: fmtUsd(h?.todayCostUSD || 0),
-      sub: t.spendCallsSub(h?.todayCalls || 0),
-      tip: t.spendLocalScopeTip,
-    },
-    {
-      k: t.spendMonth,
-      v: fmtUsd(h?.monthCostUSD || 0),
-      sub: t.spendCallsSub(h?.monthCalls || 0),
-      tip: t.spendLocalScopeTip,
-    },
-    {
-      k: t.spendAll,
-      v: fmtUsd(h?.totalCostUSD || 0),
-      sub: h?.indexing
-        ? t.spendIndexingSub(h.indexedCount || 0, h.dbCount || 0)
-        : t.spendCallsSub(h?.totalCalls || 0, h?.dbCount || 0),
-      tip: allSourceDetail ? `${allSourceDetail}\n\n${t.spendLocalScopeTip}` : t.spendLocalScopeTip,
-    },
-  ];
 
   const ledger = accountLedger && (
     accountLedger.all.pct5hSum > 0.05
@@ -170,40 +141,6 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
     return `${periodName}\n${lines.join('\n')}\n\n${t.accountSpendScopeTip}`;
   };
 
-  const ledgerCells = ledger
-    ? [
-        {
-          k: t.spendToday,
-          v: fmtLedgerUsd(ledger.today.usd),
-          sub: ledger.today.pct5hSum > 0.05
-            ? fmtPoolPctCompact(ledger.today.pct5hSum, '5h')
-            : fmtPoolPctCompact(ledger.today.pct7dSum, '7d'),
-          tip: buildLedgerTip(t.spendToday, (r) => ({ pct5h: r.todayPct5h, pct7d: r.todayPct7d, usd: r.todayUsd })),
-        },
-        {
-          k: t.accountSpendWeek,
-          v: fmtLedgerUsd(ledger.week7d.usd),
-          sub: fmtPoolPctCompact(ledger.week7d.pct7dSum, '7d'),
-          tip: buildLedgerTip(t.accountSpendWeek, (r) => ({ pct7d: r.weekPct7d, usd: r.weekUsd })),
-        },
-        {
-          k: t.spendMonth,
-          v: fmtLedgerUsd(ledger.month.usd),
-          sub: fmtPoolPctCompact(ledger.month.pct7dSum, '7d'),
-          tip: buildLedgerTip(t.spendMonth, (r) => ({ pct7d: r.monthPct7d, usd: r.monthUsd })),
-        },
-        {
-          k: t.accountSpendTracked,
-          v: fmtLedgerUsd(ledger.all.usd),
-          sub: t.accountSpendDaysSub(ledger.trackedDays, ledger.all.resets),
-          tip: buildLedgerTip(
-            `${t.accountSpendTracked} (${ledger.firstDay} →)`,
-            (r) => ({ pct7d: r.allPct7d, usd: r.allUsd }),
-          ),
-        },
-      ]
-    : null;
-
   const latestReset = ledger?.recentResets?.[0] || null;
   const resetBannerTip = ledger && ledger.recentResets.length > 0
     ? `${t.accountResetTipTitle}\n${ledger.recentResets
@@ -215,75 +152,132 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
     : '';
 
   return (
-    <div className="flex flex-col gap-2.5 min-w-0">
-      {ledger && ledgerCells && (
-        <div className="flex flex-col gap-1.5 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-hud text-[9.5px] font-semibold uppercase tracking-[0.04em] text-hud-muted">
-              {t.accountSpendScopeLabel}
-            </span>
-            {ledger.hasProvisionalCap && (
-              <span className="font-hud-mono text-[9px] text-hud-muted/80">
-                {t.accountSpendProvTag}
-              </span>
-            )}
-          </div>
-          <div className="spend-grid grid grid-cols-4 gap-1.5">
-            {ledgerCells.map((c) => (
-              <div key={c.k} className="spend-cell cursor-help" data-tip={c.tip}>
-                <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">
-                  {c.k}
-                </span>
-                <span className="font-hud-mono text-[12px] font-bold text-hud-fg tabular-nums">
-                  {c.v}
-                </span>
-                <span className="font-hud-mono text-[9.5px] text-hud-muted tabular-nums truncate">
-                  {c.sub}
-                </span>
-              </div>
-            ))}
-          </div>
-          {latestReset && (
-            <div
-              className="l2-well flex items-center justify-between gap-2 px-2.5 py-1.5 font-hud text-[10px] text-hud-ok cursor-help"
-              data-tip={resetBannerTip}
-            >
-              <span className="truncate">
-                {t.accountResetBanner(
-                  ledger.recentResets.length,
-                  latestReset.poolLabel,
-                  latestReset.spanKey,
-                  `${latestReset.reclaimedPct.toFixed(1)}%`,
-                  fmtResetDateTime(latestReset.ts),
-                )}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-1.5 min-w-0">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-hud text-[9.5px] font-semibold uppercase tracking-[0.04em] text-hud-muted">
-            {t.spendScopeLabel}
+    <div className="flex flex-col gap-2 min-w-0">
+      {/* Compact Current Session Spend Bar */}
+      <div
+        className="l2-well flex items-center justify-between gap-2 px-2.5 py-1.5 cursor-help"
+        data-tip={sessionBreakdownTip}
+      >
+        <span className="font-hud text-[10px] font-medium text-hud-muted truncate">{sessionLabel}</span>
+        <div className="flex items-baseline gap-1.5 font-hud-mono tabular-nums shrink-0">
+          <span className="text-[12px] font-bold text-hud-fg">
+            {effPriced > 0 || effCost > 0 ? fmtUsd(effCost) : '--'}
           </span>
-        </div>
-        <div className="spend-grid grid grid-cols-4 gap-1.5">
-          {cells.map((c) => (
-            <div key={c.k} className="spend-cell cursor-help" data-tip={c.tip}>
-              <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">
-                {c.k}
-              </span>
-              <span className="font-hud-mono text-[12px] font-bold text-hud-fg tabular-nums">
-                {c.v}
-              </span>
-              <span className="font-hud-mono text-[9.5px] text-hud-muted tabular-nums truncate">
-                {c.sub}
-              </span>
-            </div>
-          ))}
+          <span className="text-[9.5px] text-hud-muted">{sessionSub}</span>
         </div>
       </div>
+
+      {/* Merged 2×4 Local vs Account Spend Comparison Table */}
+      <div className="l2-well px-2.5 py-2 min-w-0 overflow-x-auto">
+        <div className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-center gap-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
+          <span>{isZh ? '口径' : 'Scope'}</span>
+          <span className="text-right">{t.spendToday}</span>
+          <span className="text-right">{t.accountSpendWeek}</span>
+          <span className="text-right">{t.spendMonth}</span>
+          <span className="text-right">{t.spendAll}</span>
+        </div>
+
+        {/* Row 1: Local SQLite Measured */}
+        <div
+          className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-baseline gap-1 py-1.5 font-hud-mono text-[10.5px] tabular-nums"
+          data-tip={allSourceDetail ? `${allSourceDetail}\n\n${t.spendLocalScopeTip}` : t.spendLocalScopeTip}
+        >
+          <span className="font-hud text-[10px] font-semibold text-hud-fg truncate">
+            {isZh ? '本机' : 'Local'}
+          </span>
+          <div className="text-right min-w-0">
+            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.todayCostUSD || 0)}</div>
+            <div className="text-[8.5px] text-hud-muted truncate">{t.spendCallsSub(h?.todayCalls || 0)}</div>
+          </div>
+          <div className="text-right min-w-0">
+            <div className="font-bold text-hud-fg truncate">
+              {local7dDays.length > 0 ? fmtUsd(local7dUsd) : '--'}
+            </div>
+            <div className="text-[8.5px] text-hud-muted truncate">
+              {local7dDays.length > 0 ? t.spendCallsSub(local7dCalls) : '--'}
+            </div>
+          </div>
+          <div className="text-right min-w-0">
+            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.monthCostUSD || 0)}</div>
+            <div className="text-[8.5px] text-hud-muted truncate">{t.spendCallsSub(h?.monthCalls || 0)}</div>
+          </div>
+          <div className="text-right min-w-0">
+            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.totalCostUSD || 0)}</div>
+            <div className="text-[8.5px] text-hud-muted truncate">
+              {h?.indexing
+                ? t.spendIndexingSub(h.indexedCount || 0, h.dbCount || 0)
+                : t.spendCallsSub(h?.totalCalls || 0, h?.dbCount || 0)}
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Account Quota Ledger (when available) */}
+        {ledger && (
+          <div className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-baseline gap-1 pt-1.5 border-t border-hud-hairline/70 font-hud-mono text-[10.5px] tabular-nums">
+            <span
+              className="font-hud text-[10px] font-semibold text-hud-accent-ink truncate cursor-help"
+              data-tip={t.accountSpendScopeTip}
+            >
+              {isZh ? '账号' : 'Acct'}
+            </span>
+            <div
+              className="text-right min-w-0 cursor-help"
+              data-tip={buildLedgerTip(t.spendToday, (r) => ({ pct5h: r.todayPct5h, pct7d: r.todayPct7d, usd: r.todayUsd }))}
+            >
+              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.today.usd)}</div>
+              <div className="text-[8.5px] text-hud-muted truncate">
+                {ledger.today.pct5hSum > 0.05
+                  ? fmtPoolPctCompact(ledger.today.pct5hSum, '5h')
+                  : fmtPoolPctCompact(ledger.today.pct7dSum, '7d')}
+              </div>
+            </div>
+            <div
+              className="text-right min-w-0 cursor-help"
+              data-tip={buildLedgerTip(t.accountSpendWeek, (r) => ({ pct7d: r.weekPct7d, usd: r.weekUsd }))}
+            >
+              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.week7d.usd)}</div>
+              <div className="text-[8.5px] text-hud-muted truncate">
+                {fmtPoolPctCompact(ledger.week7d.pct7dSum, '7d')}
+              </div>
+            </div>
+            <div
+              className="text-right min-w-0 cursor-help"
+              data-tip={buildLedgerTip(t.spendMonth, (r) => ({ pct7d: r.monthPct7d, usd: r.monthUsd }))}
+            >
+              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.month.usd)}</div>
+              <div className="text-[8.5px] text-hud-muted truncate">
+                {fmtPoolPctCompact(ledger.month.pct7dSum, '7d')}
+              </div>
+            </div>
+            <div
+              className="text-right min-w-0 cursor-help"
+              data-tip={buildLedgerTip(`${t.accountSpendTracked} (${ledger.firstDay} →)`, (r) => ({ pct7d: r.allPct7d, usd: r.allUsd }))}
+            >
+              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.all.usd)}</div>
+              <div className="text-[8.5px] text-hud-muted truncate">
+                {t.accountSpendDaysSub(ledger.trackedDays, ledger.all.resets)}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {latestReset && (
+        <div
+          className="l2-well flex items-center justify-between gap-2 px-2.5 py-1.5 font-hud text-[10px] text-hud-ok cursor-help"
+          data-tip={resetBannerTip}
+        >
+          <span className="truncate">
+            {t.accountResetBanner(
+              ledger!.recentResets.length,
+              latestReset.poolLabel,
+              latestReset.spanKey,
+              `${latestReset.reclaimedPct.toFixed(1)}%`,
+              fmtResetDateTime(latestReset.ts),
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

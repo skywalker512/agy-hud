@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   GEMINI_PULSE_MODELS,
   buildGeminiPulseSnapshot,
+  classifyModelPulseWithReason,
   computeLocalGeminiBaselines,
   downsampleUptimeBuckets,
   evaluateTtftAttribution,
@@ -18,6 +19,7 @@ import {
   parseOpenRouterEndpointsJson,
   parseOpenRouterModelHtml,
   parseOpenRouterUptimeBuckets,
+  parseVercelEndpointsJson,
   refreshGeminiPulse,
   sanitizeGcpIncidentUrl,
   setGeminiPulseEnabled,
@@ -561,6 +563,168 @@ test('remote feed validation, staleness fallback, refresh-while-disabled privacy
       nowMs: now + 25 * 60_000,
     });
     assert.equal(getGeminiPulseVersion(), seqAfterFail1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseVercelEndpointsJson, dual-source consensus, 7d uptime trimming, and embedded routes', () => {
+  // 1) Vercel endpoint parser handles nullable google provider + live vertex ms->s latency & throughput
+  const vercel = parseVercelEndpointsJson({
+    data: {
+      endpoints: [
+        {
+          name: 'google | google/gemini-4-neon',
+          provider_name: 'google',
+          status: 0,
+          uptime_last_15m: 100,
+          uptime_last_1h: 100,
+          uptime_last_1d: 99.98,
+          latency_last_1h: null,
+          throughput_last_1h: null,
+        },
+        {
+          name: 'vertex | google/gemini-4-neon',
+          provider_name: 'vertex',
+          status: 0,
+          uptime_last_15m: 99.6,
+          uptime_last_1h: 99.7,
+          uptime_last_1d: 99.8,
+          latency_last_1h: { p50: 3120, p95: 8450 },
+          throughput_last_1h: { p50: 128, p95: 158 },
+        },
+      ],
+    },
+  });
+  assert.ok(vercel);
+  assert.equal(vercel.primaryProvider, 'Google Vertex');
+  assert.equal(vercel.p50TtftSec, 3.12);
+  assert.equal(vercel.p95TtftSec, 8.45);
+  assert.equal(vercel.p50Tps, 128);
+  assert.equal(vercel.p95Tps, 158);
+  assert.equal(vercel.uptime1hPct, 99.7);
+  assert.equal(vercel.windowMinutes, 60);
+
+  // 2) Dual-source consensus: OpenRouter slow (10.5s) while Vercel Vertex is fast (3.12s) & 99.7% up -> openrouter_routing, status 'ok'
+  const consensus = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 10.5, p90TtftSec: 22, vercel },
+    [],
+  );
+  assert.equal(consensus.status, 'ok');
+  assert.equal(consensus.reason, 'openrouter_routing');
+
+  // If Vercel is also slow (6.2s), mark degraded with high_p50
+  const bothSlow = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 10.5, p90TtftSec: 22, vercel: { ...vercel, p50TtftSec: 6.2 } },
+    [],
+  );
+  assert.equal(bothSlow.status, 'degraded');
+  assert.equal(bothSlow.reason, 'high_p50');
+
+  // 3) 7d uptime comparison is trimmed to latest 8 days to align with other 7d series
+  const rawUptime = {
+    data: Array.from({ length: 14 }, (_, i) => ({
+      x: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      y: { ep1: 99.5 + (i % 2) * 0.4 },
+    })),
+  };
+  const trimmed = parseOpenRouterComparisonSeries(rawUptime, 'uptime', [{ endpointId: 'ep1', providerName: 'Google Vertex' }]);
+  assert.equal(trimmed.length, 8);
+  assert.equal(trimmed[0].x, '2026-11-07');
+  assert.equal(trimmed[7].x, '2026-11-14');
+
+  // 4) parseOpenRouterEndpointsJson embeds routes with pricing per 1M tokens
+  const ep = parseOpenRouterEndpointsJson({
+    data: {
+      endpoints: [
+        {
+          tag: 'google-vertex/global',
+          provider_name: 'Google Vertex',
+          status: 0,
+          uptime_last_5m: 100,
+          uptime_last_30m: 99.9,
+          uptime_last_1d: 99.8,
+          context_length: 1000000,
+          pricing: { prompt: '0.000003', completion: '0.000015' },
+        },
+      ],
+    },
+  });
+  assert.equal(ep.routes.length, 1);
+  assert.equal(ep.routes[0].promptPricePerM, 3);
+  assert.equal(ep.routes[0].completionPricePerM, 15);
+  assert.equal(ep.routes[0].contextLength, 1000000);
+
+  // 5) computeLocalGeminiBaselines produces sparse 30m (24h) and 5m (2h) intraday buckets
+  const now = 1_800_000_000_000;
+  const localIntraday = computeLocalGeminiBaselines([
+    {
+      latestTsMs: now - 10 * 60_000,
+      recentCalls: [
+        { ts: now - 10 * 60_000, poolKey: 'gemini', family: 'gemini-4-neon', newInput: 4000, cachedInput: 50000, ttftSec: 2.1, genTps: 110 },
+        { ts: now - 12 * 60_000, poolKey: 'gemini', family: 'gemini-4-neon', newInput: 4000, cachedInput: 50000, ttftSec: 2.3, genTps: 115 },
+        { ts: now - 14 * 60_000, poolKey: 'gemini', family: 'gemini-4-neon', newInput: 4000, cachedInput: 50000, ttftSec: 2.5, genTps: 120 },
+        { ts: now - 4 * 3_600_000, poolKey: 'gemini', family: 'gemini-4-neon', newInput: 4000, cachedInput: 180000, ttftSec: 6.0, genTps: 90 },
+      ],
+    },
+  ], now);
+  const neon = localIntraday['gemini-4-neon'];
+  assert.ok(neon);
+  assert.equal(neon.intraday24h?.length, 2);
+  assert.equal(neon.intraday24hMatched?.length, 1); // excludes 184k call
+  assert.equal(neon.intraday5m2h?.length, 2); // 10m and 12m/14m buckets within last 2h
+});
+
+test('AGY_HUD_PULSE_FEED_URL=none enforces strict offline mode and remote feed merge preserves Vercel intraday fields', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-pulse-offline-'));
+  const cachePath = join(dir, 'cache.json');
+  try {
+    let called = 0;
+    const spyFetch = (async () => {
+      called += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    }) as any;
+    const off = await refreshGeminiPulse({ cachePath, force: true, feedUrl: 'none', fetchImpl: spyFetch });
+    assert.equal(called, 0);
+    assert.equal(off.enabled, false);
+
+    // Remote feed merge must preserve Vercel fields on latest intraday bucket
+    const now = 1_800_000_000_000;
+    const remoteFetch = (async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        fetchedAtMs: now - 30_000,
+        models: [
+          {
+            family: 'gemini-4-neon',
+            status: 'ok',
+            p50TtftSec: 4.5,
+            p50Tps: 76,
+            cacheHitPct: 82,
+            uptime30mPct: 100,
+            sources: {
+              vercel: { p50TtftSec: 3.9, p50Tps: 128, uptime1hPct: 99.7, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+            },
+            series: {
+              ttft7d: [],
+              tps7d: [],
+              cache7d: [],
+              uptime24h: [],
+              intraday30m: [
+                { bucketMs: Math.floor((now - 30_000) / 300_000) * 300_000, x: '2027-01-15 08:00', p50TtftSec: 4.5, p50Tps: 76, cacheHitPct: 82, uptime30mPct: 100, vercelTtftSec: 3.9, vercelTps: 128, vercelUptime1hPct: 99.7 },
+              ],
+            },
+          },
+        ],
+        incidents: [],
+      }),
+    })) as any;
+    const synced = await refreshGeminiPulse({ cachePath, force: true, allowWhenDisabled: true, feedUrl: 'https://agy-hud.512.pub', fetchImpl: remoteFetch, nowMs: now });
+    const latestPt = synced.models[0]?.series?.intraday30m?.slice(-1)[0];
+    assert.equal(latestPt?.vercelTtftSec, 3.9);
+    assert.equal(latestPt?.vercelTps, 128);
+    assert.equal(latestPt?.vercelUptime1hPct, 99.7);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

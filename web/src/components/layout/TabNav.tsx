@@ -1,17 +1,18 @@
 import type { Translations } from '../../i18n';
-import type { HudTab } from '../../types/telemetry';
-import { IconAccount, IconCalls, IconPulse } from '../common/Icons';
+import type { HudTab, PulseHealthStatus } from '../../types/telemetry';
+import { IconAccount, IconCalls, IconGlobe, IconPulse } from '../common/Icons';
 
 interface TabNavProps {
   tab: HudTab;
   totalCalls: number;
+  pulseStatus?: PulseHealthStatus | 'unknown';
   t: Translations;
   onSwitchTab: (next: HudTab) => void;
 }
 
-const TAB_ORDER: readonly HudTab[] = ['live', 'calls', 'account'];
+const TAB_ORDER: readonly HudTab[] = ['live', 'calls', 'quota', 'insights'];
 
-export function TabNav({ tab, totalCalls, t, onSwitchTab }: TabNavProps) {
+export function TabNav({ tab, totalCalls, pulseStatus, t, onSwitchTab }: TabNavProps) {
   const handleKeyDown = (e: KeyboardEvent) => {
     const idx = TAB_ORDER.indexOf(tab);
     if (idx < 0) return;
@@ -30,12 +31,21 @@ export function TabNav({ tab, totalCalls, t, onSwitchTab }: TabNavProps) {
     }
   };
 
+  const pulseAlertDot =
+    pulseStatus === 'outage'
+      ? 'bg-hud-bad'
+      : pulseStatus === 'degraded'
+        ? 'bg-hud-warn'
+        : null;
+
   return (
     <nav className="hud-tabs" role="tablist" aria-label={t.lang === 'zh' ? 'HUD 视图标签' : 'HUD views'}>
       <button
         type="button"
         role="tab"
         data-tab="live"
+        title={t.tabLive}
+        aria-label={t.tabLive}
         aria-selected={tab === 'live'}
         aria-controls="tab-live"
         tabIndex={tab === 'live' ? 0 : -1}
@@ -44,12 +54,14 @@ export function TabNav({ tab, totalCalls, t, onSwitchTab }: TabNavProps) {
         onKeyDown={handleKeyDown}
       >
         <IconPulse size={12} className="hud-tab-icon opacity-80" />
-        <span>{t.tabLive}</span>
+        <span className="hud-tab-label">{t.tabLive}</span>
       </button>
       <button
         type="button"
         role="tab"
         data-tab="calls"
+        title={t.tabCalls}
+        aria-label={t.tabCalls}
         aria-selected={tab === 'calls'}
         aria-controls="tab-calls"
         tabIndex={tab === 'calls' ? 0 : -1}
@@ -58,22 +70,41 @@ export function TabNav({ tab, totalCalls, t, onSwitchTab }: TabNavProps) {
         onKeyDown={handleKeyDown}
       >
         <IconCalls size={12} className="hud-tab-icon opacity-80" />
-        <span>{t.tabCalls}</span>
-        {totalCalls > 0 && <span className="micro-badge">{totalCalls}</span>}
+        <span className="hud-tab-label">{t.tabCalls}</span>
+        {totalCalls > 0 && <span className="micro-badge hud-tab-badge">{totalCalls}</span>}
       </button>
       <button
         type="button"
         role="tab"
-        data-tab="account"
-        aria-selected={tab === 'account'}
-        aria-controls="tab-account"
-        tabIndex={tab === 'account' ? 0 : -1}
-        className={`hud-tab-btn${tab === 'account' ? ' is-active' : ''}`}
-        onClick={() => onSwitchTab('account')}
+        data-tab="quota"
+        title={t.tabQuota}
+        aria-label={t.tabQuota}
+        aria-selected={tab === 'quota'}
+        aria-controls="tab-quota"
+        tabIndex={tab === 'quota' ? 0 : -1}
+        className={`hud-tab-btn${tab === 'quota' ? ' is-active' : ''}`}
+        onClick={() => onSwitchTab('quota')}
         onKeyDown={handleKeyDown}
       >
         <IconAccount size={12} className="hud-tab-icon opacity-80" />
-        <span>{t.tabAccount}</span>
+        <span className="hud-tab-label">{t.tabQuota}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-tab="insights"
+        title={t.tabInsights}
+        aria-label={t.tabInsights}
+        aria-selected={tab === 'insights'}
+        aria-controls="tab-insights"
+        tabIndex={tab === 'insights' ? 0 : -1}
+        className={`hud-tab-btn${tab === 'insights' ? ' is-active' : ''}`}
+        onClick={() => onSwitchTab('insights')}
+        onKeyDown={handleKeyDown}
+      >
+        <IconGlobe size={12} className="hud-tab-icon opacity-80" />
+        <span className="hud-tab-label">{t.tabInsights}</span>
+        {pulseAlertDot && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${pulseAlertDot}`} />}
       </button>
     </nav>
   );

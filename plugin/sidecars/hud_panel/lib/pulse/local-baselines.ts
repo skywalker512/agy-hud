@@ -6,11 +6,17 @@
  */
 import {
   GEMINI_PULSE_MODELS,
+  INTRADAY_BUCKET_MS,
+  PULSE_TTFT_THRESHOLDS,
+  formatUtcBucketLabel,
   roundNum,
   type GcpActiveIncident,
   type GeminiEndpointPulse,
+  type GeminiModelSources,
   type GeminiModelTimeSeries,
   type PulseHealthStatus,
+  type PulseRouteInfo,
+  type PulseStatusReason,
 } from '../pulse-core.ts';
 import { resolveModelFamily } from '../quota-solver.ts';
 
@@ -30,6 +36,7 @@ export interface GeminiModelGlobalPulse {
   permaslug?: string;
   label: string;
   status: PulseHealthStatus;
+  statusReason?: PulseStatusReason;
   p50TtftSec: number | null;
   p75TtftSec: number | null;
   p90TtftSec: number | null;
@@ -55,7 +62,11 @@ export interface GeminiModelGlobalPulse {
   degradedProviders: string[];
   /** Individual OpenRouter upstream provider endpoints (30m window) for Arena comparison */
   endpoints?: GeminiEndpointPulse[];
-  /** OpenRouter historical time-series (7d TTFT/E2E/TPS/Cache/Uptime + 24h Uptime + 48h 30m ring buffer) */
+  /** OpenRouter provider routes & pricing embedded in snapshot */
+  routes?: PulseRouteInfo[];
+  /** Multi-source pulse telemetry (OpenRouter 30m + Vercel AI Gateway 1h) */
+  sources?: GeminiModelSources;
+  /** OpenRouter historical time-series (7d TTFT/E2E/TPS/Cache/Uptime + 24h Uptime + 24h 5m ring buffer) */
   series?: GeminiModelTimeSeries;
   /** Present when local history exists for this family */
   local?: GeminiLocalBaseline | null;
@@ -74,6 +85,16 @@ export interface GeminiLocalCtxBucket {
   calls: number;
   p50TtftSec: number | null;
   p50Tps: number | null;
+}
+
+export interface GeminiLocalIntradayBucket {
+  /** Right-edge or bucket start UTC timestamp in ms (30m buckets for 24h view; 5m buckets for 2h fine view) */
+  bucketMs: number;
+  x: string;
+  calls: number;
+  p50TtftSec: number | null;
+  p50Tps: number | null;
+  cacheHitPct: number | null;
 }
 
 export interface GeminiLocalBaseline {
@@ -109,6 +130,14 @@ export interface GeminiLocalBaseline {
   daily7d?: GeminiLocalDailyPoint[];
   /** Context-matched (<100k) daily UTC buckets for apples-to-apples comparison vs OpenRouter */
   daily7dMatched?: GeminiLocalDailyPoint[];
+  /** Sparse 30m P50 buckets over the last 24h (aligned with OpenRouter 30m rolling P50 semantics) */
+  intraday24h?: GeminiLocalIntradayBucket[];
+  /** Context-matched (<100k) 30m buckets over the last 24h */
+  intraday24hMatched?: GeminiLocalIntradayBucket[];
+  /** Sparse 5m buckets over the last 2h for fine-grained 2h intraday overlay */
+  intraday5m2h?: GeminiLocalIntradayBucket[];
+  /** Context-matched (<100k) 5m buckets over the last 2h */
+  intraday5m2hMatched?: GeminiLocalIntradayBucket[];
 }
 
 export interface TtftAttribution {
@@ -131,6 +160,9 @@ export interface TtftAttribution {
   globalCachePct: number | null;
   globalUptime30mPct: number | null;
   globalStatus: PulseHealthStatus | 'unknown';
+  globalStatusReason?: PulseStatusReason;
+  vercelP50TtftSec?: number | null;
+  vercelP50Tps?: number | null;
   globalRequests30m: number;
   activeIncidentCount: number;
 }
@@ -214,7 +246,10 @@ export function computeLocalGeminiBaselines(
   }
   const cutoff7d = nowMs - LOCAL_BASELINE_DAYS * 86_400_000;
   const cutoff24h = nowMs - 86_400_000;
+  const cutoff2h = nowMs - 2 * 3_600_000;
   const cutoff30m = nowMs - 30 * 60_000;
+  const BUCKET_30M_MS = 30 * 60_000;
+  type BucketAcc = { ttfts: number[]; tps: number[]; cachedSum: number; promptSum: number; calls: number };
   const acc = new Map<string, {
     ttfts: number[];
     hitTtfts: number[];
@@ -240,9 +275,26 @@ export function computeLocalGeminiBaselines(
     m100Cached: number;
     m100Prompt: number;
     byCtx: Map<GeminiLocalCtxBucket['key'], { calls: number; ttfts: number[]; tps: number[] }>;
-    byDay: Map<string, { ttfts: number[]; tps: number[]; cachedSum: number; promptSum: number; calls: number }>;
-    byDayMatched: Map<string, { ttfts: number[]; tps: number[]; cachedSum: number; promptSum: number; calls: number }>;
+    byDay: Map<string, BucketAcc>;
+    byDayMatched: Map<string, BucketAcc>;
+    by30m: Map<number, BucketAcc>;
+    by30mMatched: Map<number, BucketAcc>;
+    by5m2h: Map<number, BucketAcc>;
+    by5m2hMatched: Map<number, BucketAcc>;
   }>();
+
+  const pushToMap = <K>(map: Map<K, BucketAcc>, key: K, cachedIn: number, totIn: number, validTtft: boolean, ttftSec: number, validTps: boolean, genTps: number) => {
+    let slot = map.get(key);
+    if (!slot) {
+      slot = { ttfts: [], tps: [], cachedSum: 0, promptSum: 0, calls: 0 };
+      map.set(key, slot);
+    }
+    slot.calls += 1;
+    slot.cachedSum += cachedIn;
+    slot.promptSum += totIn;
+    if (validTtft) slot.ttfts.push(ttftSec);
+    if (validTps) slot.tps.push(genTps);
+  };
 
   for (const s of summaries || []) {
     if (s.latestTsMs && s.latestTsMs < cutoff7d) continue;
@@ -279,6 +331,10 @@ export function computeLocalGeminiBaselines(
           byCtx: new Map(),
           byDay: new Map(),
           byDayMatched: new Map(),
+          by30m: new Map(),
+          by30mMatched: new Map(),
+          by5m2h: new Map(),
+          by5m2hMatched: new Map(),
         };
         acc.set(fam, b);
       }
@@ -354,6 +410,19 @@ export function computeLocalGeminiBaselines(
         b.promptSum24h += totIn;
         if (validTtft) b.ttfts24h.push(c.ttftSec);
         if (validTps) b.tps24h.push(c.genTps);
+        // Right-edge aligned 30m bucket matches OpenRouter's "trailing 30m" P50 semantics
+        const b30Ms = Math.ceil(c.ts / BUCKET_30M_MS) * BUCKET_30M_MS;
+        pushToMap(b.by30m, b30Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
+        if (totIn < 100_000) {
+          pushToMap(b.by30mMatched, b30Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
+        }
+        if (c.ts >= cutoff2h) {
+          const b5Ms = Math.floor(c.ts / INTRADAY_BUCKET_MS) * INTRADAY_BUCKET_MS;
+          pushToMap(b.by5m2h, b5Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
+          if (totIn < 100_000) {
+            pushToMap(b.by5m2hMatched, b5Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
+          }
+        }
       }
       if (c.ts >= cutoff30m) {
         b.calls30m += 1;
@@ -365,7 +434,7 @@ export function computeLocalGeminiBaselines(
     }
   }
 
-  const mapDaily = (dayMap: Map<string, { ttfts: number[]; tps: number[]; cachedSum: number; promptSum: number; calls: number }>): GeminiLocalDailyPoint[] =>
+  const mapDaily = (dayMap: Map<string, BucketAcc>): GeminiLocalDailyPoint[] =>
     [...dayMap.entries()]
       .sort(([d1], [d2]) => d1.localeCompare(d2))
       .map(([x, db]) => {
@@ -373,6 +442,22 @@ export function computeLocalGeminiBaselines(
         db.tps.sort((a, v) => a - v);
         return {
           x,
+          calls: db.calls,
+          p50TtftSec: roundNum(quantile(db.ttfts, 0.5), 2),
+          p50Tps: roundNum(quantile(db.tps, 0.5), 1),
+          cacheHitPct: db.promptSum > 0 ? roundNum((db.cachedSum / db.promptSum) * 100, 1) : null,
+        };
+      });
+
+  const mapIntraday = (bucketMap: Map<number, BucketAcc>): GeminiLocalIntradayBucket[] =>
+    [...bucketMap.entries()]
+      .sort(([t1], [t2]) => t1 - t2)
+      .map(([bucketMs, db]) => {
+        db.ttfts.sort((a, v) => a - v);
+        db.tps.sort((a, v) => a - v);
+        return {
+          bucketMs,
+          x: formatUtcBucketLabel(bucketMs),
           calls: db.calls,
           p50TtftSec: roundNum(quantile(db.ttfts, 0.5), 2),
           p50Tps: roundNum(quantile(db.tps, 0.5), 1),
@@ -442,6 +527,10 @@ export function computeLocalGeminiBaselines(
       cacheHit24hPct: b.promptSum24h > 0 ? roundNum((b.cachedSum24h / b.promptSum24h) * 100, 1) : null,
       daily7d: mapDaily(b.byDay),
       daily7dMatched: mapDaily(b.byDayMatched),
+      intraday24h: mapIntraday(b.by30m),
+      intraday24hMatched: mapIntraday(b.by30mMatched),
+      intraday5m2h: mapIntraday(b.by5m2h),
+      intraday5m2hMatched: mapIntraday(b.by5m2hMatched),
     };
   }
   lastBaselinesSig = sig;
@@ -499,11 +588,14 @@ export function evaluateTtftAttribution({
 
   const gP50 = globalModel?.p50TtftSec ?? null;
   const gP90 = globalModel?.p90TtftSec ?? null;
+  const vP50 = globalModel?.sources?.vercel?.p50TtftSec ?? null;
+  const vTps = globalModel?.sources?.vercel?.p50Tps ?? null;
   const gStatus: PulseHealthStatus | 'unknown' = globalModel?.status ?? (activeIncidents.length > 0 ? 'degraded' : 'unknown');
+  const gReason = globalModel?.statusReason;
 
   const baseP50ForThreshold = localBaseline?.matched100k?.p50TtftSec ?? localBaseline?.hitP50TtftSec ?? localRefP50;
   const slowThreshold = Math.max(
-    4.0,
+    PULSE_TTFT_THRESHOLDS.warnSec,
     baseP50ForThreshold !== null ? baseP50ForThreshold * 1.85 : 4.5,
   );
   const isLargeContext = totIn >= 150_000 && (globalAvgCtx === null || totIn >= globalAvgCtx * 1.6);
@@ -513,10 +605,17 @@ export function evaluateTtftAttribution({
   if (isSlow) {
     const upstreamUnhealthy = activeIncidents.length > 0 || gStatus === 'outage' || gStatus === 'degraded';
     // Even if uptime is 100%, if global P50 itself is elevated (>=4s) and user's TTFT sits within
-    // the global P50..P90 band, the whole upstream pool is running slow right now.
-    const withinElevatedGlobalBand = gP50 !== null
-      && gP50 >= 4.0
-      && ttft <= Math.max(gP90 ?? gP50 * 2.2, gP50 * 2.0) * 1.15;
+    // the global P50..P90 band, the whole upstream pool is running slow right now — unless Vercel
+    // Vertex independently proves upstream is fast (dual-source consensus).
+    const vercelSaysFast =
+      vP50 !== null &&
+      vP50 <= PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec &&
+      gReason === 'openrouter_routing';
+    const withinElevatedGlobalBand =
+      !vercelSaysFast &&
+      gP50 !== null &&
+      gP50 >= PULSE_TTFT_THRESHOLDS.warnSec &&
+      ttft <= Math.max(gP90 ?? gP50 * 2.2, gP50 * 2.0) * 1.15;
 
     if (upstreamUnhealthy || (withinElevatedGlobalBand && !isLargeContext)) {
       verdict = 'upstream_degraded';
@@ -563,6 +662,9 @@ export function evaluateTtftAttribution({
     globalCachePct: globalModel?.cacheHitPct ?? null,
     globalUptime30mPct: globalModel?.uptime30mPct ?? null,
     globalStatus: gStatus,
+    ...(gReason ? { globalStatusReason: gReason } : {}),
+    ...(vP50 !== null ? { vercelP50TtftSec: vP50 } : {}),
+    ...(vTps !== null ? { vercelP50Tps: vTps } : {}),
     globalRequests30m: globalModel?.requestCount30m ?? 0,
     activeIncidentCount: activeIncidents.length,
   };

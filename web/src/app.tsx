@@ -138,7 +138,7 @@ export function App() {
   }, [store.switchTab]);
 
   const handleOpenUpdates = useCallback(() => {
-    store.switchTab('account');
+    store.switchTab('quota');
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         document.getElementById('plugin-updates-card')?.scrollIntoView({
@@ -152,7 +152,7 @@ export function App() {
     });
   }, [store.switchTab]);
 
-  // Global keyboard shortcuts: 1/2/3 tabs, / call search, Esc clear/close
+  // Global keyboard shortcuts: 1/2/3/4 tabs, / call search, Esc clear/close
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
@@ -170,7 +170,9 @@ export function App() {
       } else if (e.key === '2') {
         handleSwitchTab('calls');
       } else if (e.key === '3') {
-        handleSwitchTab('account');
+        handleSwitchTab('quota');
+      } else if (e.key === '4') {
+        handleSwitchTab('insights');
       } else if (e.key === '/') {
         e.preventDefault();
         if (store.tab !== 'calls') {
@@ -192,7 +194,7 @@ export function App() {
   }, [handleSwitchTab, store.switchTab, store.tab]);
 
   const totalCalls = snap?.found ? snap.invocations?.length || 0 : 0;
-  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'account');
+  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'quota' && store.tab !== 'insights');
   const showPulseBar = store.tab !== 'live' || heroPassed;
 
   return (
@@ -224,6 +226,7 @@ export function App() {
         <TabNav
           tab={store.tab}
           totalCalls={totalCalls}
+          pulseStatus={snap?.geminiPulse?.enabled ? snap?.geminiPulse?.overallStatus : undefined}
           t={t}
           onSwitchTab={handleSwitchTab}
         />
@@ -244,7 +247,7 @@ export function App() {
           heroSentinelRef={heroSentinelRef}
           onToggleRecentOpen={store.toggleRecentOpen}
           onViewAll={() => handleSwitchTab('calls')}
-          onOpenAccount={() => handleSwitchTab('account')}
+          onOpenAccount={() => handleSwitchTab('quota')}
           onJumpConversation={store.jumpToConversation}
           onToggleCompactOnly={store.toggleCompactOnly}
           onToggleFoldAllTurns={store.toggleFoldAllTurns}
@@ -288,8 +291,9 @@ export function App() {
         />
       )}
 
-      {store.tab === 'account' && (
+      {(store.tab === 'quota' || store.tab === 'insights') && (
         <AccountTab
+          view={store.tab}
           snap={snap}
           t={t}
           updateStatus={store.updateStatus}

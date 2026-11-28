@@ -14,18 +14,22 @@ import {
 } from '../themes/agyThemes';
 import {
   fetchLiveGeminiPulse,
+  formatAgeText,
   GEMINI_SPECS,
   getSavedFeedUrl,
+  isPulseStale,
   loadCachedPulse,
   sanitizeGcpIncidentUrl,
   saveFeedUrl,
   type PulseDashboardData,
   type PulseModelData,
 } from './pulseApi';
-import { PulseChart, type PulseChartMetric } from './PulseChart';
-import { computePulseInsights, fmtClock } from './pulseInsights';
-import { PulseInsightsStrip, PulseScorecards } from './PulseScorecards';
-import { PulseRoutesTable, PulseTelemetryMatrix } from './PulseTables';
+import { PulseChart, type PulseChartMetric, type PulseRange } from './PulseChart';
+import { computePulseInsights } from './pulseInsights';
+import { PulseInsightsStrip, PulseModelSelector } from './PulseScorecards';
+import { PulseUnifiedTable } from './PulseTables';
+
+const RANGES: readonly PulseRange[] = ['2h', '6h', '24h', '7d'];
 
 export function PulseApp() {
   const [themeId, setThemeId] = useState<string>(() => getInitialThemeId());
@@ -40,15 +44,16 @@ export function PulseApp() {
 
   const [data, setData] = useState<PulseDashboardData | null>(() => loadCachedPulse());
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [metric, setMetric] = useState<PulseChartMetric>('ttft');
-  const [granularity, setGranularity] = useState<'7d' | '5m'>('5m');
-  const [userPickedGranularity, setUserPickedGranularity] = useState<boolean>(false);
-  const [intradayHours, setIntradayHours] = useState<2 | 6 | 24>(24);
+  const [range, setRange] = useState<PulseRange>('24h');
+  const [showVercel, setShowVercel] = useState<boolean>(true);
   const [splitProviders, setSplitProviders] = useState<boolean>(false);
   const [selectedFamilies, setSelectedFamilies] = useState<string[]>(() =>
     GEMINI_SPECS.slice(0, 4).map((s) => s.family),
   );
-  const [routeModelFamily, setRouteModelFamily] = useState<string>('gemini-4-neon');
+  const [expandedFamily, setExpandedFamily] = useState<string | null>('gemini-4-neon');
 
   const activeTheme = getThemeById(themeId);
   const displayTheme = previewThemeId ? getThemeById(previewThemeId) : activeTheme;
@@ -64,62 +69,80 @@ export function PulseApp() {
   }, [contrast]);
   useEffect(() => {
     document.documentElement.lang = isZh ? 'zh-CN' : 'en';
-    document.title = isZh
-      ? 'Gemini 实时脉冲雷达 — AGY-HUD 全球监控'
-      : 'Gemini Pulse — Live Global Gemini Telemetry · AGY-HUD';
+    document.title = isZh ? 'Gemini 大盘 — AGY-HUD 全球监控' : 'Gemini Pulse — AGY-HUD Live Global Telemetry';
     saveLocale(locale);
   }, [locale, isZh]);
 
   const reqSeqRef = useRef(0);
+  const fetchedAtRef = useRef(data?.fetchedAtMs || 0);
+  fetchedAtRef.current = data?.fetchedAtMs || 0;
 
   const loadData = useCallback(async (urlOverride?: string) => {
     const seq = ++reqSeqRef.current;
     setLoading(true);
+    setError(null);
     try {
       const next = await fetchLiveGeminiPulse(urlOverride !== undefined ? urlOverride : feedUrl);
       if (seq === reqSeqRef.current) {
         setData(next);
+        setNowTick(Date.now());
+      }
+    } catch (err: any) {
+      if (seq === reqSeqRef.current) {
+        setError(err?.message || (isZh ? '网络请求失败' : 'Network request failed'));
       }
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [feedUrl]);
+  }, [feedUrl, isZh]);
 
   useEffect(() => {
     void loadData();
     const timer = window.setInterval(() => {
-      void loadData();
+      if (!document.hidden) void loadData();
     }, 5 * 60_000);
-    return () => window.clearInterval(timer);
+    const clockTimer = window.setInterval(() => {
+      if (!document.hidden) setNowTick(Date.now());
+    }, 30_000);
+    const onVisible = () => {
+      if (!document.hidden) {
+        setNowTick(Date.now());
+        if (Date.now() - fetchedAtRef.current > 5 * 60_000) {
+          void loadData();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(clockTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadData]);
 
   const models = data?.models || [];
   const incidents = data?.incidents || [];
+  const stale = Boolean(data?.fetchedAtMs && isPulseStale(data.fetchedAtMs, nowTick));
+  const hasVercel = models.some((m) => Boolean(m.sources?.vercel));
 
   const maxIntradayPts = useMemo(
     () => models.reduce((acc, m) => Math.max(acc, m.series.intraday30m.length), 0),
     [models],
   );
-
-  useEffect(() => {
-    if (userPickedGranularity || loading || !models.length) return;
-    if (maxIntradayPts >= 2 && granularity !== '5m') {
-      setGranularity('5m');
-    } else if (maxIntradayPts < 2 && granularity !== '7d') {
-      setGranularity('7d');
-    }
-  }, [maxIntradayPts, loading, models.length, userPickedGranularity, granularity]);
+  const effectiveIsIntraday = metric !== 'e2e' && range !== '7d' && maxIntradayPts >= 2;
 
   const insights = useMemo(() => computePulseInsights(models), [models]);
 
   const singleModel: PulseModelData | null =
     selectedFamilies.length === 1 ? models.find((m) => m.family === selectedFamilies[0]) || null : null;
 
+  // Fix: never show provider split on intraday uptime where byProvider isn't plotted
   const canSplitProviders = useMemo(() => {
     if (!singleModel) return false;
-    if (granularity === '5m') {
+    if (effectiveIsIntraday) {
+      if (metric === 'uptime') return false;
       const provs = new Set<string>();
       for (const b of singleModel.series.intraday30m) {
         for (const k of Object.keys(b.byProvider || {})) provs.add(k);
@@ -141,7 +164,16 @@ export function PulseApp() {
       for (const k of Object.keys(pt.byProvider || {})) provs.add(k);
     }
     return provs.size >= 2;
-  }, [singleModel, granularity, metric]);
+  }, [singleModel, effectiveIsIntraday, metric]);
+
+  const canShowVercelOnChart =
+    effectiveIsIntraday && (metric === 'ttft' || metric === 'tps' || metric === 'uptime');
+
+  const vercelDisabledReason = !effectiveIsIntraday
+    ? isZh ? 'Vercel AI Gateway 不提供 7 天历史，仅在 ≤24h 实时窗口提供旁证曲线' : 'Vercel AI Gateway has no 7d history; available on 2h/6h/24h'
+    : metric === 'cache'
+      ? isZh ? 'Vercel AI Gateway 不提供缓存命中率指标' : 'Vercel AI Gateway does not expose cache hit %'
+      : isZh ? 'Vercel AI Gateway 不提供 E2E 延迟指标' : 'Vercel AI Gateway does not expose E2E latency';
 
   const overallStatus = useMemo<'ok' | 'degraded' | 'outage' | 'loading'>(() => {
     if (!models.length && loading) return 'loading';
@@ -158,8 +190,6 @@ export function PulseApp() {
     );
   };
 
-  const activeRouteModel = models.find((m) => m.family === routeModelFamily) || models[0] || null;
-
   const handleSaveFeed = (e: Event) => {
     e.preventDefault();
     const clean = feedDraft.trim().replace(/\/+$/, '');
@@ -167,17 +197,24 @@ export function PulseApp() {
     saveFeedUrl(clean);
     setFeedUrl(clean);
     setFeedOpen(false);
-    if (unchanged) {
-      void loadData(clean);
-    }
+    if (unchanged) void loadData(clean);
   };
+
+  const statusColor =
+    overallStatus === 'outage'
+      ? 'var(--seg-bad)'
+      : overallStatus === 'degraded'
+        ? 'var(--seg-out)'
+        : overallStatus === 'loading'
+          ? 'var(--faint)'
+          : 'var(--seg-cache)';
 
   return (
     <div class="site-ambient min-h-screen text-[var(--fg)]">
-      {/* Top Navbar */}
+      {/* Unified Site Navbar */}
       <header class="glass-nav sticky top-0 z-50">
         <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div class="flex items-center gap-3">
+          <div class="flex items-center gap-4">
             <a
               href="../"
               class="flex items-center gap-2 text-[var(--fg)] no-underline transition-opacity hover:opacity-85"
@@ -187,50 +224,46 @@ export function PulseApp() {
               </span>
               <span class="text-[14px] font-semibold tracking-tight">AGY-HUD</span>
             </a>
-            <span class="text-[var(--faint)]">/</span>
-            <span class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--fg)]">
-              <span
-                class="h-1.5 w-1.5 rounded-full"
-                style={{
-                  background:
-                    overallStatus === 'outage'
-                      ? '#ef4444'
-                      : overallStatus === 'degraded'
-                        ? '#f59e0b'
-                        : '#34d399',
-                }}
-              />
-              <span>{isZh ? 'Gemini 实时雷达' : 'Gemini Pulse'}</span>
-            </span>
+
+            <nav aria-label="Pulse navigation" class="hidden items-center gap-1 md:flex">
+              <a
+                href="../#overview"
+                class="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] no-underline transition-colors hover:text-[var(--fg)]"
+              >
+                {isZh ? '插件功能' : 'Features'}
+              </a>
+              <span class="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface)] px-2.5 py-1.5 text-[13px] font-semibold text-[var(--fg)]">
+                <span class="h-1.5 w-1.5 rounded-full" style={{ background: statusColor }} />
+                <span>{isZh ? 'Gemini 大盘' : 'Gemini Pulse'}</span>
+              </span>
+              <a
+                href={
+                  isZh
+                    ? 'https://github.com/skywalker512/agy-hud/blob/main/docs/GUIDE.zh-CN.md'
+                    : 'https://github.com/skywalker512/agy-hud/blob/main/docs/GUIDE.md'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--muted)] no-underline transition-colors hover:text-[var(--fg)]"
+              >
+                <span>{isZh ? '文档' : 'Docs'}</span>
+                <IconArrowUpRight size={12} class="text-[var(--faint)]" />
+              </a>
+            </nav>
           </div>
 
           <div class="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setFeedOpen((v) => !v)}
-              class={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium transition-colors ${
-                data?.mode === 'worker'
-                  ? 'border-[var(--seg-cache)]/50 bg-[var(--seg-cache)]/10 text-[var(--fg)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]'
-              }`}
-              title={isZh ? '接入你自己的 Cloudflare Worker 采集源以解锁 5 分钟粒度曲线、P99 长尾与 Tool 错误率' : 'Connect your Cloudflare Worker feed for 5-minute curves, P99 tail latency & tool error rate'}
-            >
-              <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              <span class="hidden sm:inline">
-                {data?.mode === 'worker'
-                  ? isZh ? 'Worker 5m 已连' : 'Worker 5m Live'
-                  : isZh ? 'Worker 采集源' : 'Worker Feed'}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => void loadData()}
               disabled={loading}
-              class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 font-mono text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)] disabled:opacity-50"
+              class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 font-mono text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)] disabled:opacity-50"
+              title={isZh ? '立即刷新大盘数据' : 'Refresh Pulse now'}
             >
               <span class={loading ? 'animate-spin' : ''}>↻</span>
-              <span class="hidden md:inline">{loading ? (isZh ? '同步中' : 'Sync') : fmtClock(data?.fetchedAtMs || 0)}</span>
+              <span class="hidden sm:inline">
+                {loading ? (isZh ? '同步中' : 'Sync') : formatAgeText(data?.fetchedAtMs || 0, isZh, nowTick)}
+              </span>
             </button>
 
             <ThemePicker
@@ -253,153 +286,89 @@ export function PulseApp() {
             </button>
 
             <a
-              href="https://github.com/skywalker512/agy-hud"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--border-strong)]"
+              href="../#install"
+              class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-white no-underline transition-opacity hover:opacity-90 sm:inline-flex"
             >
-              <IconGitHub size={14} />
+              {isZh ? '安装插件' : 'Install'}
             </a>
           </div>
         </div>
       </header>
 
-      <main class="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
-        {/* Optional Cloudflare Worker Feed Config Drawer */}
-        {feedOpen && (
-          <form
-            onSubmit={handleSaveFeed}
-            class="mb-6 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 sm:p-5"
-          >
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 class="text-[14px] font-semibold text-[var(--fg)]">
-                  {isZh ? '接入 Cloudflare Worker 5m 采集源（可选 · 免费免绑卡）' : 'Connect Cloudflare Worker 5m Feed (Optional · $0 Free Tier)'}
-                </h2>
-                <p class="mt-1 text-[12.5px] text-[var(--muted)]">
-                  {isZh
-                    ? '默认浏览器直连 OpenRouter + GCP 官方接口即可看 7 天曲线与实时可用率；填上你部署的 Worker 地址可额外解锁真 5 分钟粒度趋势曲线、P99 长尾延迟、Tool Call 报错率与 Vertex/AI Studio 节点拆解。'
-                    : 'Direct browser mode already streams live 7d curves & 5m/30m/1d uptime with zero backend. Add your deployed Worker URL to unlock true 5-minute intraday curves, P99 tail latency, Tool Call error rate, and Vertex vs AI Studio splits.'}
-                </p>
-              </div>
-              <a
-                href="https://github.com/skywalker512/agy-hud/tree/main/workers/gemini-pulse"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-ink)] hover:underline"
-              >
-                <span>{isZh ? '3 分钟部署模板' : '3-min Deploy Guide'}</span>
-                <IconArrowUpRight size={12} />
-              </a>
-            </div>
-            <div class="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                type="url"
-                value={feedDraft}
-                onInput={(e) => setFeedDraft((e.target as HTMLInputElement).value)}
-                placeholder="https://agy-hud.512.pub"
-                class="h-9 min-w-[240px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 font-mono text-[12px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
-              />
-              <button
-                type="submit"
-                class="h-9 cursor-pointer rounded-lg bg-[var(--accent)] px-4 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90"
-              >
-                {isZh ? '保存并拉取' : 'Connect'}
-              </button>
-              {feedUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFeedDraft('');
-                    saveFeedUrl('');
-                    setFeedUrl('');
-                    setFeedOpen(false);
-                    void loadData('');
-                  }}
-                  class="h-9 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[12px] text-[var(--muted)] hover:text-[var(--fg)]"
-                >
-                  {isZh ? '切回直连' : 'Use Direct'}
-                </button>
-              )}
-            </div>
-          </form>
-        )}
-
-        {/* Header + GCP Service Health Status Strip */}
-        <section class="mb-7 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      <main class="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+        {/* Compact 1-Line Status & Dual-Source Bar */}
+        <section class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p class="font-mono text-[11.5px] font-semibold uppercase tracking-wider text-[var(--accent-ink)]">
-              {isZh ? 'GLOBAL GEMINI TELEMETRY · 实时公开观测站' : 'GLOBAL GEMINI TELEMETRY · LIVE PUBLIC RADAR'}
-            </p>
-            <h1 class="display-heading mt-1.5 text-[28px] font-bold tracking-tight text-[var(--fg)] sm:text-[36px]">
-              {isZh ? 'Gemini 全球大盘健康与速度监控' : 'Gemini Global Health & Speed Pulse'}
+            <h1 class="display-heading text-[24px] font-bold tracking-tight text-[var(--fg)] sm:text-[28px]">
+              {isZh ? 'Gemini 大盘' : 'Gemini Pulse'}
             </h1>
-            <p class="mt-2 max-w-2xl text-[14px] leading-relaxed text-[var(--muted)]">
+            <p class="mt-0.5 text-[13px] text-[var(--muted)]">
               {isZh
-                ? '实时汇总 OpenRouter 全球公开统计与 Google Cloud 官方故障通告，覆盖 Gemini 4 Neon / Hydrogen / Carbon / Argon 与 3.8 Flash 的首字延迟、E2E 总耗时、生成速度、缓存命中与 Google Vertex / AI Studio 线路可用率。'
-                : 'Live public telemetry from OpenRouter & Google Cloud Service Health across Gemini 4 Neon, Hydrogen, Carbon, Argon, and 3.8 Flash — TTFT, E2E latency, TPS, cache hit rate, and Vertex vs AI Studio route uptime.'}
+                ? '以 OpenRouter (30m) 为主口径，Vercel AI Gateway (1h) 为旁证，均为第三方网关对 Google 上游的公开观测'
+                : 'OpenRouter (30m) primary baseline + Vercel AI Gateway (1h) cross-check — public third-party gateway telemetry'}
             </p>
           </div>
 
           <div
-            class={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
-              overallStatus === 'outage'
-                ? 'border-red-500/40 bg-red-500/10'
-                : overallStatus === 'degraded'
-                  ? 'border-amber-500/40 bg-amber-500/10'
-                  : 'border-[var(--border-strong)] bg-[var(--surface)]'
-            }`}
+            class="flex flex-wrap items-center gap-2.5 rounded-xl border px-3.5 py-2"
+            style={{
+              borderColor:
+                overallStatus === 'outage'
+                  ? 'var(--tint-bad-border)'
+                  : overallStatus === 'degraded' || stale
+                    ? 'var(--tint-out-border)'
+                    : 'var(--border-strong)',
+              background:
+                overallStatus === 'outage'
+                  ? 'var(--tint-bad)'
+                  : overallStatus === 'degraded' || stale
+                    ? 'var(--tint-out)'
+                    : 'var(--surface)',
+            }}
           >
-            <span
-              class="h-2.5 w-2.5 shrink-0 rounded-full"
-              style={{
-                background:
-                  overallStatus === 'outage'
-                    ? '#ef4444'
-                    : overallStatus === 'degraded'
-                      ? '#f59e0b'
-                      : overallStatus === 'loading'
-                        ? 'var(--faint)'
-                        : '#34d399',
-              }}
-            />
-            <div class="min-w-0">
-              <div class="text-[13px] font-semibold text-[var(--fg)]">
-                {overallStatus === 'outage'
-                  ? isZh ? '检测到 Gemini / Vertex AI 严重故障' : 'Active Gemini / Vertex AI Outage'
-                  : overallStatus === 'degraded'
-                    ? isZh ? '部分 Gemini 线路延迟偏高或降级' : 'Partial Gemini Degradation Detected'
-                    : overallStatus === 'loading'
-                      ? isZh ? '正在探测全球 Gemini 节点…' : 'Probing global Gemini endpoints…'
-                      : isZh ? 'Google Vertex & AI Studio 全线正常' : 'All Gemini & Vertex AI Systems Operational'}
-              </div>
-              <div class="mt-0.5 font-mono text-[11px] text-[var(--muted)]">
-                {data?.mode === 'worker'
-                  ? isZh
-                    ? `Worker 5m 采集源 · 已缓存 ${maxIntradayPts} 个 5m 切片`
-                    : `Worker 5m Feed · ${maxIntradayPts} intraday buckets`
-                  : isZh
-                    ? '浏览器实时直连 OpenRouter + GCP Status'
-                    : 'Direct Browser Live · OpenRouter + GCP Status'}
-              </div>
-            </div>
+            <span class="h-2 w-2 shrink-0 rounded-full" style={{ background: statusColor }} />
+            <span class="text-[12.5px] font-semibold text-[var(--fg)]">
+              {overallStatus === 'outage'
+                ? isZh ? 'Gemini / Vertex 严重故障' : 'Gemini / Vertex Outage'
+                : overallStatus === 'degraded'
+                  ? isZh ? '部分线路延迟偏高或降级' : 'Partial Degradation'
+                  : overallStatus === 'loading'
+                    ? isZh ? '正在探测全球节点…' : 'Probing global nodes…'
+                    : isZh ? '全线正常' : 'All Systems Operational'}
+            </span>
+            <span class="text-[var(--faint)]">·</span>
+            <span class="font-mono text-[11px] text-[var(--muted)]">
+              OR{hasVercel ? ' + VC' : ''} · {formatAgeText(data?.fetchedAtMs || 0, isZh, nowTick)}
+            </span>
+            {stale && (
+              <span
+                class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                style={{ background: 'var(--tint-out)', color: 'var(--seg-out)' }}
+              >
+                {isZh ? '快照偏旧' : 'Stale'}
+              </span>
+            )}
           </div>
         </section>
 
         {/* Active GCP Incidents Alert List */}
         {incidents.length > 0 && (
-          <section class="mb-6 flex flex-col gap-2">
+          <section class="mb-5 flex flex-col gap-2">
             {incidents.map((inc) => (
               <a
                 key={inc.id}
                 href={sanitizeGcpIncidentUrl(inc.url)}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="flex items-start justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-[var(--fg)] no-underline transition-colors hover:border-amber-500/70"
+                class="flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[var(--fg)] no-underline transition-colors"
+                style={{ borderColor: 'var(--tint-out-border)', background: 'var(--tint-out)' }}
               >
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 text-[12.5px] font-semibold">
-                    <span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10.5px] uppercase text-amber-400">
+                    <span
+                      class="rounded px-1.5 py-0.5 font-mono text-[10.5px] uppercase"
+                      style={{ background: 'var(--surface)', color: 'var(--seg-out)' }}
+                    >
                       {inc.severity}
                     </span>
                     <span>{inc.service}</span>
@@ -412,29 +381,17 @@ export function PulseApp() {
           </section>
         )}
 
-        <PulseScorecards
-          models={models}
-          selectedFamilies={selectedFamilies}
-          isZh={isZh}
-          onSelectModel={(fam) => {
-            toggleFamily(fam);
-            setRouteModelFamily(fam);
-          }}
-        />
-
-        {insights && <PulseInsightsStrip insights={insights} isZh={isZh} />}
-
-        {/* Main Interactive Multi-Model Curve Panel */}
-        <section class="mb-7 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
+        {/* Hero Workbench: Unified Time Range (2h · 6h · 24h · 7d) + Explicit + Vercel 1h + 5-Row Selector */}
+        <section class="mb-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5">
           <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div class="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-1">
               {(
                 [
-                  ['ttft', isZh ? 'TTFT 首字延迟' : 'TTFT Latency'],
-                  ['e2e', isZh ? 'E2E 总耗时' : 'E2E Latency'],
-                  ['tps', isZh ? 'TPS 生成速度' : 'Throughput'],
-                  ['cache', isZh ? '缓存命中率' : 'Cache Hit %'],
-                  ['uptime', isZh ? '可用率 Uptime' : 'Uptime %'],
+                  ['ttft', isZh ? 'TTFT 首字' : 'TTFT'],
+                  ['e2e', isZh ? 'E2E 总耗' : 'E2E'],
+                  ['tps', isZh ? 'TPS 速度' : 'TPS'],
+                  ['cache', isZh ? '缓存命中' : 'Cache %'],
+                  ['uptime', isZh ? '可用率' : 'Uptime'],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -453,51 +410,59 @@ export function PulseApp() {
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
-              {metric !== 'e2e' && (
-                <div class="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5 font-mono text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserPickedGranularity(true);
-                      setGranularity('5m');
-                    }}
-                    class={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
-                      granularity === '5m' ? 'bg-[var(--surface)] font-semibold text-[var(--fg)]' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    {maxIntradayPts > 0 ? `5m (${maxIntradayPts})` : '5m'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserPickedGranularity(true);
-                      setGranularity('7d');
-                    }}
-                    class={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
-                      granularity === '7d' ? 'bg-[var(--surface)] font-semibold text-[var(--fg)]' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    7d
-                  </button>
-                </div>
-              )}
-
-              {granularity === '5m' && metric !== 'e2e' && (
-                <div class="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5 font-mono text-[11px]">
-                  {([2, 6, 24] as const).map((hrs) => (
+              {/* Unified single range control: 2h · 6h · 24h · 7d */}
+              <div class="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5 font-mono text-[11px]">
+                {RANGES.map((r) => {
+                  const disabled = metric === 'e2e' && r !== '7d';
+                  const active = (metric === 'e2e' ? '7d' : range) === r;
+                  return (
                     <button
-                      key={hrs}
+                      key={r}
                       type="button"
-                      onClick={() => setIntradayHours(hrs)}
-                      class={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
-                        intradayHours === hrs ? 'bg-[var(--surface)] font-semibold text-[var(--fg)]' : 'text-[var(--muted)]'
+                      disabled={disabled}
+                      onClick={() => setRange(r)}
+                      title={
+                        disabled
+                          ? isZh ? 'E2E 延迟仅 OpenRouter 提供 7 天日线' : 'E2E latency is 7d daily only'
+                          : r === '7d'
+                            ? isZh ? 'OpenRouter 7 天日均 P50' : 'OpenRouter 7d daily P50'
+                            : isZh ? `近 ${r}（30m 滚动窗口，每 5m 采样）` : `Last ${r} (30m rolling, 5m samples)`
+                      }
+                      class={`rounded-md px-2.5 py-1 transition-colors ${
+                        disabled
+                          ? 'cursor-not-allowed opacity-35 text-[var(--muted)]'
+                          : active
+                            ? 'cursor-pointer bg-[var(--surface)] font-semibold text-[var(--fg)]'
+                            : 'cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]'
                       }`}
                     >
-                      {hrs}h
+                      {r}
                     </button>
-                  ))}
-                </div>
-              )}
+                  );
+                })}
+              </div>
+
+              {/* Explicit + Vercel 1h cross-check toggle */}
+              <button
+                type="button"
+                disabled={!canShowVercelOnChart}
+                onClick={() => setShowVercel((v) => !v)}
+                title={
+                  canShowVercelOnChart
+                    ? isZh ? '叠加/隐藏 Vercel AI Gateway 1h Vertex 虚线旁证（沿用同模型色）' : 'Toggle Vercel AI Gateway 1h Vertex dashed cross-check (same model color)'
+                    : vercelDisabledReason
+                }
+                class={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
+                  !canShowVercelOnChart
+                    ? 'cursor-not-allowed border-[var(--border)] bg-[var(--surface-2)] text-[var(--faint)] opacity-55'
+                    : showVercel
+                      ? 'cursor-pointer border-[var(--accent)] bg-[var(--tint-accent)] text-[var(--accent-ink)]'
+                      : 'cursor-pointer border-[var(--border)] bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                <span class="inline-block w-3 border-t-2 border-dashed border-current" />
+                <span>{isZh ? '+ Vercel 1h 旁证' : '+ Vercel 1h'}</span>
+              </button>
 
               {singleModel && canSplitProviders && (
                 <button
@@ -509,102 +474,203 @@ export function PulseApp() {
                       : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--fg)]'
                   }`}
                 >
-                  {isZh ? 'Vertex vs AI Studio 拆解' : 'Split Vertex vs AI Studio'}
+                  {isZh ? 'OR 节点拆解' : 'Split OR Providers'}
                 </button>
               )}
-            </div>
-          </div>
 
-          <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5">
-              {GEMINI_SPECS.map((spec) => {
-                const isSel = selectedFamilies.includes(spec.family);
-                return (
-                  <button
-                    key={spec.family}
-                    type="button"
-                    onClick={() => toggleFamily(spec.family)}
-                    onDblClick={() => setSelectedFamilies([spec.family])}
-                    class={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                      isSel
-                        ? 'bg-[var(--surface-2)] text-[var(--fg)]'
-                        : 'border-transparent bg-transparent text-[var(--muted)] hover:text-[var(--fg)]'
-                    }`}
-                    style={isSel ? { borderColor: `${spec.color}88` } : undefined}
-                    title={isZh ? '单击叠加/取消；双击独显该模型' : 'Click to toggle; double-click to solo'}
-                  >
-                    <span
-                      class="h-2 w-2 rounded-full"
-                      style={{ background: spec.color, opacity: isSel ? 1 : 0.35 }}
-                    />
-                    <span>{spec.label}</span>
-                  </button>
-                );
-              })}
               {selectedFamilies.length < GEMINI_SPECS.length && (
                 <button
                   type="button"
                   onClick={() => setSelectedFamilies(GEMINI_SPECS.map((s) => s.family))}
-                  class="cursor-pointer rounded-full px-2 py-1 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
+                  class="cursor-pointer rounded-lg border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
                 >
-                  {isZh ? '全选' : 'Select All'}
+                  {isZh ? '全选 5 模型' : 'All 5'}
                 </button>
               )}
             </div>
-            <span class="text-[11px] text-[var(--faint)]">
-              {isZh ? '双击模型胶囊可独显并对比供应商线路' : 'Double-click any model pill to solo'}
-            </span>
           </div>
 
-          <PulseChart
-            models={models}
-            selectedFamilies={selectedFamilies}
-            metric={metric}
-            granularity={granularity}
-            intradayHours={intradayHours}
-            splitProviders={splitProviders && canSplitProviders}
-            locale={locale}
-          />
+          <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_296px] lg:items-start">
+            <div class="min-w-0">
+              <PulseChart
+                models={models}
+                selectedFamilies={selectedFamilies}
+                metric={metric}
+                range={range}
+                showVercel={showVercel && canShowVercelOnChart}
+                splitProviders={splitProviders && canSplitProviders}
+                locale={locale}
+                error={error}
+                onRetry={() => void loadData()}
+              />
+              <div class="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 font-mono text-[10.5px] text-[var(--faint)]">
+                <span class="flex flex-wrap items-center gap-3">
+                  <span class="inline-flex items-center gap-1.5">
+                    <span class="inline-block w-3 border-t-2 border-solid border-[var(--muted)]" />
+                    <span>{effectiveIsIntraday ? 'OpenRouter (30m · 5m采样)' : 'OpenRouter (7d 日均)'}</span>
+                  </span>
+                  {showVercel && canShowVercelOnChart && (
+                    <span class="inline-flex items-center gap-1.5">
+                      <span class="inline-block w-3 border-t-2 border-dashed border-[var(--muted)]" />
+                      <span>{isZh ? 'Vercel AI (1h · Worker自采)' : 'Vercel AI (1h · Worker)'}</span>
+                    </span>
+                  )}
+                </span>
+                <span>
+                  {isZh ? '颜色 = 模型 · 线型 = 来源 · 双击右侧模型独显' : 'Color = model · Stroke = source · Double-click to solo'}
+                </span>
+              </div>
+            </div>
+
+            <PulseModelSelector
+              models={models}
+              selectedFamilies={selectedFamilies}
+              isZh={isZh}
+              onToggleModel={(fam) => {
+                toggleFamily(fam);
+                setExpandedFamily(fam);
+              }}
+              onSoloModel={(fam) => {
+                setSelectedFamilies([fam]);
+                setExpandedFamily(fam);
+              }}
+            />
+          </div>
         </section>
 
-        <PulseTelemetryMatrix
+        {insights && <PulseInsightsStrip insights={insights} isZh={isZh} />}
+
+        <PulseUnifiedTable
           models={models}
           insights={insights}
-          routeModelFamily={routeModelFamily}
-          isZh={isZh}
-          onSelectRouteModel={setRouteModelFamily}
-        />
-
-        <PulseRoutesTable
-          activeRouteModel={activeRouteModel}
-          routeModelFamily={routeModelFamily}
+          expandedFamily={expandedFamily}
           loading={loading}
           isZh={isZh}
-          onSelectRouteModel={setRouteModelFamily}
+          onToggleExpand={(fam) => setExpandedFamily((cur) => (cur === fam ? null : fam))}
         />
 
-        {/* Bottom CTA back to AGY-HUD Plugin */}
-        <section class="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-5 sm:flex sm:items-center sm:justify-between sm:gap-6 sm:p-6">
-          <div>
-            <h2 class="text-[16px] font-semibold text-[var(--fg)]">
-              {isZh
-                ? '想把「你自己的本地实测曲线」直接叠在这张大盘图上？'
-                : 'Want to overlay your own local latency curve on top of this global chart?'}
+        {/* Methodology + Compact Plugin CTA */}
+        <section class="mb-8 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5">
+            <h2 class="text-[13.5px] font-semibold text-[var(--fg)]">
+              {isZh ? '口径说明与双源共识' : 'Methodology & Dual-Source Consensus'}
             </h2>
-            <p class="mt-1 text-[13px] text-[var(--muted)]">
+            <p class="mt-1.5 text-[12.5px] leading-relaxed text-[var(--muted)]">
               {isZh
-                ? '安装 AGY-HUD 官方侧边栏插件，在 Antigravity 内把本机 7d/30m 真实首字、吐字速度与缓存命中直接和全球大盘同图对比。'
-                : 'Install the native AGY-HUD side-pane plugin for Google Antigravity to compare your local 7d/30m TTFT, TPS, and cache hit rate directly against the global Gemini pool.'}
+                ? 'OpenRouter 统计为近 30 分钟滚动窗口（每 5 分钟采样记录至 24 小时环形缓存），Vercel AI Gateway 为近 1 小时 Vertex TTFT / 吞吐 / 可用率。两源口径不混算平均，图中用「实线 = OpenRouter、同色虚线 = Vercel 1h」并列展示；当 OpenRouter 偏慢但 Vercel Vertex ≤3.5s 且可用率 ≥99% 时，标记为「OR 路由偏慢 · Vercel 正常」以减少误报。'
+                : 'OpenRouter reports a 30m rolling window (sampled every 5m into a 24h ring buffer), while Vercel AI Gateway reports a 1h Vertex TTFT, throughput, and uptime window. Both sources are never blindly averaged: solid lines show OpenRouter and matching dashed lines show Vercel 1h.'}
             </p>
           </div>
-          <a
-            href="../#install"
-            class="mt-4 inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-[13px] font-semibold text-white no-underline transition-opacity hover:opacity-90 sm:mt-0"
-          >
-            <span>{isZh ? '一行命令安装 AGY-HUD' : 'Install AGY-HUD'}</span>
-            <IconArrowUpRight size={14} />
-          </a>
+
+          <div class="flex flex-col justify-between rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 sm:p-5">
+            <div>
+              <h2 class="text-[14px] font-semibold text-[var(--fg)]">
+                {isZh ? '在 Antigravity 内对比本机实测' : 'Compare against your local calls'}
+              </h2>
+              <p class="mt-1 text-[12.5px] leading-relaxed text-[var(--muted)]">
+                {isZh
+                  ? '安装 AGY-HUD 侧边栏插件，在实时曲线上直接叠加本机 30m / 5m 实测分段。'
+                  : 'Install AGY-HUD to overlay your local 30m / 5m segments directly on live Gemini Pulse curves.'}
+              </p>
+            </div>
+            <a
+              href="../#install"
+              class="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-white no-underline transition-opacity hover:opacity-90"
+            >
+              <span>{isZh ? '一行命令安装 AGY-HUD' : 'Install AGY-HUD'}</span>
+              <IconArrowUpRight size={14} />
+            </a>
+          </div>
         </section>
+
+        {/* Minimal Footer + Optional Custom Worker Feed Drawer */}
+        <footer class="border-t border-[var(--border)] pt-5 text-[12px] text-[var(--muted)]">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <a href="../" class="font-semibold text-[var(--fg)] no-underline hover:underline">
+                AGY-HUD
+              </a>
+              <span class="text-[var(--faint)]">·</span>
+              <span>
+                {data?.mode === 'worker'
+                  ? isZh ? '通道：agy-hud Worker 聚合' : 'Channel: agy-hud Worker'
+                  : isZh ? '通道：浏览器直连' : 'Channel: Direct browser'}
+              </span>
+              <span class="text-[var(--faint)]">·</span>
+              <span>{isZh ? '来源：OpenRouter · Vercel · GCP' : 'Sources: OpenRouter · Vercel · GCP'}</span>
+            </div>
+            <div class="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setFeedOpen((v) => !v)}
+                class="cursor-pointer font-mono text-[11.5px] text-[var(--muted)] underline-offset-4 hover:text-[var(--fg)] hover:underline"
+              >
+                {isZh ? '自定义 Worker 通道' : 'Custom Worker Feed'}
+              </button>
+              <a
+                href="https://github.com/skywalker512/agy-hud"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-[var(--muted)] no-underline hover:text-[var(--fg)]"
+              >
+                <IconGitHub size={13} />
+                <span>GitHub</span>
+              </a>
+            </div>
+          </div>
+
+          {feedOpen && (
+            <form
+              onSubmit={handleSaveFeed}
+              class="mt-4 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-4"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[12.5px] font-semibold text-[var(--fg)]">
+                  {isZh ? '自定义 Cloudflare Worker 采集通道（可选）' : 'Custom Cloudflare Worker Channel (Optional)'}
+                </span>
+                <a
+                  href="https://github.com/skywalker512/agy-hud/tree/main/workers/gemini-pulse"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-[11.5px] text-[var(--accent-ink)] hover:underline"
+                >
+                  <span>{isZh ? '部署模板' : 'Deploy guide'}</span>
+                  <IconArrowUpRight size={11} />
+                </a>
+              </div>
+              <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  value={feedDraft}
+                  onInput={(e) => setFeedDraft((e.target as HTMLInputElement).value)}
+                  placeholder="https://agy-hud.512.pub"
+                  class="h-8 min-w-[220px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 font-mono text-[11.5px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="submit"
+                  class="h-8 cursor-pointer rounded-lg bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-white hover:opacity-90"
+                >
+                  {isZh ? '保存' : 'Save'}
+                </button>
+                {feedUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedDraft('');
+                      saveFeedUrl('');
+                      setFeedUrl('');
+                      setFeedOpen(false);
+                      void loadData('');
+                    }}
+                    class="h-8 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[11.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+                  >
+                    {isZh ? '切回直连' : 'Direct'}
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </footer>
       </main>
     </div>
   );

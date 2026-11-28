@@ -1,5 +1,5 @@
 export type Lang = 'en' | 'zh';
-export type HudTab = 'live' | 'calls' | 'account';
+export type HudTab = 'live' | 'calls' | 'quota' | 'insights';
 export type ChartMetric = 'tps' | 'ttft' | 'out' | 'cache' | 'ctx' | 'quota';
 export type ConvMode = 'auto' | 'latest' | 'custom';
 export type SessionKind = 'main' | 'side_question' | 'subagent';
@@ -781,6 +781,15 @@ export interface GeminiLocalCtxBucket {
   p50Tps: number | null;
 }
 
+export interface GeminiLocalIntradayBucket {
+  bucketMs: number;
+  x: string;
+  calls: number;
+  p50TtftSec: number | null;
+  p50Tps: number | null;
+  cacheHitPct: number | null;
+}
+
 export interface GeminiLocalBaseline {
   calls7d: number;
   p50TtftSec: number | null;
@@ -808,6 +817,10 @@ export interface GeminiLocalBaseline {
   cacheHit24hPct?: number | null;
   daily7d?: GeminiLocalDailyPoint[];
   daily7dMatched?: GeminiLocalDailyPoint[];
+  intraday24h?: GeminiLocalIntradayBucket[];
+  intraday24hMatched?: GeminiLocalIntradayBucket[];
+  intraday5m2h?: GeminiLocalIntradayBucket[];
+  intraday5m2hMatched?: GeminiLocalIntradayBucket[];
 }
 
 export interface GeminiTimeSeriesPoint {
@@ -835,6 +848,9 @@ export interface GeminiIntradayPoint {
   uptime5mPct?: number | null;
   uptime30mPct: number | null;
   requestCount30m?: number;
+  vercelTtftSec?: number | null;
+  vercelTps?: number | null;
+  vercelUptime1hPct?: number | null;
   byProvider?: Record<string, { ttft?: number | null; tps?: number | null; cache?: number | null }>;
 }
 
@@ -848,12 +864,70 @@ export interface GeminiModelTimeSeries {
   intraday30m?: GeminiIntradayPoint[];
 }
 
+export type PulseStatusReason =
+  | 'ok'
+  | 'gcp_incident'
+  | 'uptime_outage'
+  | 'uptime_degraded'
+  | 'provider_degraded'
+  | 'high_p50'
+  | 'high_p90'
+  | 'openrouter_routing';
+
+export interface PulseRouteInfo {
+  tag: string;
+  provider: string;
+  status: number;
+  uptime5mPct: number | null;
+  uptime30mPct: number | null;
+  uptime1dPct: number | null;
+  promptPricePerM: number | null;
+  completionPricePerM: number | null;
+  contextLength: number | null;
+}
+
+export interface GeminiVercelEndpointPulse {
+  provider: string;
+  providerSlug: string;
+  status: number;
+  p50TtftSec: number | null;
+  p95TtftSec: number | null;
+  p50Tps: number | null;
+  p95Tps: number | null;
+  uptime15mPct: number | null;
+  uptime1hPct: number | null;
+  uptime1dPct: number | null;
+}
+
+export interface GeminiSourcePulse {
+  p50TtftSec: number | null;
+  p90TtftSec?: number | null;
+  p95TtftSec?: number | null;
+  p50Tps: number | null;
+  p95Tps?: number | null;
+  uptime15mPct?: number | null;
+  uptime30mPct?: number | null;
+  uptime1hPct?: number | null;
+  uptime1dPct?: number | null;
+  cacheHitPct?: number | null;
+  windowMinutes: number;
+  primaryProvider: string;
+  degradedProviders?: string[];
+  endpoints?: GeminiVercelEndpointPulse[];
+}
+
+export interface GeminiModelSources {
+  openrouter?: GeminiSourcePulse | null;
+  vercel?: GeminiSourcePulse | null;
+}
+
 export interface GeminiModelGlobalPulse {
   family: string;
   slug: string;
   permaslug?: string;
   label: string;
   status: PulseHealthStatus;
+  statusReason?: PulseStatusReason;
   p50TtftSec: number | null;
   p75TtftSec: number | null;
   p90TtftSec: number | null;
@@ -878,6 +952,8 @@ export interface GeminiModelGlobalPulse {
   primaryProvider: string;
   degradedProviders: string[];
   endpoints?: GeminiEndpointPulse[];
+  routes?: PulseRouteInfo[];
+  sources?: GeminiModelSources;
   series?: GeminiModelTimeSeries;
   local?: GeminiLocalBaseline | null;
 }
@@ -912,6 +988,9 @@ export interface TtftAttribution {
   globalCachePct: number | null;
   globalUptime30mPct: number | null;
   globalStatus: PulseHealthStatus | 'unknown';
+  globalStatusReason?: PulseStatusReason;
+  vercelP50TtftSec?: number | null;
+  vercelP50Tps?: number | null;
   globalRequests30m: number;
   activeIncidentCount: number;
 }

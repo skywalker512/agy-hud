@@ -1,20 +1,26 @@
 import {
   GEMINI_PULSE_MODELS,
-  classifyModelPulseStatus,
+  classifyModelPulseWithReason,
   finiteNum,
   normalizeProviderLabel,
   parseGcpGeminiIncidents,
   parseOpenRouterComparisonSeries,
+  parseVercelEndpointsJson,
   roundNum,
   sanitizeGcpIncidentUrl,
   sanitizeIncident,
   sanitizeIntradayPoints,
+  sanitizeModelSources,
+  sanitizePulseRoutes,
   sanitizeSeriesPoints,
+  sanitizeStatusReason,
   type GcpActiveIncident,
   type GeminiIntradayPoint,
+  type GeminiModelSources,
   type GeminiPulseModelSpec,
   type GeminiTimeSeriesPoint,
   type PulseHealthStatus,
+  type PulseStatusReason,
 } from '../../../plugin/sidecars/hud_panel/lib/pulse-core.ts';
 
 export type GeminiSpec = GeminiPulseModelSpec;
@@ -22,6 +28,7 @@ export const GEMINI_SPECS: readonly GeminiSpec[] = GEMINI_PULSE_MODELS;
 export type PulseTimeSeriesPoint = GeminiTimeSeriesPoint;
 export type PulseIntradayPoint = GeminiIntradayPoint;
 export type GcpIncident = GcpActiveIncident;
+export type { GeminiModelSources, PulseStatusReason };
 
 export { sanitizeGcpIncidentUrl };
 
@@ -48,6 +55,7 @@ export interface PulseModelData {
   shortLabel: string;
   color: string;
   status: PulseHealthStatus;
+  statusReason?: PulseStatusReason;
   p50TtftSec: number | null;
   p75TtftSec: number | null;
   p90TtftSec: number | null;
@@ -71,6 +79,7 @@ export interface PulseModelData {
   requestCount30m: number;
   degradedProviders: string[];
   routes: PulseEndpointRoute[];
+  sources?: GeminiModelSources;
   series: {
     ttft7d: PulseTimeSeriesPoint[];
     e2e7d: PulseTimeSeriesPoint[];
@@ -89,10 +98,26 @@ export interface PulseDashboardData {
   incidents: GcpIncident[];
 }
 
-const CACHE_KEY = 'agy-hud-gemini-pulse-web-v1';
+const CACHE_KEY = 'agy-hud-gemini-pulse-web-v2';
 const FEED_URL_KEY = 'agy-hud-gemini-pulse-feed-url';
 export const DEFAULT_WORKER_FEED_URL = 'https://agy-hud.512.pub';
+export const PULSE_STALE_MS = 20 * 60_000;
 const MAX_FEED_BODY_BYTES = 5 * 1024 * 1024;
+
+export function isPulseStale(fetchedAtMs: number, nowMs = Date.now()): boolean {
+  return !fetchedAtMs || nowMs - fetchedAtMs > PULSE_STALE_MS;
+}
+
+export function formatAgeText(fetchedAtMs: number, isZh: boolean, nowMs = Date.now()): string {
+  if (!fetchedAtMs) return isZh ? '未同步' : 'Not synced';
+  const diffSec = Math.max(0, Math.round((nowMs - fetchedAtMs) / 1000));
+  if (diffSec < 60) return isZh ? '刚刚更新' : 'Just now';
+  const mins = Math.round(diffSec / 60);
+  if (mins < 60) return isZh ? `${mins} 分钟前` : `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return isZh ? `${hrs} 小时${rem ? ` ${rem} 分` : ''}前` : `${hrs}h${rem ? ` ${rem}m` : ''} ago`;
+}
 
 function parsePricePerM(raw: unknown): number | null {
   const n = Number(raw);
@@ -109,11 +134,6 @@ function isValidHttpsFeedUrl(raw: string): boolean {
   }
 }
 
-/**
- * Resolve active feed URL.
- * Security: `?feed=...` query overrides are strictly session-only and NEVER persisted to
- * `localStorage`, preventing shared links from permanently poisoning the browser's feed.
- */
 export function getSavedFeedUrl(): string {
   try {
     const qs = new URLSearchParams(window.location.search).get('feed');
@@ -219,25 +239,44 @@ async function fetchModelRoutes(slug: string): Promise<{ permaslug: string | nul
   return { permaslug, routes };
 }
 
+function mapEmbeddedRoutes(rawRoutes: unknown): PulseEndpointRoute[] {
+  return sanitizePulseRoutes(rawRoutes).map((r) => ({
+    providerName: r.provider,
+    tag: r.tag,
+    serviceTier: r.tag.includes('/priority') ? 'priority' : r.tag.includes('/flex') ? 'flex' : 'standard',
+    status: r.status,
+    uptime5m: r.uptime5mPct,
+    uptime30m: r.uptime30mPct,
+    uptime1d: r.uptime1dPct,
+    contextLength: r.contextLength,
+    maxCompletionTokens: null,
+    promptPerM: r.promptPricePerM,
+    cachedPerM: null,
+    completionPerM: r.completionPricePerM,
+  }));
+}
+
 async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData | null> {
   const endpoint = feedUrl.endsWith('.json') ? feedUrl : `${feedUrl.replace(/\/+$/, '')}/v1/pulse.json`;
   const json = await fetchJson<any>(endpoint, 8000);
   if (!json || !Array.isArray(json.models) || json.models.length === 0) return null;
 
-  // Enrich with live routes & pricing from OpenRouter's CORS /endpoints API within a short
-  // budget so slow/blocked OpenRouter networks never delay rendering the already-fetched Worker snapshot.
+  // Only enrich routes from OpenRouter directly if the Worker snapshot predates embedded `routes[]`
+  const hasEmbeddedRoutes = json.models.some((m: any) => Array.isArray(m?.routes) && m.routes.length > 0);
   const routeMap = new Map<string, PulseEndpointRoute[]>();
-  const routeEnrich = Promise.all(
-    GEMINI_SPECS.map(async (spec) => {
-      try {
-        const { routes } = await fetchModelRoutes(spec.slug);
-        routeMap.set(spec.family, routes);
-      } catch {
-        /* non-fatal */
-      }
-    }),
-  );
-  await Promise.race([routeEnrich, new Promise((r) => setTimeout(r, 1500))]);
+  if (!hasEmbeddedRoutes) {
+    const routeEnrich = Promise.all(
+      GEMINI_SPECS.map(async (spec) => {
+        try {
+          const { routes } = await fetchModelRoutes(spec.slug);
+          routeMap.set(spec.family, routes);
+        } catch {
+          /* non-fatal */
+        }
+      }),
+    );
+    await Promise.race([routeEnrich, new Promise((r) => setTimeout(r, 1500))]);
+  }
 
   const models: PulseModelData[] = GEMINI_SPECS.map((spec) => {
     const m = json.models.find((row: any) => row && row.family === spec.family) || {};
@@ -245,13 +284,17 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
     const e2e7d = sanitizeSeriesPoints(m.series?.e2e7d);
     const tps7d = sanitizeSeriesPoints(m.series?.tps7d);
     const cache7d = sanitizeSeriesPoints(m.series?.cache7d);
-    const uptime7d = sanitizeSeriesPoints(m.series?.uptime7d);
+    const rawUptime7d = sanitizeSeriesPoints(m.series?.uptime7d);
+    const uptime7d = rawUptime7d.length > 8 ? rawUptime7d.slice(-8) : rawUptime7d;
     const intraday30m = sanitizeIntradayPoints(m.series?.intraday30m);
     const degradedProviders = Array.isArray(m.degradedProviders)
       ? m.degradedProviders.filter((p: unknown): p is string => typeof p === 'string').map((p: string) => p.slice(0, 64))
       : [];
     const reqCount = finiteNum(m.requestCount30m);
     const toolCalls = finiteNum(m.toolCalls24h);
+    const embeddedRoutes = mapEmbeddedRoutes(m.routes);
+    const sources = sanitizeModelSources(m.sources);
+    const statusReason = sanitizeStatusReason(m.statusReason);
     return {
       family: spec.family,
       slug: spec.slug,
@@ -260,6 +303,7 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
       shortLabel: spec.shortLabel,
       color: spec.color,
       status: m.status === 'outage' || m.status === 'degraded' ? m.status : 'ok',
+      ...(statusReason ? { statusReason } : {}),
       p50TtftSec: finiteNum(m.p50TtftSec),
       p75TtftSec: finiteNum(m.p75TtftSec),
       p90TtftSec: finiteNum(m.p90TtftSec),
@@ -282,7 +326,8 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
       effectiveOutputPrice: finiteNum(m.effectiveOutputPrice),
       requestCount30m: reqCount !== null && reqCount > 0 ? Math.round(reqCount) : 0,
       degradedProviders,
-      routes: routeMap.get(spec.family) || [],
+      routes: embeddedRoutes.length > 0 ? embeddedRoutes : routeMap.get(spec.family) || [],
+      ...(sources ? { sources } : {}),
       series: {
         ttft7d,
         e2e7d,
@@ -306,7 +351,6 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
     models,
     incidents: safeIncidents,
   };
-  // Only overwrite browser cache when using the default/saved feed (avoid caching untrusted ?feed= overrides)
   if (feedUrl === DEFAULT_WORKER_FEED_URL || !new URLSearchParams(window.location.search).has('feed')) {
     saveCachedPulse(data);
   }
@@ -320,13 +364,17 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
     if (workerData) return workerData;
   }
 
-  // Direct zero-server browser live fetch (OpenRouter CORS APIs + Google Cloud Service Health JSON)
+  // Direct zero-server browser live fetch (OpenRouter + Vercel AI Gateway + GCP Service Health)
   const gcpPromise = fetchJson<Array<Record<string, any>>>('https://status.cloud.google.com/incidents.json').then(
     (raw) => parseGcpGeminiIncidents(raw),
   );
 
   const modelPromises = GEMINI_SPECS.map(async (spec) => {
-    const { permaslug, routes } = await fetchModelRoutes(spec.slug);
+    const [{ permaslug, routes }, vercelRaw] = await Promise.all([
+      fetchModelRoutes(spec.slug),
+      fetchJson<any>(`https://ai-gateway.vercel.sh/v1/models/${spec.slug}/endpoints`, 6000),
+    ]);
+    const vercel = parseVercelEndpointsJson(vercelRaw);
     const stdRoutes = routes.filter((r) => r.tag === 'google-vertex/global' || r.tag === 'google-ai-studio');
     const pool = stdRoutes.length ? stdRoutes : routes;
     const up5s = pool.map((r) => r.uptime5m).filter((v): v is number => v !== null);
@@ -372,6 +420,7 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
       spec,
       permaslug: permaslug || undefined,
       routes,
+      vercel,
       uptime5mPct,
       uptime30mPct,
       uptime1dPct,
@@ -385,17 +434,40 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
   });
 
   const [incidents, rows] = await Promise.all([gcpPromise, Promise.all(modelPromises)]);
+  const anyData = rows.some((r) => r.routes.length > 0 || r.vercel !== null || r.latestTtft !== null);
+  if (!anyData) {
+    throw new Error('Unable to reach OpenRouter or Vercel AI Gateway');
+  }
 
   const models: PulseModelData[] = rows.map((r) => {
-    const status = classifyModelPulseStatus(
+    const { status, reason: statusReason } = classifyModelPulseWithReason(
       {
         uptime30mPct: r.uptime30mPct,
         degradedProviders: r.degradedProviders,
         p50TtftSec: r.latestTtft,
         p90TtftSec: null,
+        vercel: r.vercel,
       },
       incidents,
     );
+    const sources: GeminiModelSources = {
+      ...(r.latestTtft !== null || r.latestTps !== null || r.uptime30mPct !== null
+        ? {
+            openrouter: {
+              p50TtftSec: r.latestTtft,
+              p50Tps: r.latestTps,
+              uptime30mPct: r.uptime30mPct,
+              uptime1dPct: r.uptime1dPct,
+              cacheHitPct: r.latestCache,
+              // Direct browser fallback only has OpenRouter 7d daily averages for TTFT/TPS
+              // (the 30m SSR page is CORS-blocked), so report 1440m honestly instead of 30m.
+              windowMinutes: 1440,
+              primaryProvider: r.routes[0]?.providerName || 'Google Vertex',
+            },
+          }
+        : {}),
+      ...(r.vercel ? { vercel: r.vercel } : {}),
+    };
     return {
       family: r.spec.family,
       slug: r.spec.slug,
@@ -404,6 +476,7 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
       shortLabel: r.spec.shortLabel,
       color: r.spec.color,
       status,
+      statusReason,
       p50TtftSec: r.latestTtft,
       p75TtftSec: null,
       p90TtftSec: null,
@@ -427,6 +500,7 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
       requestCount30m: 0,
       degradedProviders: r.degradedProviders,
       routes: r.routes,
+      ...(Object.keys(sources).length > 0 ? { sources } : {}),
       series: r.series,
     };
   });

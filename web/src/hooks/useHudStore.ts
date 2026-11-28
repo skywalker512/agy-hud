@@ -147,7 +147,15 @@ export interface HudStore {
 
 export function useHudStore(): HudStore {
   const [lang, setLang] = useState<Lang>(() => resolveInitialLang());
-  const [tab, setTabState] = useState<HudTab>(() => readStorage('agy_hud_tab', ['live', 'calls', 'account'] as const, 'live'));
+  const [tab, setTabState] = useState<HudTab>(() => {
+    try {
+      const raw = localStorage.getItem('agy_hud_tab');
+      if (raw === 'account') return 'quota';
+    } catch {
+      /* ignore */
+    }
+    return readStorage('agy_hud_tab', ['live', 'calls', 'quota', 'insights'] as const, 'live');
+  });
   const [metric, setMetricState] = useState<ChartMetric>(() =>
     readStorage('agy_hud_metric', ['tps', 'ttft', 'out', 'cache', 'ctx', 'quota'] as const, 'tps'),
   );
@@ -344,7 +352,7 @@ export function useHudStore(): HudStore {
           ? (paneInfo?.convId || '')
           : '';
       const apiMode = curMode === 'latest' ? 'latest' : 'auto';
-      const includeQuota = Boolean(usedRefreshQuota || tabRef.current === 'account');
+      const includeQuota = Boolean(usedRefreshQuota || tabRef.current === 'quota');
       const qs = new URLSearchParams({
         mode: apiMode,
         includeQuota: includeQuota ? '1' : '0',
@@ -576,7 +584,7 @@ export function useHudStore(): HudStore {
       } catch {
         /* ignore */
       }
-      if (nextTab === 'account') {
+      if (nextTab === 'quota') {
         checkAccountOnceRef.current = true;
         triggerImmediatePoll(true);
       }

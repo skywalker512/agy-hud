@@ -1,6 +1,8 @@
 import { useState } from 'preact/hooks';
+import pluginManifest from '../../../plugin/plugin.json';
 import type { Locale, SiteCopy } from '../i18n/content';
 import { AGY_DARK_THEMES, AGY_LIGHT_THEMES, type AgyTheme, type ContrastMode } from '../themes/agyThemes';
+import { IconCheck } from './Icons';
 import { InstallSwitcher } from './InstallSwitcher';
 import { LiveHudFrame, type DemoJumpCmd, type DemoJumpRequest } from './LiveHudFrame';
 
@@ -34,35 +36,28 @@ export function HeroSection({
   const isZh = locale === 'zh';
   const [hoveredTheme, setHoveredTheme] = useState<AgyTheme | null>(null);
   const labelTheme = hoveredTheme || theme;
+  const versionTag = `v${pluginManifest.version}`;
 
   return (
-    <section id="top" class="relative pt-8 pb-16 sm:pt-12 sm:pb-24">
+    <section id="top" class="relative pt-8 pb-16 sm:pt-12 sm:pb-20">
       <div class="mx-auto max-w-6xl px-4 sm:px-6">
-        <div class="grid items-center gap-10 lg:grid-cols-[minmax(0,1.06fr)_minmax(380px,432px)] lg:gap-14">
-          {/* Left column: Confident release pitch + immediate install + 16-theme quick swatch bar */}
-          <div class="min-w-0">
-            <div class="mb-5 flex flex-wrap items-center gap-2">
-              <a
-                href="#overview"
-                class="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--fg-2)] no-underline transition-colors hover:border-[var(--accent)]"
-              >
+        <div class="grid items-start gap-10 lg:grid-cols-[minmax(0,1.06fr)_minmax(380px,432px)] lg:gap-14">
+          {/* Left column: Crisp value proposition + immediate install + 3 trust badges */}
+          <div class="min-w-0 lg:pt-6">
+            <div class="mb-5">
+              <span class="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1 font-mono text-[11.5px] font-medium text-[var(--fg-2)]">
                 <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--seg-cache)]" />
-                <span class="truncate font-mono">{copy.hero.badge}</span>
-              </a>
-              <a
-                href="./pulse/"
-                class="inline-flex items-center gap-1.5 rounded-full border border-[var(--seg-cache)]/45 bg-[var(--seg-cache)]/10 px-3 py-1 text-[11.5px] font-semibold text-[var(--fg)] no-underline transition-colors hover:border-[var(--seg-cache)]"
-              >
-                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--seg-cache)]" />
-                <span>{copy.hero.pulseCta} →</span>
-              </a>
+                <span class="truncate">
+                  {versionTag} · {copy.hero.badgeSuffix}
+                </span>
+              </span>
             </div>
 
-            <h1 class="display-heading text-[36px] leading-[1.08] font-bold text-[var(--fg)] sm:text-[48px] lg:text-[54px] lg:leading-[1.05]">
+            <h1 class="display-heading text-[36px] leading-[1.08] font-bold text-[var(--fg)] sm:text-[48px] lg:text-[52px] lg:leading-[1.06]">
               {copy.hero.headline}
             </h1>
 
-            <p class="mt-5 max-w-xl text-[15.5px] leading-[1.7] text-[var(--muted)] sm:text-[16.5px]">
+            <p class="mt-5 max-w-xl text-[15.5px] leading-[1.68] text-[var(--muted)] sm:text-[16.5px]">
               {copy.hero.subhead}
             </p>
 
@@ -71,36 +66,46 @@ export function HeroSection({
               <InstallSwitcher locale={locale} copy={copy} />
             </div>
 
-            <p class="mt-3.5 font-mono text-[11.5px] text-[var(--faint)]">
-              {copy.hero.meta}
-            </p>
+            {/* 3 crisp security & architecture trust badges */}
+            <div class="mt-4 flex flex-wrap items-center gap-2">
+              {copy.hero.trustBadges.map((badge) => (
+                <span
+                  key={badge}
+                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-2.5 py-1 font-mono text-[11px] text-[var(--fg-2)]"
+                >
+                  <IconCheck size={11} class="text-[var(--seg-cache)]" />
+                  <span>{badge}</span>
+                </span>
+              ))}
+            </div>
+          </div>
 
-            {/* Sleek 1-Row 16-Theme Swatch Dock (12 Dark | 4 Light, click to switch — no hover flicker) */}
-            <div class="mt-6 max-w-xl rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 px-3.5 py-2.5">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2 text-[11.5px]">
-                  <span class="font-medium text-[var(--muted)]">
-                    {isZh ? '16 套官方主题' : '16 Official Themes'}
-                  </span>
-                  <span class="text-[var(--faint)]">·</span>
-                  <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[var(--fg)]">
-                    <span
-                      class="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: labelTheme.swatches[2] }}
-                    />
-                    <span>{labelTheme.name}</span>
-                    <span class="font-normal text-[var(--faint)]">
-                      {labelTheme.mode === 'dark' ? (isZh ? '深色' : 'Dark') : (isZh ? '浅色' : 'Light')}
-                    </span>
-                  </span>
-                </div>
+          {/* Right column: Real embedded AGY-HUD + compact 16-theme swatch dock */}
+          <div class="relative">
+            <LiveHudFrame
+              locale={locale}
+              theme={theme}
+              contrast={contrast}
+              jumpCmd={demoJump}
+              canReturnToFeature={canReturnToFeature}
+              onReturnToFeature={onReturnToFeature}
+              onCycleTheme={onCycleTheme}
+              onJumpDemo={onJumpDemo}
+            />
+
+            {/* Compact 16-theme dock attached right beneath the live demo */}
+            <div class="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-2">
+              <div class="flex items-center justify-between gap-2 text-[10.5px]">
+                <span class="font-mono text-[var(--muted)]">
+                  {labelTheme.name} · {labelTheme.mode === 'dark' ? (isZh ? '深色' : 'Dark') : (isZh ? '浅色' : 'Light')}
+                </span>
                 <span class="font-mono text-[10px] text-[var(--faint)]">
-                  {isZh ? '点击切换主题' : 'Click to switch'}
+                  {isZh ? '16 套官方主题' : '16 official themes'}
                 </span>
               </div>
 
               <div
-                class="mt-2.5 flex flex-wrap items-center gap-1.5"
+                class="mt-1.5 flex flex-wrap items-center gap-1"
                 role="radiogroup"
                 aria-label={copy.hero.themeStripLabel}
                 onMouseLeave={() => setHoveredTheme(null)}
@@ -119,27 +124,20 @@ export function HeroSection({
                       onMouseEnter={() => setHoveredTheme(th)}
                       onFocus={() => setHoveredTheme(th)}
                       onBlur={() => setHoveredTheme(null)}
-                      class={`relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      class={`flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition-transform ${
                         isActive
-                          ? 'scale-110 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]'
+                          ? 'scale-110 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--surface)]'
                           : 'hover:scale-115'
                       }`}
                     >
                       <span
-                        class="h-[18px] w-[18px] rounded-full border border-white/20 shadow-xs"
-                        style={{
-                          background: `linear-gradient(135deg, ${th.swatches[0]} 48%, ${th.swatches[2]} 52%)`,
-                        }}
+                        class="h-3.5 w-3.5 rounded-full border border-white/20"
+                        style={{ background: `linear-gradient(135deg, ${th.swatches[0]} 48%, ${th.swatches[2]} 52%)` }}
                       />
                     </button>
                   );
                 })}
-
-                <span
-                  class="mx-1 h-4 w-px shrink-0 bg-[var(--border-strong)]"
-                  aria-hidden="true"
-                />
-
+                <span class="mx-0.5 h-3.5 w-px bg-[var(--border-strong)]" aria-hidden="true" />
                 {AGY_LIGHT_THEMES.map((th) => {
                   const isActive = activeThemeId === th.id;
                   return (
@@ -154,40 +152,21 @@ export function HeroSection({
                       onMouseEnter={() => setHoveredTheme(th)}
                       onFocus={() => setHoveredTheme(th)}
                       onBlur={() => setHoveredTheme(null)}
-                      class={`relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      class={`flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition-transform ${
                         isActive
-                          ? 'scale-110 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]'
+                          ? 'scale-110 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--surface)]'
                           : 'hover:scale-115'
                       }`}
                     >
                       <span
-                        class="h-[18px] w-[18px] rounded-full border border-black/20 shadow-xs"
-                        style={{
-                          background: `linear-gradient(135deg, ${th.swatches[0]} 48%, ${th.swatches[2]} 52%)`,
-                        }}
+                        class="h-3.5 w-3.5 rounded-full border border-black/20"
+                        style={{ background: `linear-gradient(135deg, ${th.swatches[0]} 48%, ${th.swatches[2]} 52%)` }}
                       />
                     </button>
                   );
                 })}
               </div>
             </div>
-          </div>
-
-          {/* Right column: 100% Real Embedded AGY-HUD Sidecar UI with interactive feature tour */}
-          <div class="relative">
-            <LiveHudFrame
-              locale={locale}
-              theme={theme}
-              contrast={contrast}
-              jumpCmd={demoJump}
-              canReturnToFeature={canReturnToFeature}
-              onReturnToFeature={onReturnToFeature}
-              onCycleTheme={onCycleTheme}
-              onJumpDemo={onJumpDemo}
-            />
-            <p class="mt-3 text-center text-[12px] text-[var(--faint)]">
-              {copy.hero.interactiveHint}
-            </p>
           </div>
         </div>
       </div>

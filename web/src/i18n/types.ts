@@ -9,6 +9,7 @@ export interface Translations {
   optLatest: string;
   tabLive: string;
   tabCalls: string;
+  tabInsights: string;
   tabAccount: string;
   genLabel: string;
   livePill: string;

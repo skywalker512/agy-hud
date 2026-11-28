@@ -2,20 +2,28 @@ import { memo } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
-import type { GcpActiveIncident, GeminiLocalBaseline, GeminiModelGlobalPulse, GeminiPulseSnapshot } from '../../types/telemetry';
+import type {
+  GcpActiveIncident,
+  GeminiLocalBaseline,
+  GeminiModelGlobalPulse,
+  GeminiPulseSnapshot,
+} from '../../types/telemetry';
 import { copyText } from '../../utils/clipboard';
 import { fmtClock, fmtNum, fmtSec, fmtTps } from '../../utils/format';
-
-const EMPTY_MODELS: GeminiModelGlobalPulse[] = [];
-const EMPTY_INCIDENTS: GcpActiveIncident[] = [];
+import { GlobalTrendView, type GlobalTrendMetric } from '../calls/GlobalTrendView';
 import {
   IconAlert,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconPulse,
   IconRefresh,
 } from '../common/Icons';
+import { SelectPopover, type SelectPopoverOption } from '../common/SelectPopover';
+
+const EMPTY_MODELS: GeminiModelGlobalPulse[] = [];
+const EMPTY_INCIDENTS: GcpActiveIncident[] = [];
 
 interface GeminiPulseCardProps {
   pulse: GeminiPulseSnapshot | undefined;
@@ -26,11 +34,11 @@ interface GeminiPulseCardProps {
 }
 
 type LocalWindow = '30m' | '24h' | '7d';
-type PulseView = 'overview' | 'arena';
+type PulseView = 'overview' | 'trends' | 'arena';
 
 interface ArenaFighter {
   id: string;
-  kind: 'local' | 'global' | 'endpoint';
+  kind: 'local' | 'global' | 'vercel' | 'endpoint';
   family: string;
   name: string;
   shortName: string;
@@ -51,6 +59,11 @@ function statusDotClass(status: string): string {
 
 function shortGeminiLabel(m: GeminiModelGlobalPulse): string {
   return m.label.replace(/^Gemini\s+/i, '');
+}
+
+function fmtUptimePct(v: number | null | undefined): string {
+  if (v === null || v === undefined) return '--';
+  return v >= 99.95 ? '100%' : `${v.toFixed(1)}%`;
 }
 
 function readLocalWindow(local: GeminiLocalBaseline | null | undefined, win: LocalWindow) {
@@ -82,7 +95,6 @@ function readLocalWindow(local: GeminiLocalBaseline | null | undefined, win: Loc
       actualWin: '7d' as LocalWindow,
     };
   }
-  // Empty for selected window
   return { calls: 0, ttft: null, tps: null, cache: null, actualWin: win };
 }
 
@@ -100,14 +112,13 @@ function readBestLocalWindow(local: GeminiLocalBaseline | null | undefined, pref
 function scoreMatchup(a: ArenaFighter, b: ArenaFighter) {
   let winsA = 0;
   let winsB = 0;
-  let ptsA = 0;
-  let ptsB = 0;
-  let dims = 0;
+  let comparedMetrics = 0;
+  const isLocalVsExternal = (a.kind === 'local') !== (b.kind === 'local');
 
   // TTFT: lower is better
   let ttftWinner: 'a' | 'b' | 'tie' = 'tie';
   if (a.ttftSec !== null && b.ttftSec !== null && a.ttftSec > 0 && b.ttftSec > 0) {
-    dims += 1;
+    comparedMetrics += 1;
     const ratio = a.ttftSec / b.ttftSec;
     if (ratio <= 0.92) {
       ttftWinner = 'a';
@@ -116,14 +127,12 @@ function scoreMatchup(a: ArenaFighter, b: ArenaFighter) {
       ttftWinner = 'b';
       winsB += 1;
     }
-    ptsA += Math.min(100, (Math.min(a.ttftSec, b.ttftSec) / a.ttftSec) * 100);
-    ptsB += Math.min(100, (Math.min(a.ttftSec, b.ttftSec) / b.ttftSec) * 100);
   }
 
   // TPS: higher is better
   let tpsWinner: 'a' | 'b' | 'tie' = 'tie';
   if (a.tps !== null && b.tps !== null && a.tps > 0 && b.tps > 0) {
-    dims += 1;
+    comparedMetrics += 1;
     const ratio = a.tps / b.tps;
     if (ratio >= 1.08) {
       tpsWinner = 'a';
@@ -132,50 +141,40 @@ function scoreMatchup(a: ArenaFighter, b: ArenaFighter) {
       tpsWinner = 'b';
       winsB += 1;
     }
-    const maxTps = Math.max(a.tps, b.tps);
-    ptsA += (a.tps / maxTps) * 100;
-    ptsB += (b.tps / maxTps) * 100;
   }
 
-  // Cache: higher is better
+  // Cache: shown for info, excluded from win count when comparing local vs global (workload-dependent)
   let cacheWinner: 'a' | 'b' | 'tie' = 'tie';
   if (a.cachePct !== null && b.cachePct !== null) {
-    dims += 1;
     const diff = a.cachePct - b.cachePct;
-    if (diff >= 3) {
-      cacheWinner = 'a';
-      winsA += 1;
-    } else if (diff <= -3) {
-      cacheWinner = 'b';
-      winsB += 1;
+    if (!isLocalVsExternal) {
+      comparedMetrics += 1;
+      if (diff >= 3) {
+        cacheWinner = 'a';
+        winsA += 1;
+      } else if (diff <= -3) {
+        cacheWinner = 'b';
+        winsB += 1;
+      }
     }
-    const maxC = Math.max(1, a.cachePct, b.cachePct);
-    ptsA += (a.cachePct / maxC) * 100;
-    ptsB += (b.cachePct / maxC) * 100;
   }
 
-  // Uptime: higher is better (when both have uptime)
+  // Uptime: higher is better (when both report uptime)
   let upWinner: 'a' | 'b' | 'tie' = 'tie';
   if (a.uptimePct !== null && b.uptimePct !== null) {
-    dims += 1;
+    comparedMetrics += 1;
     const diff = a.uptimePct - b.uptimePct;
-    if (diff >= 1.5) {
+    if (diff >= 1.0) {
       upWinner = 'a';
       winsA += 1;
-    } else if (diff <= -1.5) {
+    } else if (diff <= -1.0) {
       upWinner = 'b';
       winsB += 1;
     }
-    ptsA += a.uptimePct;
-    ptsB += b.uptimePct;
   }
 
-  const scoreA = dims > 0 ? Math.round(ptsA / dims) : 0;
-  const scoreB = dims > 0 ? Math.round(ptsB / dims) : 0;
-  const overallWinner: 'a' | 'b' | 'tie' =
-    winsA > winsB ? 'a' : winsB > winsA ? 'b' : scoreA > scoreB + 2 ? 'a' : scoreB > scoreA + 2 ? 'b' : 'tie';
-
-  return { ttftWinner, tpsWinner, cacheWinner, upWinner, winsA, winsB, scoreA, scoreB, overallWinner };
+  const overallWinner: 'a' | 'b' | 'tie' = winsA > winsB ? 'a' : winsB > winsA ? 'b' : 'tie';
+  return { ttftWinner, tpsWinner, cacheWinner, upWinner, winsA, winsB, comparedMetrics, overallWinner };
 }
 
 function GeminiPulseCardImpl({
@@ -185,8 +184,9 @@ function GeminiPulseCardImpl({
   onToggleEnabled,
   t,
 }: GeminiPulseCardProps) {
-  const [open, toggleOpen] = usePersistedOpen('gemini-pulse', false);
+  const [open, toggleOpen] = usePersistedOpen('gemini-pulse-v2', true);
   const [view, setView] = useState<PulseView>('overview');
+  const [trendMetric, setTrendMetric] = useState<GlobalTrendMetric>('ttft');
   const [localWin, setLocalWin] = useState<LocalWindow>('30m');
   const [fighterAId, setFighterAId] = useState<string>('');
   const [fighterBId, setFighterBId] = useState<string>('');
@@ -207,7 +207,7 @@ function GeminiPulseCardImpl({
   const fetchedClock = pulse?.fetchedAtMs ? fmtClock(pulse.fetchedAtMs) : '';
   const isBusy = refreshing || Boolean(pulse?.loading);
 
-  // Build unified fighter roster for Cyber Cricket PK Arena
+  // Build unified fighter roster: Local + OpenRouter + Vercel AI Gateway + disambiguated endpoints
   const fighters = useMemo<ArenaFighter[]>(() => {
     const list: ArenaFighter[] = [];
     for (const m of models) {
@@ -232,8 +232,8 @@ function GeminiPulseCardImpl({
         id: `global:${m.family}`,
         kind: 'global',
         family: m.family,
-        name: isZh ? `大盘 · ${short} (30m)` : `Global · ${short} (30m)`,
-        shortName: isZh ? `大盘 ${short}` : `Glb ${short}`,
+        name: `OpenRouter · ${short} (30m)`,
+        shortName: `OR ${short}`,
         tag: `OpenRouter 30m · ${fmtNum(m.requestCount30m, t.lang)}`,
         ttftSec: m.p50TtftSec,
         tps: m.p50Tps,
@@ -241,33 +241,66 @@ function GeminiPulseCardImpl({
         uptimePct: m.uptime30mPct,
         samples: m.requestCount30m,
       });
+
+      const vercel = m.sources?.vercel;
+      if (vercel && (vercel.p50TtftSec !== null || vercel.p50Tps !== null)) {
+        list.push({
+          id: `vercel:${m.family}`,
+          kind: 'vercel',
+          family: m.family,
+          name: `Vercel · ${short} (1h)`,
+          shortName: `Vercel ${short}`,
+          tag: `Vercel 1h · ${vercel.primaryProvider || 'Vertex'}`,
+          ttftSec: vercel.p50TtftSec,
+          tps: vercel.p50Tps,
+          cachePct: null,
+          uptimePct: vercel.uptime1hPct ?? vercel.uptime15mPct ?? null,
+          samples: 0,
+        });
+      }
+
       if (Array.isArray(m.endpoints) && m.endpoints.length >= 2) {
-        for (const ep of m.endpoints.slice(0, 3)) {
-          const prov = /vertex/i.test(ep.providerName || ep.providerSlug)
+        const sliced = m.endpoints.slice(0, 3);
+        const nameTotals = new Map<string, number>();
+        const labels = sliced.map((ep) => {
+          const base = /vertex/i.test(ep.providerName || ep.providerSlug)
             ? 'Vertex'
             : /ai[- ]?studio/i.test(ep.providerName || ep.providerSlug)
               ? 'AI Studio'
               : ep.providerName || ep.providerSlug || ep.endpointId.slice(0, 10);
+          nameTotals.set(base, (nameTotals.get(base) || 0) + 1);
+          return base;
+        });
+        const nameSeen = new Map<string, number>();
+        sliced.forEach((ep, idx) => {
+          const base = labels[idx];
+          const nextIdx = (nameSeen.get(base) || 0) + 1;
+          nameSeen.set(base, nextIdx);
+          const prov = (nameTotals.get(base) || 0) > 1 ? `${base} #${nextIdx}` : base;
           list.push({
             id: `ep:${m.family}:${ep.endpointId}`,
             kind: 'endpoint',
             family: m.family,
             name: `${prov} · ${short} (30m)`,
             shortName: `${prov} ${short}`,
-            tag: `30m · ${fmtNum(ep.requestCount, t.lang)} req`,
+            tag: `OR 30m · ${fmtNum(ep.requestCount, t.lang)} req`,
             ttftSec: ep.p50TtftSec,
             tps: ep.p50Tps,
             cachePct: ep.cacheHitPct,
             uptimePct: null,
             samples: ep.requestCount,
           });
-        }
+        });
       }
     }
     return list;
-  }, [models, localWin, isZh]);
+  }, [models, localWin, isZh, t.lang]);
 
-  // Default smart matchup: local active model vs its OpenRouter global, or top 2 global models
+  const fighterOptions = useMemo<SelectPopoverOption[]>(
+    () => fighters.map((f) => ({ value: f.id, label: f.name, sublabel: f.tag })),
+    [fighters],
+  );
+
   const defaultMatchup = useMemo(() => {
     const activeFam = pulse?.activeFamily || '';
     const activeLocal = fighters.find((f) => f.id === `local:${activeFam}`);
@@ -279,6 +312,9 @@ function GeminiPulseCardImpl({
       const peerGlobal = fighters.find((f) => f.id === `global:${anyLocal.family}`);
       if (peerGlobal) return [anyLocal.id, peerGlobal.id];
     }
+
+    const activeVercel = fighters.find((f) => f.id === `vercel:${activeFam}`);
+    if (activeGlobal && activeVercel) return [activeGlobal.id, activeVercel.id];
 
     const globals = fighters.filter((f) => f.kind === 'global');
     if (globals.length >= 2) return [globals[0].id, globals[1].id];
@@ -293,7 +329,10 @@ function GeminiPulseCardImpl({
     [resolvedA, resolvedB],
   );
 
-  const applyPreset = (preset: 'me-vs-global' | 'speed-duel' | 'endpoint-duel') => {
+  const hasVercelDuel = useMemo(() => fighters.some((f) => f.kind === 'vercel'), [fighters]);
+  const hasLocalFighter = useMemo(() => fighters.some((f) => f.kind === 'local'), [fighters]);
+
+  const applyPreset = (preset: 'me-vs-global' | 'or-vs-vercel' | 'speed-duel') => {
     if (preset === 'me-vs-global') {
       const activeLocal = fighters.find((f) => f.id === `local:${pulse?.activeFamily || ''}`) || fighters.find((f) => f.kind === 'local');
       if (activeLocal) {
@@ -302,23 +341,14 @@ function GeminiPulseCardImpl({
         return;
       }
     }
-    if (preset === 'endpoint-duel') {
-      const byFam = new Map<string, ArenaFighter[]>();
-      for (const f of fighters) {
-        if (f.kind !== 'endpoint') continue;
-        const arr = byFam.get(f.family) || [];
-        arr.push(f);
-        byFam.set(f.family, arr);
-      }
-      for (const arr of byFam.values()) {
-        if (arr.length >= 2) {
-          setFighterAId(arr[0].id);
-          setFighterBId(arr[1].id);
-          return;
-        }
+    if (preset === 'or-vs-vercel') {
+      const vf = fighters.find((f) => f.id === `vercel:${pulse?.activeFamily || ''}`) || fighters.find((f) => f.kind === 'vercel');
+      if (vf) {
+        setFighterAId(`global:${vf.family}`);
+        setFighterBId(vf.id);
+        return;
       }
     }
-    // Speed duel: fastest vs slowest global model by TTFT
     const globals = fighters.filter((f) => f.kind === 'global' && f.ttftSec !== null).sort((a, b) => (a.ttftSec || 99) - (b.ttftSec || 99));
     if (globals.length >= 2) {
       setFighterAId(globals[0].id);
@@ -328,24 +358,24 @@ function GeminiPulseCardImpl({
 
   const handleCopyArenaReport = () => {
     if (!resolvedA || !resolvedB || !matchupResult) return;
-    const winnerName =
+    const winnerLine =
       matchupResult.overallWinner === 'a'
-        ? resolvedA.name
+        ? isZh
+          ? `领先：${resolvedA.name}（${matchupResult.winsA}/${matchupResult.comparedMetrics} 项领先）`
+          : `Leading: ${resolvedA.name} (${matchupResult.winsA}/${matchupResult.comparedMetrics} metrics)`
         : matchupResult.overallWinner === 'b'
-          ? resolvedB.name
+          ? isZh
+            ? `领先：${resolvedB.name}（${matchupResult.winsB}/${matchupResult.comparedMetrics} 项领先）`
+            : `Leading: ${resolvedB.name} (${matchupResult.winsB}/${matchupResult.comparedMetrics} metrics)`
           : isZh
-            ? '势均力敌'
-            : 'Draw';
+            ? `结论：持平（${matchupResult.winsA} : ${matchupResult.winsB}）`
+            : `Result: Tie (${matchupResult.winsA} : ${matchupResult.winsB})`;
     const lines = [
-      isZh
-        ? `⚔️ AGY-HUD 赛博斗蛐蛐 · ${resolvedA.shortName} vs ${resolvedB.shortName}`
-        : `⚔️ AGY-HUD Cyber Arena · ${resolvedA.shortName} vs ${resolvedB.shortName}`,
+      `AGY-HUD Gemini Pulse PK · ${resolvedA.shortName} vs ${resolvedB.shortName}`,
       `TTFT: ${resolvedA.ttftSec !== null ? fmtSec(resolvedA.ttftSec) : '--'} vs ${resolvedB.ttftSec !== null ? fmtSec(resolvedB.ttftSec) : '--'}`,
       `TPS: ${resolvedA.tps !== null ? `${fmtTps(resolvedA.tps)} t/s` : '--'} vs ${resolvedB.tps !== null ? `${fmtTps(resolvedB.tps)} t/s` : '--'}`,
       `Cache: ${resolvedA.cachePct !== null ? `${Math.round(resolvedA.cachePct)}%` : '--'} vs ${resolvedB.cachePct !== null ? `${Math.round(resolvedB.cachePct)}%` : '--'}`,
-      isZh
-        ? `🏆 胜者：${winnerName}（战力分 ${matchupResult.scoreA} : ${matchupResult.scoreB}）`
-        : `🏆 Winner: ${winnerName} (Score ${matchupResult.scoreA} : ${matchupResult.scoreB})`,
+      winnerLine,
     ];
     void copyText(lines.join('\n')).then((ok) => {
       if (!ok) return;
@@ -358,7 +388,7 @@ function GeminiPulseCardImpl({
   const statusBadge = !enabled
     ? { cls: 'text-hud-muted bg-hud-fill', text: t.pulseStatusOff }
     : isBusy && models.length === 0
-      ? { cls: 'text-hud-accent-ink bg-tint-accent font-medium', text: isZh ? '加载中' : 'Loading' }
+      ? { cls: 'text-hud-accent-ink bg-tint-accent font-medium', text: isZh ? '同步中' : 'Syncing' }
       : overall === 'outage'
         ? { cls: 'text-hud-bad bg-tint-bad font-semibold', text: t.pulseStatusOutage }
         : overall === 'degraded'
@@ -367,47 +397,25 @@ function GeminiPulseCardImpl({
             ? { cls: 'text-hud-ok bg-hud-fill font-medium', text: t.pulseStatusOk }
             : { cls: 'text-hud-muted bg-hud-fill', text: t.pulseStatusUnknown };
 
-  const hasEndpointDuel = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const f of fighters) {
-      if (f.kind === 'endpoint') counts.set(f.family, (counts.get(f.family) || 0) + 1);
-    }
-    return [...counts.values()].some((c) => c >= 2);
-  }, [fighters]);
-
-  const hasLocalFighter = useMemo(() => fighters.some((f) => f.kind === 'local'), [fighters]);
-
-  // Compute commentary sentence for the PK matchup
   const arenaCommentary = useMemo(() => {
     if (!resolvedA || !resolvedB || !matchupResult) return '';
     const bits: string[] = [];
     if (resolvedA.ttftSec && resolvedB.ttftSec) {
       if (resolvedA.ttftSec < resolvedB.ttftSec * 0.92) {
-        const mult = (resolvedB.ttftSec / resolvedA.ttftSec).toFixed(1);
-        bits.push(isZh ? `${resolvedA.shortName} 首字快 ${mult}x` : `${resolvedA.shortName} TTFT ${mult}x faster`);
+        bits.push(isZh ? `${resolvedA.shortName} 首字快 ${(resolvedB.ttftSec / resolvedA.ttftSec).toFixed(1)}x` : `${resolvedA.shortName} TTFT ${(resolvedB.ttftSec / resolvedA.ttftSec).toFixed(1)}x faster`);
       } else if (resolvedB.ttftSec < resolvedA.ttftSec * 0.92) {
-        const mult = (resolvedA.ttftSec / resolvedB.ttftSec).toFixed(1);
-        bits.push(isZh ? `${resolvedB.shortName} 首字快 ${mult}x` : `${resolvedB.shortName} TTFT ${mult}x faster`);
+        bits.push(isZh ? `${resolvedB.shortName} 首字快 ${(resolvedA.ttftSec / resolvedB.ttftSec).toFixed(1)}x` : `${resolvedB.shortName} TTFT ${(resolvedA.ttftSec / resolvedB.ttftSec).toFixed(1)}x faster`);
       }
     }
     if (resolvedA.tps && resolvedB.tps) {
       if (resolvedA.tps > resolvedB.tps * 1.08) {
-        const mult = (resolvedA.tps / resolvedB.tps).toFixed(1);
-        bits.push(isZh ? `${resolvedA.shortName} 吐字快 ${mult}x` : `${resolvedA.shortName} TPS ${mult}x faster`);
+        bits.push(isZh ? `${resolvedA.shortName} 吐字快 ${(resolvedA.tps / resolvedB.tps).toFixed(1)}x` : `${resolvedA.shortName} TPS ${(resolvedA.tps / resolvedB.tps).toFixed(1)}x faster`);
       } else if (resolvedB.tps > resolvedA.tps * 1.08) {
-        const mult = (resolvedB.tps / resolvedA.tps).toFixed(1);
-        bits.push(isZh ? `${resolvedB.shortName} 吐字快 ${mult}x` : `${resolvedB.shortName} TPS ${mult}x faster`);
-      }
-    }
-    if (resolvedA.cachePct !== null && resolvedB.cachePct !== null) {
-      const d = Math.round(resolvedA.cachePct - resolvedB.cachePct);
-      if (Math.abs(d) >= 4) {
-        const who = d > 0 ? resolvedA.shortName : resolvedB.shortName;
-        bits.push(isZh ? `${who} 缓存高 +${Math.abs(d)}pp` : `${who} cache +${Math.abs(d)}pp`);
+        bits.push(isZh ? `${resolvedB.shortName} 吐字快 ${(resolvedB.tps / resolvedA.tps).toFixed(1)}x` : `${resolvedB.shortName} TPS ${(resolvedB.tps / resolvedA.tps).toFixed(1)}x faster`);
       }
     }
     if (!bits.length) {
-      return isZh ? '两方各项实测表现势均力敌，难分伯仲。' : 'Neck-and-neck across measured metrics.';
+      return isZh ? '两方核心延迟与吐字速度基本持平。' : 'Matched closely across core latency and throughput.';
     }
     return bits.join(isZh ? '，' : ' · ');
   }, [resolvedA, resolvedB, matchupResult, isZh]);
@@ -419,9 +427,9 @@ function GeminiPulseCardImpl({
     fmt: (v: number) => string,
     winner: 'a' | 'b' | 'tie',
     lowerIsBetter: boolean,
+    note?: string,
   ) => {
     const maxV = Math.max(0.001, valA || 0, valB || 0);
-    // For lowerIsBetter (TTFT), invert bar visual so faster = fuller bar!
     const pctA =
       valA === null
         ? 0
@@ -440,11 +448,14 @@ function GeminiPulseCardImpl({
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 font-hud-mono text-[10px] tabular-nums">
           <div className={`flex items-center gap-1 ${winner === 'a' ? 'text-hud-ok font-bold' : 'text-hud-fg/85'}`}>
             <span>{valA !== null ? fmt(valA) : '--'}</span>
-            {winner === 'a' && <span className="text-[9px]">★</span>}
+            {winner === 'a' && <IconCheck size={9} className="text-hud-ok" />}
           </div>
-          <span className="font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">{label}</span>
+          <span className="font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
+            {label}
+            {note ? <span className="ml-1 font-normal opacity-75">({note})</span> : null}
+          </span>
           <div className={`flex items-center justify-end gap-1 ${winner === 'b' ? 'text-hud-accent-ink font-bold' : 'text-hud-fg/85'}`}>
-            {winner === 'b' && <span className="text-[9px]">★</span>}
+            {winner === 'b' && <IconCheck size={9} className="text-hud-accent-ink" />}
             <span>{valB !== null ? fmt(valB) : '--'}</span>
           </div>
         </div>
@@ -473,7 +484,7 @@ function GeminiPulseCardImpl({
   };
 
   return (
-    <section className="hud-card">
+    <section id="gemini-pulse-card" className="hud-card">
       <div
         className="card-head flex items-center justify-between gap-2 cursor-pointer select-none"
         onClick={toggleOpen}
@@ -491,7 +502,7 @@ function GeminiPulseCardImpl({
             <button
               type="button"
               className="collapse-btn"
-              aria-label={isZh ? '刷新 Gemini 全局大盘' : 'Refresh Gemini Pulse'}
+              aria-label={isZh ? '刷新 Gemini 大盘' : 'Refresh Gemini Pulse'}
               disabled={isBusy}
               data-tip={t.pulseRefreshTip(fetchedClock)}
               onClick={onRefresh}
@@ -499,17 +510,6 @@ function GeminiPulseCardImpl({
               <IconRefresh size={11} className={isBusy ? 'animate-spin' : ''} />
             </button>
           )}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label={isZh ? 'Gemini 大盘实时同步开关' : 'Toggle Gemini Pulse live sync'}
-            className="px-1.5 py-[1px] rounded font-hud text-[9.5px] text-hud-muted hover:text-hud-fg bg-hud-fill transition-colors cursor-pointer"
-            data-tip={enabled ? t.pulseDisableTip : t.pulseEnableTip}
-            onClick={() => onToggleEnabled(!enabled)}
-          >
-            {enabled ? t.pulseToggleOn : t.pulseToggleOff}
-          </button>
           <button
             type="button"
             className="collapse-btn"
@@ -525,12 +525,18 @@ function GeminiPulseCardImpl({
       {open && (
         <div className="hud-expand-anim mt-2.5 flex flex-col gap-2 min-w-0">
           {!enabled ? (
-            <div className="l2-well px-2.5 py-2 text-[10.5px] font-hud text-hud-muted leading-[1.4]">
-              {t.pulseDisabledNote}
+            <div className="l2-well px-2.5 py-2 flex items-center justify-between gap-2 text-[10.5px] font-hud text-hud-muted leading-[1.4]">
+              <span className="min-w-0">{t.pulseDisabledNote}</span>
+              <button
+                type="button"
+                className="hud-btn !py-[2px] !px-2 !text-[10px] shrink-0"
+                onClick={() => onToggleEnabled(true)}
+              >
+                {isZh ? '重新开启' : 'Enable'}
+              </button>
             </div>
           ) : (
             <>
-              {/* Top sub-toolbar: Overview / Cyber Cricket PK + Local Comparison Window (30m/24h/7d) */}
               {models.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                   <div className="metric-tabs" role="tablist" aria-label={isZh ? '大盘视图模式' : 'Pulse mode'}>
@@ -541,53 +547,63 @@ function GeminiPulseCardImpl({
                       className={`metric-tab${view === 'overview' ? ' is-active' : ''}`}
                       onClick={() => setView('overview')}
                     >
-                      {isZh ? '大盘总览' : 'Overview'}
+                      {isZh ? '总览' : 'Overview'}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={view === 'trends'}
+                      className={`metric-tab${view === 'trends' ? ' is-active' : ''}`}
+                      onClick={() => setView('trends')}
+                    >
+                      {isZh ? '趋势折线' : 'Trends'}
                     </button>
                     <button
                       type="button"
                       role="tab"
                       aria-selected={view === 'arena'}
-                      className={`metric-tab${view === 'arena' ? ' is-active' : ''}`}
+                      className={`metric-tab inline-flex items-center gap-1${view === 'arena' ? ' is-active' : ''}`}
                       onClick={() => setView('arena')}
                     >
-                      {isZh ? '⚔ 赛博斗蛐蛐' : '⚔ Arena PK'}
+                      <IconPulse size={10} />
+                      <span>{isZh ? '对比 PK' : 'Arena PK'}</span>
                     </button>
                   </div>
 
-                  <div
-                    className="flex items-center gap-1"
-                    data-tip={
-                      isZh
-                        ? '切换本机对比时间窗：30m 与 OpenRouter 统计窗口严格对齐；若近 30 分钟本地无调用，可切 24h 或 7d。注意 OpenRouter 含中转路由延迟（约 +50~150ms）且混合不同 prompt 长度。'
-                        : 'Choose your local comparison window: 30m aligns strictly with OpenRouter 30m stats; switch to 24h/7d when 30m local samples are empty. Note OpenRouter includes ~50-150ms proxy overhead across mixed prompt lengths.'
-                    }
-                  >
-                    <span className="font-hud text-[9px] text-hud-muted">{isZh ? '本机窗' : 'Mine'}</span>
-                    <div className="metric-tabs" role="group" aria-label={isZh ? '本机统计窗口' : 'Local window'}>
-                      {(['30m', '24h', '7d'] as const).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          className={`metric-tab font-hud-mono${localWin === w ? ' is-active' : ''}`}
-                          onClick={() => setLocalWin(w)}
-                        >
-                          {w}
-                        </button>
-                      ))}
+                  {view !== 'trends' && (
+                    <div
+                      className="flex items-center gap-1"
+                      data-tip={
+                        isZh
+                          ? '切换本机对比时间窗：30m 与 OpenRouter 统计窗口对齐；若近 30 分钟本地无调用，可切 24h 或 7d。'
+                          : 'Choose your local comparison window: 30m aligns with OpenRouter 30m stats; switch to 24h/7d if 30m is empty.'
+                      }
+                    >
+                      <span className="font-hud text-[9px] text-hud-muted">{isZh ? '本机窗' : 'Mine'}</span>
+                      <div className="metric-tabs" role="group" aria-label={isZh ? '本机统计窗口' : 'Local window'}>
+                        {(['30m', '24h', '7d'] as const).map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            className={`metric-tab font-hud-mono${localWin === w ? ' is-active' : ''}`}
+                            onClick={() => setLocalWin(w)}
+                          >
+                            {w}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 
-              {/* Live loading / syncing indicator banner */}
               {isBusy && models.length > 0 && (
                 <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-tint-accent text-[9.5px] font-hud text-hud-accent-ink">
                   <IconRefresh size={10} className="animate-spin shrink-0" />
-                  <span>{isZh ? '正在同步 OpenRouter 近 30 分钟实时数据…' : 'Syncing live OpenRouter 30m stats…'}</span>
+                  <span>{isZh ? '正在同步 OpenRouter + Vercel 双源数据…' : 'Syncing OpenRouter + Vercel stats…'}</span>
                 </div>
               )}
 
-              {/* Non-blocking error warning even when cached models are shown */}
               {pulse?.error && models.length > 0 && !isBusy && (
                 <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-tint-warn text-[9.5px] font-hud text-hud-warn">
                   <IconAlert size={11} className="shrink-0" />
@@ -634,8 +650,7 @@ function GeminiPulseCardImpl({
                 </div>
               ) : view === 'overview' ? (
                 <div className="l2-well px-2 py-1.5 flex flex-col gap-1 min-w-0">
-                  {/* Column header */}
-                  <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
+                  <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_40px] items-center gap-1 px-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
                     <span>{t.pulseColModel}</span>
                     <span className="text-right">TTFT</span>
                     <span className="text-right">TPS</span>
@@ -648,7 +663,8 @@ function GeminiPulseCardImpl({
                     const ttftStr = m.p50TtftSec !== null ? fmtSec(m.p50TtftSec) : '--';
                     const tpsStr = m.p50Tps !== null ? fmtTps(m.p50Tps) : '--';
                     const cacheStr = m.cacheHitPct !== null ? `${Math.round(m.cacheHitPct)}%` : '--';
-                    const upStr = m.uptime30mPct !== null ? `${Math.round(m.uptime30mPct)}%` : '--';
+                    const upStr = fmtUptimePct(m.uptime30mPct);
+                    const vercel = m.sources?.vercel ?? null;
 
                     const loc = readLocalWindow(m.local, localWin);
                     const ttftRatio =
@@ -681,10 +697,15 @@ function GeminiPulseCardImpl({
                           ? `你的本机 ${loc.actualWin}（${loc.calls} 次）：首字 P50 ${loc.ttft !== null ? fmtSec(loc.ttft) : '--'} · 速度 ${loc.tps !== null ? fmtTps(loc.tps) : '--'} · 缓存 ${loc.cache !== null ? `${loc.cache.toFixed(0)}%` : '--'}`
                           : `Your ${loc.actualWin} local (${loc.calls} calls): TTFT P50 ${loc.ttft !== null ? fmtSec(loc.ttft) : '--'} · TPS ${loc.tps !== null ? fmtTps(loc.tps) : '--'} · Cache ${loc.cache !== null ? `${loc.cache.toFixed(0)}%` : '--'}`
                         : isZh
-                          ? `你的本机 ${localWin}：暂无调用（可切换 24h / 7d 查看）`
+                          ? `你的本机 ${localWin}：暂无调用（可切换 24h / 7d）`
                           : `Your ${localWin} local: no calls yet (try 24h / 7d)`;
 
-                    const rowTip = t.pulseRowTip({
+                    const vercelTipLine =
+                      vercel && (vercel.p50TtftSec !== null || vercel.p50Tps !== null)
+                        ? `\nVercel AI (1h ${vercel.primaryProvider || 'Vertex'}): TTFT ${vercel.p50TtftSec !== null ? fmtSec(vercel.p50TtftSec) : '--'} · TPS ${vercel.p50Tps !== null ? fmtTps(vercel.p50Tps) : '--'} · Up ${fmtUptimePct(vercel.uptime1hPct ?? vercel.uptime15mPct)}`
+                        : '';
+
+                    const rowTip = `${t.pulseRowTip({
                       label: m.label,
                       provider: m.primaryProvider || 'Google',
                       req30m: m.requestCount30m > 0 ? fmtNum(m.requestCount30m, t.lang) : '--',
@@ -692,10 +713,10 @@ function GeminiPulseCardImpl({
                       p90Ttft: m.p90TtftSec !== null ? fmtSec(m.p90TtftSec) : '--',
                       p50Tps: tpsStr,
                       cachePct: m.cacheHitPct !== null ? `${m.cacheHitPct.toFixed(1)}%` : '--',
-                      uptimePct: m.uptime30mPct !== null ? `${m.uptime30mPct.toFixed(1)}%` : '--',
+                      uptimePct: upStr,
                       degraded: m.degradedProviders.join(', '),
                       localLine,
-                    });
+                    })}${vercelTipLine}\n${isZh ? '点击进入对比 PK' : 'Click to open Arena PK'}`;
 
                     const openArenaForRow = () => {
                       const locF = fighters.find((f) => f.id === `local:${m.family}`);
@@ -704,7 +725,8 @@ function GeminiPulseCardImpl({
                         setFighterBId(`global:${m.family}`);
                       } else {
                         setFighterAId(`global:${m.family}`);
-                        const other = fighters.find((f) => f.kind === 'global' && f.family !== m.family);
+                        const vf = fighters.find((f) => f.id === `vercel:${m.family}`);
+                        const other = vf || fighters.find((f) => f.kind === 'global' && f.family !== m.family);
                         if (other) setFighterBId(other.id);
                       }
                       setView('arena');
@@ -715,10 +737,10 @@ function GeminiPulseCardImpl({
                         key={m.family}
                         role="button"
                         tabIndex={0}
-                        className={`pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 py-[3px] rounded cursor-pointer font-hud-mono text-[10px] tabular-nums transition-colors hover:bg-hud-fill/75${
+                        className={`px-1 py-[3.5px] rounded cursor-pointer transition-colors hover:bg-hud-fill/75${
                           isActive ? ' bg-hud-fill/80' : ''
                         }`}
-                        data-tip={`${rowTip}\n${isZh ? '点击进入「赛博斗蛐蛐」单挑对比' : 'Click to open in Cyber Arena PK'}`}
+                        data-tip={rowTip}
                         onClick={openArenaForRow}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -727,27 +749,54 @@ function GeminiPulseCardImpl({
                           }
                         }}
                       >
-                        <div className="flex items-center gap-1 min-w-0 font-hud text-[10.5px]">
-                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass(m.status)}`} />
-                          <span className={`truncate ${isActive ? 'font-semibold text-hud-fg' : 'text-hud-fg/90'}`}>
-                            {shortGeminiLabel(m)}
-                          </span>
-                          {vsBadge && (
-                            <span className={`px-1 py-[0.5px] rounded font-hud-mono text-[8.5px] font-semibold shrink-0 ${vsBadge.cls}`}>
-                              {vsBadge.text}
+                        <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_40px] items-center gap-1 font-hud-mono text-[10px] tabular-nums">
+                          <div className="flex items-center gap-1 min-w-0 font-hud text-[10.5px]">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass(m.status)}`} />
+                            <span className={`truncate ${isActive ? 'font-semibold text-hud-fg' : 'text-hud-fg/90'}`}>
+                              {shortGeminiLabel(m)}
                             </span>
-                          )}
+                            {vsBadge && (
+                              <span className={`px-1 py-[0.5px] rounded font-hud-mono text-[8.5px] font-semibold shrink-0 ${vsBadge.cls}`}>
+                                {vsBadge.text}
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-right ${ttftCls}`}>{ttftStr}</span>
+                          <span className="text-right text-hud-fg/90">{tpsStr}</span>
+                          <span className="text-right text-hud-muted pulse-col-hide-xs">{cacheStr}</span>
+                          <span className={`text-right ${upCls}`}>{upStr}</span>
                         </div>
-                        <span className={`text-right ${ttftCls}`}>{ttftStr}</span>
-                        <span className="text-right text-hud-fg/90">{tpsStr}</span>
-                        <span className="text-right text-hud-muted pulse-col-hide-xs">{cacheStr}</span>
-                        <span className={`text-right ${upCls}`}>{upStr}</span>
+                        {/* Dual-source Vercel 1h secondary reference line */}
+                        {vercel && (vercel.p50TtftSec !== null || vercel.p50Tps !== null) && (
+                          <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_40px] items-center gap-1 pl-2.5 pt-[1px] font-hud-mono text-[8.5px] text-hud-muted/85 tabular-nums">
+                            <span className="truncate font-hud">
+                              Vercel 1h
+                              {m.statusReason === 'openrouter_routing'
+                                ? isZh ? ' · OR 路由慢' : ' · OR slow'
+                                : ''}
+                            </span>
+                            <span className="text-right">
+                              {vercel.p50TtftSec !== null ? fmtSec(vercel.p50TtftSec) : '--'}
+                            </span>
+                            <span className="text-right">
+                              {vercel.p50Tps !== null ? fmtTps(vercel.p50Tps) : '--'}
+                            </span>
+                            <span className="text-right pulse-col-hide-xs">--</span>
+                            <span className="text-right">{fmtUptimePct(vercel.uptime1hPct ?? vercel.uptime15mPct)}</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+              ) : view === 'trends' ? (
+                <GlobalTrendView
+                  geminiPulse={pulse}
+                  metric={trendMetric}
+                  onSelectMetric={setTrendMetric}
+                  lang={t.lang}
+                />
               ) : (
-                /* Cyber Cricket Arena PK View */
                 <div className="l2-well px-2.5 py-2 flex flex-col gap-2 min-w-0">
                   {/* Quick matchup preset pills */}
                   <div className="flex flex-wrap items-center justify-between gap-1">
@@ -761,6 +810,15 @@ function GeminiPulseCardImpl({
                           {isZh ? '我 vs 大盘' : 'Me vs Global'}
                         </button>
                       )}
+                      {hasVercelDuel && (
+                        <button
+                          type="button"
+                          className="px-1.5 py-[2px] rounded-full bg-hud-card border border-hud-hairline font-hud text-[9.5px] text-hud-fg/90 hover:border-hud-accent cursor-pointer transition-colors"
+                          onClick={() => applyPreset('or-vs-vercel')}
+                        >
+                          OR vs Vercel
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="px-1.5 py-[2px] rounded-full bg-hud-card border border-hud-hairline font-hud text-[9.5px] text-hud-fg/90 hover:border-hud-accent cursor-pointer transition-colors"
@@ -768,15 +826,6 @@ function GeminiPulseCardImpl({
                       >
                         {isZh ? '快慢极速战' : 'Fast vs Slow'}
                       </button>
-                      {hasEndpointDuel && (
-                        <button
-                          type="button"
-                          className="px-1.5 py-[2px] rounded-full bg-hud-card border border-hud-hairline font-hud text-[9.5px] text-hud-fg/90 hover:border-hud-accent cursor-pointer transition-colors"
-                          onClick={() => applyPreset('endpoint-duel')}
-                        >
-                          {isZh ? '节点互搏' : 'Vertex vs AI Studio'}
-                        </button>
-                      )}
                     </div>
 
                     <button
@@ -785,49 +834,43 @@ function GeminiPulseCardImpl({
                       onClick={handleCopyArenaReport}
                     >
                       {copiedPk ? <IconCheck size={10} className="text-hud-ok" /> : <IconCopy size={10} />}
-                      <span>{copiedPk ? (isZh ? '已复制' : 'Copied') : isZh ? '复制战报' : 'Copy PK'}</span>
+                      <span>{copiedPk ? (isZh ? '已复制' : 'Copied') : isZh ? '复制对比' : 'Copy PK'}</span>
                     </button>
                   </div>
 
-                  {/* Fighter selectors (Red vs Blue) */}
+                  {/* Theme-synced SelectPopover Fighter Selectors */}
                   <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
-                    <select
-                      aria-label={isZh ? '左侧对战模型' : 'Left contestant'}
-                      className="w-full min-w-0 px-1.5 py-1 rounded-md bg-hud-card border border-hud-ok/35 font-hud text-[10px] font-semibold text-hud-fg outline-none cursor-pointer truncate"
+                    <SelectPopover
                       value={resolvedA?.id || ''}
-                      onChange={(e) => setFighterAId((e.target as HTMLSelectElement).value)}
-                    >
-                      {fighters.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={fighterOptions}
+                      ariaLabel={isZh ? '左侧对战模型' : 'Left contestant'}
+                      onChange={setFighterAId}
+                      align="left"
+                      size="sm"
+                    />
                     <span className="font-hud-mono text-[10px] font-bold text-hud-muted px-0.5">VS</span>
-                    <select
-                      aria-label={isZh ? '右侧对战模型' : 'Right contestant'}
-                      className="w-full min-w-0 px-1.5 py-1 rounded-md bg-hud-card border border-seg-input/40 font-hud text-[10px] font-semibold text-hud-fg outline-none cursor-pointer truncate"
+                    <SelectPopover
                       value={resolvedB?.id || ''}
-                      onChange={(e) => setFighterBId((e.target as HTMLSelectElement).value)}
-                    >
-                      {fighters.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={fighterOptions}
+                      ariaLabel={isZh ? '右侧对战模型' : 'Right contestant'}
+                      onChange={setFighterBId}
+                      align="right"
+                      size="sm"
+                    />
                   </div>
 
-                  {/* Scoreboard header */}
+                  {/* Transparent Metric-Lead Header (replaces opaque composite score) */}
                   {resolvedA && resolvedB && matchupResult && (
                     <>
-                      <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-hud-card border border-hud-hairline">
+                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-hud-card border border-hud-hairline">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1 font-hud-mono text-[12px] font-bold text-hud-ok tabular-nums">
-                            <span>{matchupResult.scoreA}</span>
+                          <div className="flex items-center gap-1 font-hud-mono text-[11px] font-bold text-hud-ok tabular-nums">
+                            <span>
+                              {matchupResult.winsA}/{matchupResult.comparedMetrics}
+                            </span>
                             {matchupResult.overallWinner === 'a' && (
                               <span className="px-1 py-[0.5px] rounded bg-tint-ok font-hud text-[8.5px] font-semibold">
-                                {isZh ? '胜' : 'WIN'}
+                                {isZh ? '领先' : 'LEAD'}
                               </span>
                             )}
                           </div>
@@ -835,23 +878,26 @@ function GeminiPulseCardImpl({
                         </div>
 
                         <div className="font-hud text-[9.5px] text-hud-muted text-center shrink-0">
-                          {matchupResult.overallWinner === 'tie' ? (isZh ? '势均力敌' : 'DRAW') : isZh ? '综合战力' : 'SCORE'}
+                          {matchupResult.overallWinner === 'tie'
+                            ? isZh ? '持平' : 'TIE'
+                            : isZh ? '领先指标' : 'METRICS'}
                         </div>
 
                         <div className="min-w-0 text-right">
-                          <div className="flex items-center justify-end gap-1 font-hud-mono text-[12px] font-bold text-hud-accent-ink tabular-nums">
+                          <div className="flex items-center justify-end gap-1 font-hud-mono text-[11px] font-bold text-hud-accent-ink tabular-nums">
                             {matchupResult.overallWinner === 'b' && (
                               <span className="px-1 py-[0.5px] rounded bg-tint-accent font-hud text-[8.5px] font-semibold">
-                                {isZh ? '胜' : 'WIN'}
+                                {isZh ? '领先' : 'LEAD'}
                               </span>
                             )}
-                            <span>{matchupResult.scoreB}</span>
+                            <span>
+                              {matchupResult.winsB}/{matchupResult.comparedMetrics}
+                            </span>
                           </div>
                           <div className="font-hud text-[9px] text-hud-muted truncate">{resolvedB.tag}</div>
                         </div>
                       </div>
 
-                      {/* Metric PK bars */}
                       <div className="flex flex-col gap-1.5">
                         {renderMetricDuelRow(
                           isZh ? '首字 TTFT' : 'TTFT',
@@ -869,28 +915,31 @@ function GeminiPulseCardImpl({
                           matchupResult.tpsWinner,
                           false,
                         )}
-                        {renderMetricDuelRow(
-                          isZh ? '缓存命中' : 'Cache',
-                          resolvedA.cachePct,
-                          resolvedB.cachePct,
-                          (v) => `${Math.round(v)}%`,
-                          matchupResult.cacheWinner,
-                          false,
-                        )}
+                        {(resolvedA.cachePct !== null || resolvedB.cachePct !== null) &&
+                          renderMetricDuelRow(
+                            isZh ? '缓存命中' : 'Cache',
+                            resolvedA.cachePct,
+                            resolvedB.cachePct,
+                            (v) => `${Math.round(v)}%`,
+                            matchupResult.cacheWinner,
+                            false,
+                            (resolvedA.kind === 'local') !== (resolvedB.kind === 'local')
+                              ? isZh ? '参考' : 'info'
+                              : undefined,
+                          )}
                         {(resolvedA.uptimePct !== null || resolvedB.uptimePct !== null) &&
                           renderMetricDuelRow(
-                            isZh ? '30m 可用率' : '30m Uptime',
+                            isZh ? '可用率' : 'Uptime',
                             resolvedA.uptimePct,
                             resolvedB.uptimePct,
-                            (v) => `${v.toFixed(1)}%`,
+                            (v) => fmtUptimePct(v),
                             matchupResult.upWinner,
                             false,
                           )}
                       </div>
 
-                      {/* Commentary */}
                       <div className="px-2 py-1 rounded bg-hud-fill/65 font-hud text-[9.5px] text-hud-fg/85 leading-[1.4]">
-                        💬 {arenaCommentary}
+                        {arenaCommentary}
                       </div>
                     </>
                   )}
@@ -899,7 +948,6 @@ function GeminiPulseCardImpl({
 
               <div className="text-[9.5px] font-hud text-hud-muted leading-[1.35]">
                 {t.pulseFootnote(fetchedClock)}
-                {isZh ? ' · 对比口径：OpenRouter 为 30m 路由 P50（含中转开销）' : ' · OpenRouter 30m P50 includes proxy overhead'}
               </div>
             </>
           )}

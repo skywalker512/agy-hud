@@ -389,21 +389,23 @@
         }
       }
     } else if (data.type === 'agy-demo-navigate') {
-      // Allow website tour chips to drive the real embedded HUD tabs & interactive views
-      var tabOrder = { live: 0, calls: 1, account: 2 };
-      var targetIdx = tabOrder[data.tab];
+      // Allow website tour chips to drive the real embedded 4-tab HUD (live/calls/quota/insights)
+      var action = data.action || '';
+      var isInsightsAction = action === 'arena' || action === 'wrapped' || action === 'cache-ttl' || action === 'global-trend';
+      var resolvedTab = data.tab === 'account' || action === 'global-trend' ? (isInsightsAction ? 'insights' : 'quota') : data.tab;
+      var tabOrder = { live: 0, calls: 1, quota: 2, insights: 3 };
+      var targetIdx = tabOrder[resolvedTab];
       if (typeof targetIdx === 'number') {
         var tabBtns = document.querySelectorAll('.tab-bar [role="tab"], nav [role="tab"]');
         if (tabBtns[targetIdx]) tabBtns[targetIdx].click();
       }
-      var action = data.action || '';
       if (action) {
         var runAction = function () {
           var btns = Array.prototype.slice.call(document.querySelectorAll('button'));
           if (action === 'global-trend') {
             var gBtn = btns.find(function (b) {
               var txt = (b.textContent || '').trim();
-              return txt.indexOf('大盘折线') >= 0 || txt.indexOf('Global') >= 0;
+              return txt === '趋势折线' || txt === 'Trends' || txt.indexOf('大盘折线') >= 0;
             });
             if (gBtn) {
               gBtn.click();
@@ -412,7 +414,7 @@
           } else if (action === 'arena') {
             var aBtn = btns.find(function (b) {
               var txt = (b.textContent || '').trim();
-              return txt.indexOf('斗蛐蛐') >= 0 || txt.indexOf('Arena PK') >= 0;
+              return txt.indexOf('对比 PK') >= 0 || txt.indexOf('斗蛐蛐') >= 0 || txt.indexOf('Arena PK') >= 0;
             });
             if (aBtn) {
               aBtn.click();

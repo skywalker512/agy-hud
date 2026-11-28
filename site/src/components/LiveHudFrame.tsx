@@ -5,10 +5,11 @@ import {
   type AgyTheme,
   type ContrastMode,
 } from '../themes/agyThemes';
+import { IconActivity, IconClock, IconSpark, IconSwarm } from './Icons';
 
 export interface DemoJumpRequest {
   id: string;
-  tab: 'live' | 'calls' | 'account';
+  tab: 'live' | 'calls' | 'account' | 'quota' | 'insights';
   action?: 'live-top' | 'simulate-ttft' | 'swarm' | 'calls-top' | 'global-trend' | 'quota' | 'cache-ttl' | 'arena' | 'wrapped';
 }
 
@@ -89,12 +90,19 @@ export function LiveHudFrame({
     return () => window.removeEventListener('message', onMessage);
   }, [syncFrame]);
 
-  const tourStops: Array<DemoJumpRequest & { label: string }> = [
-    { id: 'simulate-ttft', tab: 'live', action: 'simulate-ttft', label: isZh ? '⏱ 模拟等首字' : '⏱ Sim TTFT' },
-    { id: 'global-trend', tab: 'calls', action: 'global-trend', label: isZh ? '🌐 大盘折线' : '🌐 7d Curves' },
-    { id: 'arena', tab: 'account', action: 'arena', label: isZh ? '⚔ 斗蛐蛐 PK' : '⚔ Arena PK' },
-    { id: 'wrapped', tab: 'account', action: 'wrapped', label: isZh ? '✨ 战报海报' : '✨ 2x Poster' },
+  const tourStops: Array<DemoJumpRequest & { label: string; icon: 'clock' | 'activity' | 'swarm' | 'spark' }> = [
+    { id: 'simulate-ttft', tab: 'live', action: 'simulate-ttft', label: isZh ? '模拟等首字' : 'Sim TTFT', icon: 'clock' },
+    { id: 'global-trend', tab: 'insights', action: 'global-trend', label: isZh ? '大盘趋势' : 'Pulse Trends', icon: 'activity' },
+    { id: 'swarm', tab: 'live', action: 'swarm', label: isZh ? 'Swarm 树' : 'Swarm Tree', icon: 'swarm' },
+    { id: 'wrapped', tab: 'insights', action: 'wrapped', label: isZh ? '战报海报' : '2x Poster', icon: 'spark' },
   ];
+
+  const renderIcon = (kind: 'clock' | 'activity' | 'swarm' | 'spark') => {
+    if (kind === 'clock') return <IconClock size={11} class="shrink-0" />;
+    if (kind === 'activity') return <IconActivity size={11} class="shrink-0" />;
+    if (kind === 'swarm') return <IconSwarm size={11} class="shrink-0" />;
+    return <IconSpark size={11} class="shrink-0" />;
+  };
 
   return (
     <div
@@ -112,7 +120,7 @@ export function LiveHudFrame({
           </span>
           <span class="inline-flex items-center gap-1.5 truncate font-mono text-[10.5px] font-medium text-[var(--muted)]">
             <span class="h-1.5 w-1.5 rounded-full bg-[var(--seg-cache)]" />
-            <span class="truncate">{isZh ? '真实侧边栏组件 · 可直接交互' : 'Live Sidecar Panel · Real UI'}</span>
+            <span class="truncate">{isZh ? '真实侧边栏 · 直接交互' : 'Live Sidecar · Interactive'}</span>
           </span>
         </div>
 
@@ -123,7 +131,7 @@ export function LiveHudFrame({
               onClick={onReturnToFeature}
               class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--tint-accent-border)] bg-[var(--tint-accent)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-85"
             >
-              <span>↩ {isZh ? '返回刚才位置' : 'Back'}</span>
+              <span>↩ {isZh ? '返回' : 'Back'}</span>
             </button>
           )}
           <button
@@ -144,13 +152,13 @@ export function LiveHudFrame({
         </div>
       </div>
 
-      {/* Real compiled `web/` HUD iframe driven by shared organic fixture + live host theme sync */}
+      {/* Real compiled `web/` HUD iframe driven by shared fixture + live host theme sync */}
       <iframe
         ref={iframeRef}
         src={`./hud-demo/index.html?lang=${initialLangRef.current}&mode=${initialModeRef.current}`}
         title={isZh ? 'AGY-HUD 真实交互面板预览' : 'AGY-HUD Real Interactive Panel Preview'}
         onLoad={syncFrame}
-        class="block h-[660px] w-full border-0 bg-[var(--bg)]"
+        class="block h-[640px] w-full border-0 bg-[var(--bg)]"
       />
 
       {/* Interactive Feature Jump Tour Bar */}
@@ -162,13 +170,14 @@ export function LiveHudFrame({
               key={stop.id}
               type="button"
               onClick={() => onJumpDemo(stop)}
-              class={`cursor-pointer rounded-lg px-1.5 py-1.5 text-center text-[10.5px] font-semibold transition-all truncate ${
+              class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[10.5px] font-semibold transition-all ${
                 active
                   ? 'border border-[var(--tint-accent-border)] bg-[var(--tint-accent)] text-[var(--accent-ink)]'
                   : 'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]'
               }`}
             >
-              {stop.label}
+              {renderIcon(stop.icon)}
+              <span class="truncate">{stop.label}</span>
             </button>
           );
         })}

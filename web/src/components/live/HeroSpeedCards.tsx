@@ -65,8 +65,8 @@ function fmtTtftNum(sec: number): { num: string; unit: string } {
 }
 
 function ttftBarColor(sec: number): string {
-  if (sec <= 2.0) return 'var(--seg-cache)';
-  if (sec <= 6.0) return 'var(--hud-warn)';
+  if (sec < 4.0) return 'var(--seg-cache)';
+  if (sec < 8.0) return 'var(--hud-warn)';
   return 'var(--hud-bad)';
 }
 
@@ -276,12 +276,14 @@ export function HeroSpeedCards({
     return { w, h, bars, avgY, tip };
   }, [found, invocations, avgTtftSec, latest, liveBarSec, isWaitingTtft, isActivelyGenerating, liveLockedTtftSec, liveGenElapsedSec, t]);
 
-  const pulseIndicator = useMemo(() => {
+  const { calmGlobal, attributionBanner } = useMemo(() => {
     const attr = geminiPulse?.attribution;
-    if (!found || !attr) return null;
+    if (!found || !attr) return { calmGlobal: null, attributionBanner: null };
+    const isZh = t.lang === 'zh';
     const gP50 = attr.globalP50TtftSec !== null ? fmtSec(attr.globalP50TtftSec) : '';
     const gP90 = attr.globalP90TtftSec !== null ? fmtSec(attr.globalP90TtftSec) : '--';
-    const tip = t.ttftAttributionTip({
+    const vP50 = attr.vercelP50TtftSec !== null && attr.vercelP50TtftSec !== undefined ? fmtSec(attr.vercelP50TtftSec) : '';
+    const baseTip = t.ttftAttributionTip({
       headline: t.ttftVerdictHeadline(attr.verdict),
       model: attr.label,
       curTtft: fmtSec(attr.currentTtftSec),
@@ -297,49 +299,103 @@ export function HeroSpeedCards({
       globalP90: gP90,
       globalTps: attr.globalP50Tps !== null ? fmtTps(attr.globalP50Tps) : '--',
       globalCache: attr.globalCachePct !== null ? `${attr.globalCachePct.toFixed(0)}%` : '--',
-      globalUptime: attr.globalUptime30mPct !== null ? `${attr.globalUptime30mPct.toFixed(0)}%` : '--',
+      globalUptime: attr.globalUptime30mPct !== null ? `${attr.globalUptime30mPct.toFixed(1)}%` : '--',
       globalReq30m: attr.globalRequests30m > 0 ? fmtNum(attr.globalRequests30m) : '--',
       inFlight: attr.inFlightCount,
     });
+    const tip = vP50
+      ? `${baseTip}\nVercel AI (1h Vertex): P50 ${vP50}${attr.vercelP50Tps ? ` · ${fmtTps(attr.vercelP50Tps)} t/s` : ''}`
+      : baseTip;
 
-    const calmGlobal = gP50
+    const calm = gP50
       ? {
-          isAlert: false,
           dotCls:
             attr.globalStatus === 'outage'
               ? 'bg-hud-bad'
               : attr.globalStatus === 'degraded'
                 ? 'bg-hud-warn'
                 : 'bg-hud-ok',
-          pillCls: 'text-hud-muted',
           text: t.ttftGlobalInline(gP50),
           tip,
         }
       : null;
 
-    // During active first-token wait, show only the neutral global P50 reference so alerts
-    // from the previous completed call never bleed onto a fresh in-flight stopwatch.
-    if (isWaitingTtft) return calmGlobal;
+    if (isWaitingTtft || attr.verdict === 'normal') {
+      return { calmGlobal: calm, attributionBanner: null };
+    }
+
+    const evBits: string[] = [];
+    if (attr.localP50TtftSec !== null) {
+      evBits.push(`${isZh ? '本机' : 'Mine'} ${fmtSec(attr.localP50TtftSec)}`);
+    }
+    if (gP50) evBits.push(`OR ${gP50}`);
+    if (vP50) evBits.push(`Vercel ${vP50}`);
+    const evidence = evBits.join(' · ');
 
     if (attr.verdict === 'upstream_degraded') {
-      return { isAlert: true, dotCls: 'bg-hud-bad', pillCls: 'text-hud-bad bg-tint-bad', text: t.ttftVerdictUpstream(gP50), tip };
+      return {
+        calmGlobal: calm,
+        attributionBanner: {
+          dotCls: 'bg-hud-bad',
+          boxCls: 'border-hud-bad/30 bg-tint-bad text-hud-bad',
+          title: t.ttftVerdictUpstream(gP50),
+          evidence,
+          tip,
+        },
+      };
     }
     if (attr.verdict === 'cache_miss') {
-      return { isAlert: true, dotCls: 'bg-seg-out', pillCls: 'text-seg-out bg-tint-out', text: t.ttftVerdictCacheMiss(fmtNum(attr.currentNewInput)), tip };
+      return {
+        calmGlobal: calm,
+        attributionBanner: {
+          dotCls: 'bg-seg-out',
+          boxCls: 'border-seg-out/30 bg-tint-out text-seg-out',
+          title: t.ttftVerdictCacheMiss(fmtNum(attr.currentNewInput)),
+          evidence,
+          tip,
+        },
+      };
     }
     if (attr.verdict === 'large_context') {
-      return { isAlert: true, dotCls: 'bg-seg-think', pillCls: 'text-seg-think bg-tint-think', text: t.ttftVerdictLargeCtx(fmtNum(attr.currentCtxTokens || attr.currentNewInput)), tip };
+      return {
+        calmGlobal: calm,
+        attributionBanner: {
+          dotCls: 'bg-seg-think',
+          boxCls: 'border-seg-think/30 bg-tint-think text-seg-think',
+          title: t.ttftVerdictLargeCtx(fmtNum(attr.currentCtxTokens || attr.currentNewInput)),
+          evidence: attr.globalAvgCtxTokens
+            ? `${isZh ? '均' : 'avg'} ${fmtNum(attr.globalAvgCtxTokens)}${evidence ? ` · ${evidence}` : ''}`
+            : evidence,
+          tip,
+        },
+      };
     }
     if (attr.verdict === 'local_concurrency') {
-      return { isAlert: true, dotCls: 'bg-hud-warn', pillCls: 'text-hud-warn bg-tint-warn', text: t.ttftVerdictConcurrency(attr.inFlightCount), tip };
+      return {
+        calmGlobal: calm,
+        attributionBanner: {
+          dotCls: 'bg-hud-warn',
+          boxCls: 'border-hud-warn/30 bg-tint-warn text-hud-warn',
+          title: t.ttftVerdictConcurrency(attr.inFlightCount),
+          evidence,
+          tip,
+        },
+      };
     }
-    if (attr.verdict === 'account_or_network') {
-      return { isAlert: true, dotCls: 'bg-seg-input', pillCls: 'text-seg-input bg-tint-accent', text: t.ttftVerdictLocalSlow(gP50), tip };
-    }
-    return calmGlobal;
+    return {
+      calmGlobal: calm,
+      attributionBanner: {
+        dotCls: 'bg-seg-input',
+        boxCls: 'border-seg-input/30 bg-tint-accent text-seg-input',
+        title: t.ttftVerdictLocalSlow(gP50),
+        evidence,
+        tip,
+      },
+    };
   }, [found, geminiPulse?.attribution, isWaitingTtft, t]);
 
   return (
+    <div className="flex flex-col gap-1.5 min-w-0">
     <div className="hero-speed-grid grid grid-cols-2 gap-2">
       {/* Left Hero: Sustained Generation Speed (Gen TPS) */}
       <div
@@ -453,17 +509,13 @@ export function HeroSpeedCards({
               <span>{ttftDisp.num}</span>
               {ttftDisp.unit && <span className="hud-unit text-[11px] shrink-0">{ttftDisp.unit}</span>}
             </div>
-            {pulseIndicator && (
+            {calmGlobal && (
               <span
-                className={`inline-flex items-center gap-1 cursor-help font-hud text-[9.5px] leading-none min-w-0 max-w-[110px] ${
-                  pulseIndicator.isAlert
-                    ? `px-1.5 py-[2.5px] rounded-full font-semibold ${pulseIndicator.pillCls}`
-                    : `font-medium ${pulseIndicator.pillCls}`
-                }`}
-                data-tip={pulseIndicator.tip}
+                className="inline-flex items-center gap-1 cursor-help font-hud text-[9.5px] font-medium leading-none text-hud-muted min-w-0 max-w-[92px]"
+                data-tip={calmGlobal.tip}
               >
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${pulseIndicator.dotCls}`} />
-                <span className="truncate">{pulseIndicator.text}</span>
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${calmGlobal.dotCls}`} />
+                <span className="truncate">{calmGlobal.text}</span>
               </span>
             )}
           </div>
@@ -539,6 +591,25 @@ export function HeroSpeedCards({
           </div>
         )}
       </div>
+    </div>
+
+    {/* Full-width inline TTFT attribution bar when a slow-call verdict triggers (no hover required) */}
+    {attributionBanner && (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg border px-2.5 py-1.5 cursor-help ${attributionBanner.boxCls}`}
+        data-tip={attributionBanner.tip}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0 font-hud text-[10.5px] font-semibold">
+          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attributionBanner.dotCls}`} />
+          <span className="truncate">{attributionBanner.title}</span>
+        </span>
+        {attributionBanner.evidence && (
+          <span className="font-hud-mono text-[9.5px] opacity-85 tabular-nums truncate">
+            {attributionBanner.evidence}
+          </span>
+        )}
+      </div>
+    )}
     </div>
   );
 }

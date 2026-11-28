@@ -22,8 +22,10 @@ import { resolveGeminiPulsePath } from './constants.ts';
 import {
   GEMINI_PULSE_FAMILY_SET,
   GEMINI_PULSE_MODELS,
+  PULSE_TTFT_THRESHOLDS,
   clampPct,
   classifyModelPulseStatus,
+  classifyModelPulseWithReason,
   downsampleUptimeBuckets,
   finiteNum,
   formatUtcBucketLabel,
@@ -35,20 +37,28 @@ import {
   parseOpenRouterEndpointsJson,
   parseOpenRouterModelHtml,
   parseOpenRouterUptimeBuckets,
+  parseVercelEndpointsJson,
   sanitizeEndpointPulses,
   sanitizeGcpIncidentUrl,
   sanitizeIncident,
   sanitizeIntradayPoints,
+  sanitizeModelSources,
+  sanitizePulseRoutes,
   sanitizeSeriesPoints,
+  sanitizeStatusReason,
   sanitizeUptimeBuckets,
   type GcpActiveIncident,
   type GeminiEndpointPulse,
   type GeminiIntradayPoint,
+  type GeminiModelSources,
   type GeminiModelTimeSeries,
   type GeminiPulseModelSpec,
+  type GeminiSourcePulse,
   type GeminiTimeSeriesPoint,
   type GeminiUptimeBucket,
   type PulseHealthStatus,
+  type PulseRouteInfo,
+  type PulseStatusReason,
 } from './pulse-core.ts';
 import {
   computeLocalGeminiBaselines,
@@ -66,7 +76,9 @@ import { resolveModelFamily } from './quota-solver.ts';
 
 export {
   GEMINI_PULSE_MODELS,
+  PULSE_TTFT_THRESHOLDS,
   classifyModelPulseStatus,
+  classifyModelPulseWithReason,
   computeLocalGeminiBaselines,
   downsampleUptimeBuckets,
   evaluateTtftAttribution,
@@ -77,6 +89,7 @@ export {
   parseOpenRouterEndpointsJson,
   parseOpenRouterModelHtml,
   parseOpenRouterUptimeBuckets,
+  parseVercelEndpointsJson,
   sanitizeGcpIncidentUrl,
   type GcpActiveIncident,
   type GeminiEndpointPulse,
@@ -85,13 +98,17 @@ export {
   type GeminiLocalCtxBucket,
   type GeminiLocalDailyPoint,
   type GeminiModelGlobalPulse,
+  type GeminiModelSources,
   type GeminiModelTimeSeries,
   type GeminiPulseCacheFile,
   type GeminiPulseModelSpec,
   type GeminiPulseSnapshot,
+  type GeminiSourcePulse,
   type GeminiTimeSeriesPoint,
   type GeminiUptimeBucket,
   type PulseHealthStatus,
+  type PulseRouteInfo,
+  type PulseStatusReason,
   type TtftAttribution,
   type TtftVerdictKind,
 };
@@ -119,7 +136,7 @@ const PLUGIN_VERSION = readPluginVersion();
 const PULSE_UA = `agy-hud/${PLUGIN_VERSION}`;
 const PULSE_HTML_UA = `Mozilla/5.0 (compatible; agy-hud/${PLUGIN_VERSION})`;
 
-const ALLOWED_PULSE_HOSTS = new Set(['openrouter.ai', 'status.cloud.google.com']);
+const ALLOWED_PULSE_HOSTS = new Set(['openrouter.ai', 'ai-gateway.vercel.sh', 'status.cloud.google.com']);
 
 function isAllowedPulseUrl(rawUrl: string): boolean {
   try {
@@ -148,9 +165,11 @@ export function summarizeModelPulse(
     uptime30mPct: number | null;
     uptime1dPct?: number | null;
     degradedProviders: string[];
+    routes?: PulseRouteInfo[];
   },
   activeIncidents: GcpActiveIncident[],
   seriesOverride?: Partial<GeminiModelTimeSeries>,
+  vercelSource?: GeminiSourcePulse | null,
 ): GeminiModelGlobalPulse {
   const eps = htmlParsed.endpoints.filter((e) => e.p50TtftSec !== null || e.p50Tps !== null);
   // Primary endpoint is the highest-volume active provider (e.g. Google Vertex 30k req/30m).
@@ -166,22 +185,43 @@ export function summarizeModelPulse(
   const p50Tps = primary?.p50Tps ?? null;
   const p90Tps = primary?.p90Tps ?? null;
   const cacheHitPct = htmlParsed.weightedCacheHitPct ?? primary?.cacheHitPct ?? null;
-  const rawProv = primary?.providerName || primary?.providerSlug || '';
+  const rawProv = primary?.providerName || primary?.providerSlug || vercelSource?.primaryProvider || '';
   const primaryProvider = /vertex/i.test(rawProv)
     ? 'Google Vertex'
     : /ai[- ]?studio/i.test(rawProv)
       ? 'AI Studio'
       : rawProv;
 
-  const status = classifyModelPulseStatus(
+  const { status, reason: statusReason } = classifyModelPulseWithReason(
     {
       uptime30mPct: epParsed.uptime30mPct,
       degradedProviders: epParsed.degradedProviders,
       p50TtftSec,
       p90TtftSec,
+      vercel: vercelSource ?? null,
     },
     activeIncidents,
   );
+
+  const sources: GeminiModelSources = {
+    ...(p50TtftSec !== null || p50Tps !== null || epParsed.uptime30mPct !== null
+      ? {
+          openrouter: {
+            p50TtftSec,
+            ...(p90TtftSec !== null ? { p90TtftSec } : {}),
+            ...(p95TtftSec !== null ? { p95TtftSec } : {}),
+            p50Tps,
+            ...(epParsed.uptime30mPct !== null ? { uptime30mPct: epParsed.uptime30mPct } : {}),
+            ...(epParsed.uptime1dPct !== null && epParsed.uptime1dPct !== undefined ? { uptime1dPct: epParsed.uptime1dPct } : {}),
+            ...(cacheHitPct !== null ? { cacheHitPct } : {}),
+            windowMinutes: primary?.windowMinutes || 30,
+            primaryProvider,
+            ...(epParsed.degradedProviders.length > 0 ? { degradedProviders: epParsed.degradedProviders } : {}),
+          },
+        }
+      : {}),
+    ...(vercelSource ? { vercel: vercelSource } : {}),
+  };
 
   const series: GeminiModelTimeSeries = {
     ttft7d: seriesOverride?.ttft7d || [],
@@ -207,6 +247,7 @@ export function summarizeModelPulse(
     ...(htmlParsed.permaslug ? { permaslug: htmlParsed.permaslug } : {}),
     label: spec.label,
     status,
+    statusReason,
     p50TtftSec,
     p75TtftSec,
     p90TtftSec,
@@ -231,6 +272,8 @@ export function summarizeModelPulse(
     primaryProvider,
     degradedProviders: epParsed.degradedProviders,
     endpoints: eps.slice(0, 6),
+    ...(epParsed.routes && epParsed.routes.length > 0 ? { routes: epParsed.routes } : {}),
+    ...(Object.keys(sources).length > 0 ? { sources } : {}),
     ...(hasSeries ? { series } : {}),
   };
 }
@@ -330,10 +373,15 @@ async function fetchTextSafe(url: string, fetchImpl: typeof globalThis.fetch, he
 
 export const DEFAULT_GEMINI_PULSE_FEED_URL = 'https://agy-hud.512.pub';
 
+function isEnvOfflineOverride(rawUrl?: string): boolean {
+  const candidate = (rawUrl !== undefined ? rawUrl : process.env.AGY_HUD_PULSE_FEED_URL || '').trim().toLowerCase();
+  return candidate === 'none' || candidate === 'off' || candidate === 'offline';
+}
+
 function resolveRemoteFeedEndpoint(rawUrl?: string): string | null {
   const envVal = process.env.AGY_HUD_PULSE_FEED_URL;
   const candidate = (rawUrl !== undefined ? rawUrl : envVal !== undefined ? envVal : DEFAULT_GEMINI_PULSE_FEED_URL).trim();
-  if (!candidate || candidate.toLowerCase() === 'direct' || candidate.toLowerCase() === 'none') return null;
+  if (!candidate || candidate.toLowerCase() === 'direct' || isEnvOfflineOverride(candidate)) return null;
   try {
     const u = new URL(candidate);
     if (u.protocol !== 'https:') return null;
@@ -379,6 +427,9 @@ function sanitizeRemoteModel(raw: unknown): GeminiModelGlobalPulse | null {
     ? r.degradedProviders.filter((p): p is string => typeof p === 'string').map((p) => p.slice(0, 64))
     : [];
   const endpoints = sanitizeEndpointPulses(r.endpoints);
+  const routes = sanitizePulseRoutes(r.routes);
+  const sources = sanitizeModelSources(r.sources);
+  const statusReason = sanitizeStatusReason(r.statusReason);
   const rawSeries = (r.series && typeof r.series === 'object' ? r.series : {}) as Record<string, unknown>;
   const series: GeminiModelTimeSeries = {
     ttft7d: sanitizeSeriesPoints(rawSeries.ttft7d),
@@ -398,6 +449,7 @@ function sanitizeRemoteModel(raw: unknown): GeminiModelGlobalPulse | null {
     ...(typeof r.permaslug === 'string' && /^google\/[a-zA-Z0-9._-]+$/.test(r.permaslug) ? { permaslug: r.permaslug } : {}),
     label: spec.label,
     status,
+    ...(statusReason ? { statusReason } : {}),
     p50TtftSec,
     p75TtftSec,
     p90TtftSec,
@@ -422,6 +474,8 @@ function sanitizeRemoteModel(raw: unknown): GeminiModelGlobalPulse | null {
     primaryProvider: normalizeProviderLabel(typeof r.primaryProvider === 'string' ? r.primaryProvider : ''),
     degradedProviders,
     endpoints,
+    ...(routes.length > 0 ? { routes } : {}),
+    ...(sources ? { sources } : {}),
     series,
   };
 }
@@ -483,7 +537,10 @@ export async function refreshGeminiPulse(opts: {
   const nowMs = opts.nowMs ?? Date.now();
   let cur = loadDiskCache(cachePath);
 
-  // Privacy guard: never make network requests when disabled unless explicitly invoked by the enable flow
+  // Privacy guard: never make network requests when disabled or explicitly overridden offline via env
+  if (isEnvOfflineOverride(opts.feedUrl)) {
+    return { ...cur, enabled: false };
+  }
   if (!cur.enabled && !opts.allowWhenDisabled) return cur;
 
   const lastFreshCheck = cur.checkedAtMs || cur.fetchedAtMs;
@@ -525,7 +582,12 @@ export async function refreshGeminiPulse(opts: {
             const prev = prevByFamily.get(rm.family);
             const intraday30m = mergeIntradayHistory(
               prev?.series?.intraday30m,
-              rm,
+              {
+                ...rm,
+                vercelTtftSec: rm.sources?.vercel?.p50TtftSec ?? null,
+                vercelTps: rm.sources?.vercel?.p50Tps ?? null,
+                vercelUptime1hPct: rm.sources?.vercel?.uptime1hPct ?? rm.sources?.vercel?.uptime15mPct ?? null,
+              },
               remote.fetchedAtMs,
               rm.series?.intraday30m,
             );
@@ -570,7 +632,7 @@ export async function refreshGeminiPulse(opts: {
         .catch(() => [] as GcpActiveIncident[]);
 
       const modelPromises = GEMINI_PULSE_MODELS.map(async (spec) => {
-        const [htmlRes, epRes] = await Promise.allSettled([
+        const [htmlRes, epRes, vercelRes] = await Promise.allSettled([
           fetchTextSafe(
             `https://openrouter.ai/${spec.slug}`,
             fetchImpl,
@@ -578,6 +640,11 @@ export async function refreshGeminiPulse(opts: {
           ),
           fetchTextSafe(
             `https://openrouter.ai/api/v1/models/${spec.slug}/endpoints`,
+            fetchImpl,
+            { 'User-Agent': PULSE_UA, Accept: 'application/json' },
+          ),
+          fetchTextSafe(
+            `https://ai-gateway.vercel.sh/v1/models/${spec.slug}/endpoints`,
             fetchImpl,
             { 'User-Agent': PULSE_UA, Accept: 'application/json' },
           ),
@@ -591,10 +658,19 @@ export async function refreshGeminiPulse(opts: {
           uptime1dPct?: number | null;
           degradedProviders: string[];
           permaslugFallback?: string | null;
-        } = { uptime5mPct: null, uptime30mPct: null, uptime1dPct: null, degradedProviders: [], permaslugFallback: null };
+          routes?: PulseRouteInfo[];
+        } = { uptime5mPct: null, uptime30mPct: null, uptime1dPct: null, degradedProviders: [], permaslugFallback: null, routes: [] };
         if (epRes.status === 'fulfilled') {
           try {
             epParsed = parseOpenRouterEndpointsJson(JSON.parse(epRes.value));
+          } catch {
+            /* ignore */
+          }
+        }
+        let vercelSource: GeminiSourcePulse | null = null;
+        if (vercelRes.status === 'fulfilled') {
+          try {
+            vercelSource = parseVercelEndpointsJson(JSON.parse(vercelRes.value));
           } catch {
             /* ignore */
           }
@@ -648,8 +724,9 @@ export async function refreshGeminiPulse(opts: {
           spec,
           htmlParsed,
           epParsed,
+          vercelSource,
           series: { ttft7d, e2e7d, tps7d, cache7d, uptime7d, uptime24h: htmlParsed.uptime24h },
-          ok: htmlRes.status === 'fulfilled' || epRes.status === 'fulfilled',
+          ok: htmlRes.status === 'fulfilled' || epRes.status === 'fulfilled' || vercelSource !== null,
         };
       });
 
@@ -658,7 +735,7 @@ export async function refreshGeminiPulse(opts: {
       if (!anyOk) {
         const latestDisk = loadDiskCache(cachePath);
         if (!latestDisk.enabled && !opts.allowWhenDisabled) return latestDisk;
-        const errMsg = 'Unable to reach OpenRouter Gemini stats';
+        const errMsg = 'Unable to reach OpenRouter or Vercel Gemini stats';
         const failed: GeminiPulseCacheFile = {
           ...latestDisk,
           lastAttemptMs: nowMs,
@@ -674,9 +751,18 @@ export async function refreshGeminiPulse(opts: {
       const models = results
         .filter((r) => r.ok)
         .map((r) => {
-          const base = summarizeModelPulse(r.spec, r.htmlParsed, r.epParsed, incidents, r.series);
+          const base = summarizeModelPulse(r.spec, r.htmlParsed, r.epParsed, incidents, r.series, r.vercelSource);
           const prev = prevByFamily.get(base.family);
-          const intraday30m = mergeIntradayHistory(prev?.series?.intraday30m, base, snapMs);
+          const intraday30m = mergeIntradayHistory(
+            prev?.series?.intraday30m,
+            {
+              ...base,
+              vercelTtftSec: r.vercelSource?.p50TtftSec ?? null,
+              vercelTps: r.vercelSource?.p50Tps ?? null,
+              vercelUptime1hPct: r.vercelSource?.uptime1hPct ?? r.vercelSource?.uptime15mPct ?? null,
+            },
+            snapMs,
+          );
           if (intraday30m.length > 0) {
             base.series = {
               ttft7d: base.series?.ttft7d?.length ? base.series.ttft7d : (prev?.series?.ttft7d || []),

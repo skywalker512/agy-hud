@@ -12,8 +12,6 @@ import {
   fmtQuotaPct,
   fmtTtlDuration,
   fmtUsd,
-  formatSessionQuotaTiny,
-  formatSessionQuotaTip,
   friendlyFamilyName,
   getEffectiveContextState,
 } from '../../utils/format';
@@ -121,55 +119,6 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
       };
     }
   }
-
-  const tree = found ? snap?.sessionInfo?.treeTotals : null;
-  const rootTree = found ? snap?.sessionInfo?.rootTreeTotals || null : null;
-  const childCount = tree?.descendantCount || 0;
-  const childCost = tree?.childCostUSD || 0;
-  const childSaved = tree?.childSavedUSD || 0;
-  const childPriced = tree?.childPricedCount || 0;
-  const childCalls = tree?.childCalls || 0;
-  const hasChildRollup = childCount > 0 && (childCost > 0 || childCalls > 0);
-
-  const rootCost = s?.totalCostUSD || 0;
-  const rootSaved = s?.totalSavedUSD || 0;
-  const effCost = rootCost + childCost;
-  const effSaved = rootSaved + childSaved;
-  const effPriced = (s?.pricedCount || 0) + childPriced;
-  const effUnpriced = (s?.unpricedCount || 0) + (tree?.childUnpricedCount || 0);
-  const hasRootTree = Boolean(rootTree && rootTree.costUSD > effCost);
-
-  const hasPricedCost = Boolean(found && (effPriced > 0 || effCost > 0));
-  const costStr = hasPricedCost ? fmtUsd(effCost) : '';
-  const savedStr = hasPricedCost && effSaved > 0 ? fmtUsd(effSaved) : '';
-  const isZh = t.lang === 'zh';
-  const rosterName = snap?.sessionInfo?.swarm?.selfMember?.rosterName;
-  const sessionMicroLabel = hasRootTree
-    ? (rosterName ? `@${rosterName}` : (isZh ? '本子会话' : 'Subsession'))
-    : `${t.ctxMicroSession}${hasChildRollup ? ` · +${childCount}` : ''}`;
-  const rootTreeBadgeStr = hasRootTree && rootTree
-    ? `${rootTree.isSwarm ? (isZh ? '蜂群' : 'Swarm') : (isZh ? '主树' : 'Tree')} ${fmtUsd(rootTree.costUSD)}`
-    : '';
-  const childSplitLine = hasChildRollup
-    ? isZh
-      ? `\n主会话：${fmtUsd(rootCost)}（${s?.count || 0} 次） + ${tree?.swarmWorkerCount ? 'Swarm/子会话' : '子会话'}（${childCount} 个）：${fmtUsd(childCost)}（${childCalls} 次）`
-      : `\nMain: ${fmtUsd(rootCost)} (${s?.count || 0} calls) + ${tree?.swarmWorkerCount ? 'Swarm/subagents' : 'Subagents'} (${childCount}): ${fmtUsd(childCost)} (${childCalls} calls)`
-    : '';
-  const rootTreeSplitLine = hasRootTree && rootTree
-    ? isZh
-      ? `\n所属${rootTree.isSwarm ? '蜂群' : '主会话树'}总计：${fmtUsd(rootTree.costUSD)}（含 ${rootTree.descendantCount} 个子会话 · ${rootTree.calls} 次调用 · 省 ${fmtUsd(rootTree.savedUSD)}）`
-      : `\nParent ${rootTree.isSwarm ? 'Swarm' : 'session tree'} total: ${fmtUsd(rootTree.costUSD)} (${rootTree.descendantCount} subagents · ${rootTree.calls} calls · saved ${fmtUsd(rootTree.savedUSD)})`
-    : '';
-  const costTip = hasPricedCost
-    ? `${t.sessionCostTip(costStr, savedStr || '$0.00', effPriced, effUnpriced)}${childSplitLine}${rootTreeSplitLine}`
-    : undefined;
-
-  const rawSessionQuota = found
-    ? (hasChildRollup && tree?.quotaUsage ? tree.quotaUsage : s?.sessionQuota || snap?.sessionInfo?.quotaUsage || null)
-    : null;
-  const sessionQuotaStr = formatSessionQuotaTiny(rawSessionQuota);
-  const sessionQuotaTip = sessionQuotaStr ? formatSessionQuotaTip(rawSessionQuota, t) : '';
-  const spendQuotaTip = [costTip, sessionQuotaTip].filter(Boolean).join('\n\n') || undefined;
 
   const hasBreakdown = Boolean(hasContext && breakdown && breakdown.reportedTotal > 0);
   let segs: SegSpec[];
@@ -423,8 +372,8 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
         </div>
       </div>
 
-      {/* Clean Borderless 3-Column Health Strip: Headroom · Cache TTL Countdown · Session Spend */}
-      <div className="ctx-micro-strip grid grid-cols-3 gap-1.5 min-w-0">
+      {/* Clean 2-Column Context Health Strip: Headroom · Cache TTL Countdown */}
+      <div className="ctx-micro-strip grid grid-cols-2 gap-1.5 min-w-0">
         <div
           className={`l2-well px-2.5 py-1.5 flex flex-col gap-[1px] min-w-0${headroom ? ' cursor-help' : ''}`}
           data-tip={headroom ? t.headroomTip(headroom.turns, headroom.medianDelta) : undefined}
@@ -448,27 +397,6 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
               {ageBadge.sub}
             </span>
           )}
-        </div>
-
-        <div
-          className={`l2-well px-2.5 py-1.5 flex flex-col gap-[1px] min-w-0${spendQuotaTip ? ' cursor-help' : ''}`}
-          data-tip={spendQuotaTip}
-        >
-          <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">
-            {sessionMicroLabel}
-          </span>
-          <span className="font-hud-mono text-[12px] font-bold text-hud-fg tabular-nums truncate">
-            {costStr || '--'}
-          </span>
-          {rootTreeBadgeStr ? (
-            <span className="font-hud-mono text-[9.5px] text-hud-accent-ink tabular-nums truncate leading-tight">
-              {rootTreeBadgeStr}
-            </span>
-          ) : savedStr ? (
-            <span className="font-hud-mono text-[9.5px] text-hud-ok tabular-nums truncate leading-tight">
-              {t.ctxMicroSaved(savedStr)}
-            </span>
-          ) : null}
         </div>
       </div>
 

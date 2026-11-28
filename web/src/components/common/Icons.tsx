@@ -226,3 +226,13 @@ export function IconFlame({ size = 11, strokeWidth = 1.6, className }: IconProps
     </svg>
   );
 }
+
+export function IconGlobe({ size = 12, strokeWidth = 1.6, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, className)}>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.8 8h10.4" />
+      <path d="M8 2.5c1.7 1.6 2.5 3.4 2.5 5.5S9.7 11.9 8 13.5C6.3 11.9 5.5 10.1 5.5 8S6.3 4.1 8 2.5z" />
+    </svg>
+  );
+}

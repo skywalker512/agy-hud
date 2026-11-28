@@ -8,7 +8,7 @@
  */
 import {
   GEMINI_PULSE_MODELS,
-  classifyModelPulseStatus,
+  classifyModelPulseWithReason,
   hasAnyLiveMetric,
   mergeIntradayHistory,
   normalizeProviderLabel,
@@ -16,7 +16,9 @@ import {
   parseOpenRouterComparisonSeries,
   parseOpenRouterEndpointsJson,
   parseOpenRouterModelHtml,
+  parseVercelEndpointsJson,
   type GeminiIntradayPoint,
+  type GeminiModelSources,
   type GeminiTimeSeriesPoint,
   type GeminiUptimeBucket,
 } from '../../../plugin/sidecars/hud_panel/lib/pulse-core.ts';
@@ -252,9 +254,9 @@ export async function collectAndStore(
     fetchImpl,
   ).then((raw) => (raw ? parseGcpGeminiIncidents(raw) : null));
 
-  // Fetch all 5 Gemini models concurrently to keep wall-clock time minimal
+  // Fetch all 5 Gemini models concurrently (OpenRouter + Vercel AI Gateway; max 41/50 CF subrequests)
   const modelTasks = GEMINI_PULSE_MODELS.map(async (spec) => {
-    const [htmlRes, epJson] = await Promise.all([
+    const [htmlRes, epJson, vercelJson] = await Promise.all([
       fetchImpl(`https://openrouter.ai/${spec.slug}`, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; agy-hud-worker/1.0)', Accept: 'text/html' },
         signal: AbortSignal.timeout(8000),
@@ -266,13 +268,19 @@ export async function collectAndStore(
         { 'User-Agent': 'agy-hud-worker/1.0', Accept: 'application/json' },
         fetchImpl,
       ),
+      fetchJsonSafe<{ data?: { endpoints?: Array<Record<string, any>> } }>(
+        `https://ai-gateway.vercel.sh/v1/models/${spec.slug}/endpoints`,
+        { 'User-Agent': 'agy-hud-worker/1.0', Accept: 'application/json' },
+        fetchImpl,
+      ),
     ]);
 
     const ssr = htmlRes
       ? parseOpenRouterModelHtml(htmlRes)
       : { permaslug: null, weightedCacheHitPct: null, endpoints: [], uptime24h: [] as GeminiUptimeBucket[] };
     const epParsed = parseOpenRouterEndpointsJson(epJson);
-    const hasFreshData = ssr.endpoints.length > 0 || epParsed.endpointCount > 0;
+    const vercel = parseVercelEndpointsJson(vercelJson);
+    const hasFreshData = ssr.endpoints.length > 0 || epParsed.endpointCount > 0 || vercel !== null;
     const prev = prevByFamily.get(spec.family);
 
     if (!hasFreshData) {
@@ -283,6 +291,7 @@ export async function collectAndStore(
         prev,
         ssr,
         epParsed,
+        vercel: null,
         ps: (prev?.permaslug as string | undefined) || null,
         ttft7d: (Array.isArray(prev?.series?.ttft7d) ? prev.series.ttft7d : []) as GeminiTimeSeriesPoint[],
         e2e7d: (Array.isArray(prev?.series?.e2e7d) ? prev.series.e2e7d : []) as GeminiTimeSeriesPoint[],
@@ -333,6 +342,7 @@ export async function collectAndStore(
       prev,
       ssr,
       epParsed,
+      vercel,
       ps,
       ttft7d,
       e2e7d,
@@ -394,16 +404,38 @@ export async function collectAndStore(
     const p50Tps = primary?.p50Tps ?? null;
     const cacheHitPct = r.ssr.weightedCacheHitPct ?? primary?.cacheHitPct ?? null;
     const requestCount30m = r.ssr.endpoints.reduce((acc, e) => acc + Number(e.requestCount || 0), 0);
+    const primaryProvider = normalizeProviderLabel(String(primary?.providerName || primary?.providerSlug || r.vercel?.primaryProvider || ''));
 
-    const status = classifyModelPulseStatus(
+    const { status, reason: statusReason } = classifyModelPulseWithReason(
       {
         uptime30mPct: r.epParsed.uptime30mPct,
         degradedProviders: r.epParsed.degradedProviders,
         p50TtftSec,
         p90TtftSec,
+        vercel: r.vercel,
       },
       incidents,
     );
+
+    const sources: GeminiModelSources = {
+      ...(p50TtftSec !== null || p50Tps !== null || r.epParsed.uptime30mPct !== null
+        ? {
+            openrouter: {
+              p50TtftSec,
+              ...(p90TtftSec !== null ? { p90TtftSec } : {}),
+              ...(primary?.p95TtftSec !== null && primary?.p95TtftSec !== undefined ? { p95TtftSec: primary.p95TtftSec } : {}),
+              p50Tps,
+              ...(r.epParsed.uptime30mPct !== null ? { uptime30mPct: r.epParsed.uptime30mPct } : {}),
+              ...(r.epParsed.uptime1dPct !== null ? { uptime1dPct: r.epParsed.uptime1dPct } : {}),
+              ...(cacheHitPct !== null ? { cacheHitPct } : {}),
+              windowMinutes: 30,
+              primaryProvider,
+              ...(r.epParsed.degradedProviders.length > 0 ? { degradedProviders: r.epParsed.degradedProviders } : {}),
+            },
+          }
+        : {}),
+      ...(r.vercel ? { vercel: r.vercel } : {}),
+    };
 
     const candidateCurrent = {
       p50TtftSec,
@@ -414,6 +446,9 @@ export async function collectAndStore(
       uptime5mPct: r.epParsed.uptime5mPct,
       uptime30mPct: r.epParsed.uptime30mPct,
       requestCount30m,
+      vercelTtftSec: r.vercel?.p50TtftSec ?? null,
+      vercelTps: r.vercel?.p50Tps ?? null,
+      vercelUptime1hPct: r.vercel?.uptime1hPct ?? r.vercel?.uptime15mPct ?? null,
       endpoints: r.ssr.endpoints,
     };
 
@@ -432,6 +467,7 @@ export async function collectAndStore(
       ...(r.ps ? { permaslug: r.ps } : {}),
       label: r.spec.label,
       status,
+      statusReason,
       p50TtftSec,
       p75TtftSec: primary?.p75TtftSec ?? null,
       p90TtftSec,
@@ -453,9 +489,11 @@ export async function collectAndStore(
       effectiveOutputPrice: primary?.effectiveOutputPrice ?? null,
       requestCount30m,
       windowMinutes: 30,
-      primaryProvider: normalizeProviderLabel(String(primary?.providerName || primary?.providerSlug || '')),
+      primaryProvider,
       degradedProviders: r.epParsed.degradedProviders,
       endpoints: r.ssr.endpoints.slice(0, 6),
+      ...(r.epParsed.routes.length > 0 ? { routes: r.epParsed.routes } : {}),
+      ...(Object.keys(sources).length > 0 ? { sources } : {}),
       series: {
         ttft7d: r.ttft7d,
         e2e7d: r.e2e7d,
@@ -560,17 +598,25 @@ export default {
 
       const snap = (await env.GEMINI_PULSE_KV.get(KV_KEY_SNAPSHOT, 'json')) as {
         fetchedAtMs?: number;
-        models?: Array<{ family: string; series?: { intraday30m?: unknown[] } }>;
+        models?: Array<{ family: string; sources?: { vercel?: unknown }; series?: { intraday30m?: unknown[] } }>;
         incidents?: unknown[];
       } | null;
+      const fetchedAtMs = snap?.fetchedAtMs || 0;
+      const ageSec = fetchedAtMs > 0 ? Math.max(0, Math.round((Date.now() - fetchedAtMs) / 1000)) : null;
+      const stale = ageSec === null || ageSec > 1200;
+      const vercelModels = (snap?.models || []).filter((m) => Boolean(m?.sources?.vercel)).length;
       const response = Response.json(
         {
-          ok: Boolean(snap?.models?.length),
+          ok: Boolean(snap?.models?.length && !stale),
+          stale,
+          ageSec,
           sampleIntervalMinutes: 5,
-          fetchedAtMs: snap?.fetchedAtMs || 0,
+          fetchedAtMs,
           models: snap?.models?.length || 0,
+          vercelModels,
           intradayPoints: snap?.models?.[0]?.series?.intraday30m?.length || 0,
           incidents: snap?.incidents?.length || 0,
+          sources: ['openrouter', 'vercel', 'gcp'],
         },
         { headers: { ...CORS_HEADERS, 'Cache-Control': 'public, max-age=30' } },
       );

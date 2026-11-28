@@ -126,10 +126,10 @@ AGY-HUD organizes everything into three calm, glanceable views designed for a na
 - **5-Tab Call Detail Inspector**: Click any call row to inspect `Overview` (4-cell strip, proportional **Timing Waterfall** for `TTFT / Think / Tool Gen & TC-WAIT / Reply`, and **Token Composition Bar**), `Thinking`, `Tools`, `Reply`, and `Raw`.
 - **Search, Filter & Export**: Hit `/` to search across models, prompts, and tool names; filter anomalies (`Slow TTFT >3s`, `Low Cache <60%`, `Stall / Buf`, `Compacts`); sort by slowest or costliest; or copy a clean **Markdown / JSON** report in one click.
 
-### 3. Account — *How long will my quota last?*
-- **Gemini Global Pulse, Local-vs-Global Comparison & Cyber Arena PK**: Compare your local 30m/24h/7d Gemini TTFT, TPS, and cache hit rate against the live global pool ([`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)), inspect context-bucketed latency hints alongside GCP Service Health incidents, and duel models head-to-head in **Cyber Arena PK**.
-- **Dual 5h / 7d Quota Runway & Calibrated `k`-Rules**: Hatched diagonal runway bars show projected burn before reset right inside the progress bar alongside empirically fitted per-model `k`-multipliers and 7-bucket Prompt Cache TTL survival curves (`P80` / `P50` horizons and expired-cache cost).
-- **Unified Ledger, 16w/52w Iceberg Heatmap & 2x Wrapped Poster**: Automatically merges App, CLI (`agy`), ACP, and IDE stores into one spend grid, a **16w / 52w Activity Heatmap**, a **Monochrome Token Iceberg** view, one-click **2x PNG Wrapped share posters** (Cyber / Gold / Light), and safe in-app updates.
+### 3. Quota & 4. Insights — *How long will my quota last & is Gemini healthy?*
+- **Dual-Source Gemini Pulse, Local-vs-Global Comparison & Arena PK**: Compare your local 30m/24h/7d Gemini TTFT, TPS, and cache hit rate against **OpenRouter (30m)** + **Vercel AI Gateway (1h)** + **Google Cloud Status** ([`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)), inspect inline TTFT attribution right under the Hero cards, and duel models or endpoints head-to-head in **Arena PK**.
+- **Dual 5h / 7d Quota Runway & Calibrated `k`-Rules**: Hatched diagonal runway bars show projected burn before reset alongside a merged **Local vs Account (Today / 7d / Month / Total)** spend table, empirically fitted per-model `k`-multipliers, and 7-bucket Prompt Cache TTL survival curves (`P80` / `P50` horizons).
+- **16w/52w Iceberg Heatmap & 2x Wrapped Poster**: Automatically merges App, CLI (`agy`), ACP, and IDE stores into a **16w / 52w Activity Heatmap**, a **Monochrome Token Iceberg** view, one-click **2x PNG Wrapped share posters** (Cyber / Gold / Light), and safe in-app updates.
 
 ---
 

@@ -4,7 +4,6 @@ import { useElementWidth } from '../../hooks/useElementWidth';
 import type { Translations } from '../../i18n';
 import { getTrendTranslations, resolveTrendLang } from '../../i18n/trend';
 import type { ChartMetric, Compaction, GeminiPulseSnapshot, Invocation, Lang } from '../../types/telemetry';
-import { GlobalTrendView, type GlobalTrendMetric } from './GlobalTrendView';
 import {
   formatPrimaryMetricValue,
   getModelKey,
@@ -99,20 +98,7 @@ function TrendChartCardImpl({
   const [axisMode, setAxisMode] = useState<AxisMode>('seq');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [dragZoom, setDragZoom] = useState<DragZoomVisual | null>(null);
-  const [chartSource, setChartSource] = useState<'session' | 'global'>('session');
-  const [globalMetric, setGlobalMetric] = useState<GlobalTrendMetric>('ttft');
   const [pinnedArenaFamilies, setPinnedArenaFamilies] = useState<string[] | null>(null);
-
-  const handleSwitchChartSource = (next: 'session' | 'global') => {
-    setChartSource(next);
-    if (next === 'global') {
-      if (metric === 'ttft' || metric === 'tps' || metric === 'cache') {
-        setGlobalMetric(metric);
-      }
-    } else if (globalMetric === 'ttft' || globalMetric === 'tps' || globalMetric === 'cache') {
-      onSelectMetric(globalMetric);
-    }
-  };
 
   const isModelControlled = selectedModelProp !== undefined && typeof onSelectModel === 'function';
   const activeModel = isModelControlled ? selectedModelProp : internalModel;
@@ -597,17 +583,11 @@ function TrendChartCardImpl({
     ],
   );
 
-  const showGlobalToggle = Boolean(geminiPulse?.enabled && (geminiPulse?.available || geminiPulse?.loading));
-  const isGlobalSource = chartSource === 'global' && showGlobalToggle;
-
   return (
     <section className={`hud-card relative flex flex-col gap-2 ${sizeClass}`}>
       <TrendHeader
         t={t}
         tt={tt}
-        showGlobalToggle={showGlobalToggle}
-        isGlobalSource={isGlobalSource}
-        onSwitchChartSource={handleSwitchChartSource}
         totalInvocations={invocations.length}
         metric={metric}
         onSelectMetric={onSelectMetric}
@@ -629,16 +609,7 @@ function TrendChartCardImpl({
         onSelectAxisMode={setAxisMode}
       />
 
-      {isGlobalSource ? (
-        <GlobalTrendView
-          geminiPulse={geminiPulse}
-          metric={globalMetric}
-          onSelectMetric={setGlobalMetric}
-          lang={resolvedLang}
-        />
-      ) : (
-        <>
-          <TrendSessionStrips
+      <TrendSessionStrips
             tt={tt}
             isZoomedOrHistorical={isZoomedOrHistorical}
             visible={visible}
@@ -762,8 +733,6 @@ function TrendChartCardImpl({
               onFollowLive={handleFollowLive}
             />
           )}
-        </>
-      )}
     </section>
   );
 }

@@ -26,11 +26,35 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
   assert.equal(putCount, 0);
   assert.deepEqual(skipped.models, []);
 
-  // 2) Valid fetch writes snapshot and populates 5m intraday + 7d series
+  // 2) Valid fetch writes snapshot and populates 5m intraday + 7d series + Vercel dual-source + routes
   let comparisonFetches = 0;
+  let vercelFetches = 0;
   const okFetch = (async (url: string) => {
     if (url.includes('status.cloud.google.com')) {
       return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.includes('ai-gateway.vercel.sh')) {
+      vercelFetches += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            endpoints: [
+              {
+                name: 'vertex | google/gemini-4-neon',
+                provider_name: 'vertex',
+                status: 0,
+                uptime_last_15m: 99.8,
+                uptime_last_1h: 99.9,
+                uptime_last_1d: 99.9,
+                latency_last_1h: { p50: 3800, p95: 9200 },
+                throughput_last_1h: { p50: 125, p95: 155 },
+              },
+            ],
+          },
+        }),
+      };
     }
     if (url.includes('/endpoints')) {
       return {
@@ -42,10 +66,13 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
               {
                 name: 'Google: google/gemini-4-neon',
                 tag: 'google-vertex/global',
+                provider_name: 'Google Vertex',
                 status: 0,
                 uptime_last_5m: 100,
                 uptime_last_30m: 99.9,
                 uptime_last_1d: 99.8,
+                pricing: { prompt: '0.000003', completion: '0.000015' },
+                context_length: 1000000,
               },
             ],
           },
@@ -69,6 +96,11 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
   assert.equal(putCount, 1);
   assert.equal((snap1.models as any[]).length, 5);
   assert.equal(comparisonFetches, 25); // 5 models × 5 comparison endpoints
+  assert.equal(vercelFetches, 5); // 5 models × 1 Vercel endpoint call
+  assert.equal((snap1.models as any[])[0].sources.vercel.p50TtftSec, 3.8);
+  assert.equal((snap1.models as any[])[0].sources.vercel.p50Tps, 125);
+  assert.equal((snap1.models as any[])[0].routes.length, 1);
+  assert.equal((snap1.models as any[])[0].series.intraday30m[0].vercelTtftSec, 3.8);
 
   // 3) Tick 5m later reuses 7d series (0 comparison fetches) and appends second 5m intraday point
   const snap2 = await collectAndStore(fakeEnv, { fetchImpl: okFetch, nowMs: t1 + 5 * 60_000 });
@@ -80,6 +112,47 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
   const snap3 = await collectAndStore(fakeEnv, { fetchImpl: blockedFetch, nowMs: t1 + 10 * 60_000 });
   assert.equal(putCount, 2);
   assert.equal(snap3.fetchedAtMs, t1 + 5 * 60_000);
+});
+
+test('/v1/health reports stale snapshots as ok:false with ageSec', async () => {
+  const prevCaches = (globalThis as any).caches;
+  (globalThis as any).caches = {
+    default: {
+      match: async () => undefined,
+      put: async () => undefined,
+      delete: async () => true,
+    },
+  };
+  try {
+    const staleSnap = {
+      fetchedAtMs: Date.now() - 30 * 60_000,
+      models: [{ family: 'gemini-4-neon', sources: { vercel: { p50TtftSec: 3.8 } }, series: { intraday30m: [{}] } }],
+      incidents: [],
+    };
+    const fakeEnv = {
+      GEMINI_PULSE_KV: {
+        get: async () => staleSnap,
+      } as any,
+    };
+    const res = await worker.fetch(new Request('https://agy-hud.512.pub/v1/health'), fakeEnv, { waitUntil: () => {} } as any);
+    const body = (await res.json()) as any;
+    assert.equal(body.ok, false);
+    assert.equal(body.stale, true);
+    assert.ok(body.ageSec >= 1700);
+    assert.equal(body.vercelModels, 1);
+
+    const freshSnap = { ...staleSnap, fetchedAtMs: Date.now() - 60_000 };
+    const resFresh = await worker.fetch(
+      new Request('https://agy-hud.512.pub/v1/health'),
+      { GEMINI_PULSE_KV: { get: async () => freshSnap } as any },
+      { waitUntil: () => {} } as any,
+    );
+    const bodyFresh = (await resFresh.json()) as any;
+    assert.equal(bodyFresh.ok, true);
+    assert.equal(bodyFresh.stale, false);
+  } finally {
+    (globalThis as any).caches = prevCaches;
+  }
 });
 
 test('h.512.pub short-link serves install.sh to curl, install.ps1 to PowerShell, and redirects browsers to agy-hud.512.pub', async () => {
