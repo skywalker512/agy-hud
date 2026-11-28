@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useLayoutEffect, useState } from 'preact/hooks';
 
 /**
  * Tracks an element's rendered width via a callback ref + ResizeObserver.
@@ -13,7 +13,7 @@ export function useElementWidth(initialWidth = 360, minWidth = 0): [number, (nod
     setEl(node);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!el) return;
     const apply = (raw: number) => {
       const rounded = Math.round(raw);

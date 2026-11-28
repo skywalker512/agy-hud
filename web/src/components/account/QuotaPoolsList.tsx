@@ -1,7 +1,17 @@
 import { useNowMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type { AccountQuota, QuotaWindow } from '../../types/telemetry';
-import { fmtClockHm, fmtDurationShort, fmtNum, fmtQuotaPct, fmtUsd, fmtUsdWithBand } from '../../utils/format';
+import {
+  buildWinTokCapTip,
+  computeQuotaWindowBarState,
+  fmtClockHm,
+  fmtDurationShort,
+  fmtNum,
+  fmtQuotaPct,
+  fmtUsd,
+  fmtUsdWithBand,
+  resolvePoolWindows,
+} from '../../utils/format';
 import { IconAlert } from '../common/Icons';
 
 interface QuotaPoolsListProps {
@@ -20,9 +30,13 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
   }
 
   if (!quota?.available) {
+    const reasonSuffix =
+      quota?.reason && quota.reason !== 'no_ls_env' && quota.reason !== 'deferred'
+        ? ` (${quota.reason})`
+        : '';
     return (
       <div className="l2-well text-[11px] font-hud text-hud-muted px-2.5 py-1.5">
-        {t.quotaOffline}
+        {t.quotaOffline}{reasonSuffix}
       </div>
     );
   }
@@ -38,19 +52,16 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
 
   return (
     <div className="flex flex-col gap-1.5 min-w-0">
+      {quota.stale && (
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-tint-warn text-[9.5px] font-hud text-hud-warn">
+          <IconAlert size={11} className="shrink-0" />
+          <span className="truncate">
+            {t.lang === 'zh' ? '当前展示为缓存快照，配额接口暂时未响应' : 'Showing cached snapshot; quota RPC temporarily timed out'}
+          </span>
+        </div>
+      )}
       {pools.map((p, idx) => {
-        const wins: QuotaWindow[] =
-          Array.isArray(p.windows) && p.windows.length
-            ? p.windows
-            : [
-                {
-                  spanKey: '5h',
-                  label: '5h',
-                  remainingPct: p.remainingPct,
-                  resetTime: p.resetTime,
-                  resetAtMs: p.resetAtMs,
-                },
-              ];
+        const wins = resolvePoolWindows(p);
 
         const formatWinEst = (w: QuotaWindow) => {
           const spent = w.estSpentUSD || 0;
@@ -126,8 +137,8 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
 
             <div className="flex flex-col gap-2 min-w-0">
               {wins.map((w, wIdx) => {
-                const pct = Math.max(0, Math.min(100, w.remainingPct || 0));
-                const remSec = w.resetAtMs > nowMs ? (w.resetAtMs - nowMs) / 1000 : 0;
+                const bar = computeQuotaWindowBarState(w, nowMs);
+                const { pct, remSec, isExhausted, willExhaust, liveSec, isUrgent, solidPct, hatchPct, solidBg, hatchCls } = bar;
                 const resetStr = remSec > 0 ? fmtDurationShort(remSec) : '';
                 const metaStr = t.winMeta(pct, resetStr);
                 const estLine = formatWinEst(w);
@@ -135,49 +146,20 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
                 const spanTag = w.spanKey || w.label || '5h';
                 const tokLine = tc
                   ? t.winTokCapLine(
-                      fmtNum(tc.remainingTotalTokens),
-                      fmtNum(tc.fullTotalTokens),
+                      fmtNum(tc.remainingTotalTokens, t.lang),
+                      fmtNum(tc.fullTotalTokens, t.lang),
                       `${tc.cacheHitPct.toFixed(1)}%`,
                       tc.isProvisional,
                     )
                   : '';
-                const tokTip = tc
-                  ? t.winTokCapTip({
-                      spanLabel: spanTag,
-                      remTok: fmtNum(tc.remainingTotalTokens),
-                      fullTok: fmtNum(tc.fullTotalTokens),
-                      remCacheTok: fmtNum(tc.remainingCachedTokens),
-                      remNewTok: fmtNum(tc.remainingNewInputTokens),
-                      remOutTok: fmtNum(tc.remainingOutputTokens),
-                      fullCacheTok: fmtNum(tc.fullCachedTokens),
-                      fullNewTok: fmtNum(tc.fullNewInputTokens),
-                      fullOutTok: fmtNum(tc.fullOutputTokens),
-                      cachePct: `${tc.cacheHitPct.toFixed(1)}%`,
-                      outSharePct: `${tc.outSharePct.toFixed(1)}%`,
-                      calls: tc.sampleCalls,
-                      basisWindow: tc.basisWindow,
-                      isProv: tc.isProvisional,
-                    })
-                  : undefined;
+                const tokTip = tc ? buildWinTokCapTip(spanTag, tc, t) : undefined;
                 const rw = w.runway;
 
-                // Hatched diagonal runway bar geometry:
-                // - Solid segment = projected remaining at reset
-                // - Diagonal hatched stripe = projected burn between now and reset
-                // - Track = already consumed (100 - remainingPct)
-                let solidPct = pct;
-                let hatchPct = 0;
-                let solidBg = pct >= 50 ? 'bg-hud-ok' : pct >= 20 ? 'bg-hud-warn' : 'bg-hud-bad';
-                let hatchCls = 'runway-hatch-safe';
                 let runwayCaption: { text: string; tone: 'calm' | 'warn' | 'bad'; tip?: string } | null = null;
-
                 if (rw && remSec > 0) {
-                  if (rw.status === 'exhausted') {
-                    solidPct = 0;
-                    hatchPct = 0;
+                  if (isExhausted) {
                     runwayCaption = { text: t.winRunwayExhausted, tone: 'bad' };
                   } else {
-                    const liveSec = Math.max(0, (rw.exhaustAtMs - nowMs) / 1000);
                     const durStr = fmtDurationShort(liveSec);
                     const clockStr = fmtClockHm(rw.exhaustAtMs, nowMs);
                     const projRem = Math.max(0, Math.min(pct, rw.projectedRemAtResetPct));
@@ -194,21 +176,13 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
                       rw.activeHoursPerDay,
                     );
 
-                    if (rw.willExhaustBeforeReset) {
-                      solidPct = 0;
-                      hatchPct = pct;
-                      const isUrgent = liveSec <= 3600;
-                      hatchCls = isUrgent ? 'runway-hatch-bad' : 'runway-hatch-warn';
+                    if (willExhaust) {
                       runwayCaption = {
                         text: t.winRunwayWarn(durStr, clockStr),
                         tone: isUrgent ? 'bad' : 'warn',
                         tip: rwTip,
                       };
                     } else {
-                      solidPct = projRem;
-                      hatchPct = Math.max(0, pct - projRem);
-                      solidBg = projRem >= 30 ? 'bg-hud-ok' : 'bg-hud-warn';
-                      hatchCls = projRem >= 30 ? 'runway-hatch-safe' : 'runway-hatch-warn';
                       runwayCaption = {
                         text: t.winRunwaySafe(remAtResetStr),
                         tone: 'calm',
@@ -221,7 +195,7 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
                 return (
                   <div
                     key={`${w.spanKey || w.label || wIdx}`}
-                    className="grid grid-cols-[24px_minmax(0,1fr)_minmax(86px,auto)] items-center gap-x-2 gap-y-[3px] min-w-0"
+                    className="grid grid-cols-[minmax(24px,auto)_minmax(0,1fr)_minmax(86px,auto)] items-center gap-x-2 gap-y-[3px] min-w-0"
                   >
                     <span className="font-hud-mono text-[10px] font-semibold text-hud-muted">
                       {w.spanKey || w.label || '5h'}

@@ -118,6 +118,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
 
   const p = PALETTES[opts.theme];
   const { insights, isZh, span, chartMode, hideSpend, days, weeks, tierLabel } = opts;
+  const lang = isZh ? 'zh' : 'en';
 
   // 1. Background gradient + ambient radial glows
   const bgGrad = ctx.createLinearGradient(0, 0, W, H);
@@ -153,7 +154,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
   // 2. Top Brand Row
   ctx.font = `700 22px ${FONT_MONO}`;
   ctx.fillStyle = p.accentText;
-  ctx.fillText('AGY-HUD // WRAPPED', padX, y + 22);
+  ctx.fillText('AGY-HUD // WRAPPED', padX, y + 22, contentW * 0.48);
 
   // Span + Tier pill on right
   const rightTag = [
@@ -163,7 +164,8 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
     .filter(Boolean)
     .join(' · ');
   ctx.font = `600 20px ${FONT_UI}`;
-  const tagW = ctx.measureText(rightTag).width + 36;
+  const maxTagW = contentW * 0.5;
+  const tagW = Math.min(maxTagW, ctx.measureText(rightTag).width + 36);
   roundRect(ctx, W - padX - tagW, y - 6, tagW, 40, 20);
   ctx.fillStyle = p.accentSoft;
   ctx.fill();
@@ -172,7 +174,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
   ctx.stroke();
   ctx.fillStyle = p.accentText;
   ctx.textAlign = 'center';
-  ctx.fillText(rightTag, W - padX - tagW / 2, y + 21);
+  ctx.fillText(rightTag, W - padX - tagW / 2, y + 21, tagW - 24);
   ctx.textAlign = 'left';
 
   y += 72;
@@ -191,11 +193,11 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
 
   ctx.font = `800 54px ${FONT_UI}`;
   ctx.fillStyle = p.fg;
-  ctx.fillText(personaTitle, padX + 40, y + 92);
+  ctx.fillText(personaTitle, padX + 40, y + 92, contentW - 80);
 
   ctx.font = `500 26px ${FONT_UI}`;
   ctx.fillStyle = p.fg2;
-  ctx.fillText(personaTagline, padX + 42, y + 144);
+  ctx.fillText(personaTagline, padX + 42, y + 144, contentW - 84);
 
   // Streak + Active Rate inline chips inside Persona card
   const chip1 = isZh
@@ -206,14 +208,16 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
     : `📅 Active ${insights.activeDays}/${insights.spanDays}d (${insights.activeRatePct}%)`;
 
   let cx = padX + 40;
+  const maxChipRight = padX + contentW - 40;
   for (const chip of [chip1, chip2]) {
     ctx.font = `600 20px ${FONT_UI}`;
-    const cw = ctx.measureText(chip).width + 30;
+    const availChipW = Math.max(80, maxChipRight - cx);
+    const cw = Math.min(availChipW, ctx.measureText(chip).width + 30);
     roundRect(ctx, cx, y + 166, cw, 38, 12);
     ctx.fillStyle = p.accentSoft;
     ctx.fill();
     ctx.fillStyle = p.accentText;
-    ctx.fillText(chip, cx + 15, y + 192);
+    ctx.fillText(chip, cx + 15, y + 192, cw - 30);
     cx += cw + 14;
   }
 
@@ -227,16 +231,16 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
   const kpis = [
     {
       k: isZh ? '累计吞吐 TOKEN' : 'TOTAL TOKENS',
-      v: fmtNum(insights.totalAllTokens),
-      sub: isZh ? `输出 ${fmtNum(insights.totalOutputTokens)}` : `Out ${fmtNum(insights.totalOutputTokens)}`,
+      v: fmtNum(insights.totalAllTokens, lang),
+      sub: isZh ? `输出 ${fmtNum(insights.totalOutputTokens, 'zh')}` : `Out ${fmtNum(insights.totalOutputTokens)}`,
       highlight: false,
     },
     {
       k: hideSpend ? (isZh ? '累计调用次数' : 'TOTAL CALLS') : isZh ? '等效 API 价值' : 'EQUIV. API VALUE',
-      v: hideSpend ? fmtNum(insights.totalCalls) : fmtUsd(insights.totalCostUSD),
+      v: hideSpend ? fmtNum(insights.totalCalls, lang) : fmtUsd(insights.totalCostUSD),
       sub: hideSpend
         ? isZh
-          ? `日均 ${fmtNum(insights.avgDailyActiveTokens)} tok`
+          ? `日均 ${fmtNum(insights.avgDailyActiveTokens, 'zh')} tok`
           : `${fmtNum(insights.avgDailyActiveTokens)} tok / active day`
         : isZh
           ? `日均 ${fmtUsd(insights.avgDailyActiveCostUSD)}`
@@ -248,7 +252,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
       v: insights.cacheHitPct !== null ? `${insights.cacheHitPct.toFixed(1)}%` : '--',
       sub: hideSpend
         ? isZh
-          ? `缓存读取 ${fmtNum(insights.totalCachedTokens)}`
+          ? `缓存读取 ${fmtNum(insights.totalCachedTokens, 'zh')}`
           : `Cached ${fmtNum(insights.totalCachedTokens)}`
         : isZh
           ? `预估节省 ${fmtUsd(insights.totalSavedUSD)}`
@@ -266,17 +270,18 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
     ctx.lineWidth = item.highlight ? 2 : 1.5;
     ctx.stroke();
 
+    const kpiInnerW = kpiW - 56;
     ctx.font = `700 18px ${FONT_UI}`;
     ctx.fillStyle = p.muted;
-    ctx.fillText(item.k, kx + 28, y + 44);
+    ctx.fillText(item.k, kx + 28, y + 44, kpiInnerW);
 
     ctx.font = `800 50px ${FONT_MONO}`;
     ctx.fillStyle = item.highlight ? p.accentText : p.fg;
-    ctx.fillText(item.v, kx + 28, y + 110);
+    ctx.fillText(item.v, kx + 28, y + 110, kpiInnerW);
 
     ctx.font = `500 20px ${FONT_UI}`;
     ctx.fillStyle = p.muted;
-    ctx.fillText(item.sub, kx + 28, y + 148);
+    ctx.fillText(item.sub, kx + 28, y + 148, kpiInnerW);
   });
 
   y += kpiH + 30;
@@ -300,14 +305,14 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
         : `ACTIVITY MATRIX · ${span === '52w' ? '52 WEEKS' : '16 WEEKS'}`;
   ctx.font = `700 22px ${FONT_UI}`;
   ctx.fillStyle = p.fg2;
-  ctx.fillText(chartTitle, padX + 36, y + 50);
+  ctx.fillText(chartTitle, padX + 36, y + 50, contentW - 320);
 
   // Date span on top-right
   const rangeStr = days.length > 0 ? `${days[0].date}  →  ${days[days.length - 1].date}` : '';
   ctx.font = `500 18px ${FONT_MONO}`;
   ctx.fillStyle = p.muted;
   ctx.textAlign = 'right';
-  ctx.fillText(rangeStr, padX + contentW - 36, y + 50);
+  ctx.fillText(rangeStr, padX + contentW - 36, y + 50, 260);
   ctx.textAlign = 'left';
 
   const plotX = padX + 36;
@@ -357,7 +362,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
     ctx.fillStyle = p.muted;
     ctx.fillText(
       isZh
-        ? `▲ 新增 ${fmtNum(insights.totalNewTokens)}   ▼ 缓存复用 ${fmtNum(insights.totalCachedTokens)}`
+        ? `▲ 新增 ${fmtNum(insights.totalNewTokens, 'zh')}   ▼ 缓存复用 ${fmtNum(insights.totalCachedTokens, 'zh')}`
         : `▲ New ${fmtNum(insights.totalNewTokens)}   ▼ Cached ${fmtNum(insights.totalCachedTokens)}`,
       plotX,
       y + chartCardH - 22,
@@ -443,23 +448,24 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
+  const subInnerW = subW - 64;
   ctx.font = `700 19px ${FONT_UI}`;
   ctx.fillStyle = p.muted;
-  ctx.fillText(isZh ? '🏆 巅峰单日 PEAK DAY' : '🏆 PEAK DAY', padX + 32, y + 48);
+  ctx.fillText(isZh ? '🏆 巅峰单日 PEAK DAY' : '🏆 PEAK DAY', padX + 32, y + 48, subInnerW);
 
   ctx.font = `800 44px ${FONT_MONO}`;
   ctx.fillStyle = p.fg;
-  const peakMain = hideSpend ? fmtNum(insights.peakTokens) : insights.peakCostUSD > 0 ? fmtUsd(insights.peakCostUSD) : '--';
-  ctx.fillText(peakMain, padX + 32, y + 114);
+  const peakMain = hideSpend ? fmtNum(insights.peakTokens, lang) : insights.peakCostUSD > 0 ? fmtUsd(insights.peakCostUSD) : '--';
+  ctx.fillText(peakMain, padX + 32, y + 114, subInnerW);
 
   ctx.font = `500 20px ${FONT_UI}`;
   ctx.fillStyle = p.fg2;
   const peakSub = insights.peakDate
     ? isZh
-      ? `${insights.peakDate} · ${insights.peakCalls} 次调用 · ${fmtNum(insights.peakTokens)} tok`
+      ? `${insights.peakDate} · ${insights.peakCalls} 次调用 · ${fmtNum(insights.peakTokens, 'zh')} tok`
       : `${insights.peakDate} · ${insights.peakCalls} calls · ${fmtNum(insights.peakTokens)} tok`
     : '--';
-  ctx.fillText(peakSub, padX + 32, y + 158);
+  ctx.fillText(peakSub, padX + 32, y + 158, subInnerW);
 
   // Right card: App vs CLI Split & Call Volume
   const rx = padX + subW + subGap;
@@ -472,15 +478,17 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
 
   ctx.font = `700 19px ${FONT_UI}`;
   ctx.fillStyle = p.muted;
-  ctx.fillText(isZh ? '⚡ 调用分布 WORKFLOW' : '⚡ WORKFLOW SPLIT', rx + 32, y + 48);
+  ctx.fillText(isZh ? '⚡ 调用分布 WORKFLOW' : '⚡ WORKFLOW SPLIT', rx + 32, y + 48, subInnerW);
 
+  const callsStr = fmtNum(insights.totalCalls, lang);
   ctx.font = `800 44px ${FONT_MONO}`;
   ctx.fillStyle = p.fg;
-  ctx.fillText(`${fmtNum(insights.totalCalls)}`, rx + 32, y + 114);
+  const callsMaxW = subInnerW * 0.62;
+  ctx.fillText(callsStr, rx + 32, y + 114, callsMaxW);
+  const callsW = Math.min(callsMaxW, ctx.measureText(callsStr).width);
   ctx.font = `600 22px ${FONT_UI}`;
   ctx.fillStyle = p.muted;
-  const callsW = ctx.measureText(`${fmtNum(insights.totalCalls)}`).width;
-  ctx.fillText(isZh ? ' 次对话调用' : ' calls', rx + 32 + callsW + 30, y + 112);
+  ctx.fillText(isZh ? '次对话调用' : 'calls', rx + 32 + callsW + 10, y + 112, Math.max(60, subInnerW - callsW - 10));
 
   // Split bar
   const barX = rx + 32;
@@ -497,7 +505,7 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
   }
   ctx.font = `500 17px ${FONT_MONO}`;
   ctx.fillStyle = p.muted;
-  ctx.fillText(`Desktop ${appPct}% · CLI ${insights.cliSharePct}%`, barX, y + 178);
+  ctx.fillText(`Desktop ${appPct}% · CLI ${insights.cliSharePct}%`, barX, y + 178, barFullW);
 
   // 7. Footer Watermark
   const footY = H - 56;
@@ -510,12 +518,13 @@ export function renderActivityPoster(canvas: HTMLCanvasElement, opts: PosterRend
 
   ctx.font = `600 20px ${FONT_UI}`;
   ctx.fillStyle = p.muted;
-  ctx.fillText('Powered by AGY-HUD · Native Telemetry for Google Antigravity', padX, footY);
+  ctx.fillText('Powered by AGY-HUD · Native Telemetry for Google Antigravity', padX, footY, contentW - 180);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
   ctx.font = `600 20px ${FONT_MONO}`;
   ctx.textAlign = 'right';
-  ctx.fillText(todayStr, W - padX, footY);
+  ctx.fillText(todayStr, W - padX, footY, 160);
   ctx.textAlign = 'left';
 }
 
@@ -548,12 +557,12 @@ export function buildWrappedTextReport(opts: {
       `🚀 我的 Antigravity ${spanLabel} 算力战报${tierLabel ? ` (${tierLabel})` : ''}`,
       `段位称号：${persona}`,
       `🔥 连肝 ${insights.currentStreak} 天（最长 ${insights.longestStreak} 天 · 活跃 ${insights.activeDays} 天）`,
-      `⚡ 总吞吐 ${fmtNum(insights.totalAllTokens)} tokens · ${fmtNum(insights.totalCalls)} 次调用`,
+      `⚡ 总吞吐 ${fmtNum(insights.totalAllTokens, 'zh')} tokens · ${fmtNum(insights.totalCalls, 'zh')} 次调用`,
       hideSpend
-        ? `🧊 缓存命中 ${insights.cacheHitPct !== null ? `${insights.cacheHitPct.toFixed(1)}%` : '--'}（复用 ${fmtNum(insights.totalCachedTokens)} tok）`
+        ? `🧊 缓存命中 ${insights.cacheHitPct !== null ? `${insights.cacheHitPct.toFixed(1)}%` : '--'}（复用 ${fmtNum(insights.totalCachedTokens, 'zh')} tok）`
         : `💰 等效 API ${fmtUsd(insights.totalCostUSD)} · 缓存命中 ${insights.cacheHitPct !== null ? `${insights.cacheHitPct.toFixed(1)}%` : '--'}（省 ${fmtUsd(insights.totalSavedUSD)}）`,
       insights.peakDate
-        ? `🏆 巅峰单日 ${insights.peakDate}：${hideSpend ? `${fmtNum(insights.peakTokens)} tok` : fmtUsd(insights.peakCostUSD)}`
+        ? `🏆 巅峰单日 ${insights.peakDate}：${hideSpend ? `${fmtNum(insights.peakTokens, 'zh')} tok` : fmtUsd(insights.peakCostUSD)}`
         : '',
       `— via AGY-HUD`,
     ]

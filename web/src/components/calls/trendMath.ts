@@ -98,7 +98,6 @@ export function formatYTick(val: number, metric: ChartMetric): string {
   if (metric === 'quota') {
     if (v === 0) return '0%';
     if (v < 0.01) return `${Number(v.toFixed(3))}%`;
-    if (v < 0.1) return `${Number(v.toFixed(2))}%`;
     if (v < 10) return `${Number(v.toFixed(2))}%`;
     return `${Math.round(v)}%`;
   }
@@ -141,7 +140,8 @@ export function computeEma(values: number[], period = 5): number[] {
  * Fritsch-Carlson monotone cubic spline SVG path, clamped to [minY, maxY]
  * so curves never overshoot the chart bounds.
  */
-export function buildMonotonePath(pts: Point2D[], minY: number, maxY: number): string {
+export function buildMonotonePath(rawPts: Point2D[], minY: number, maxY: number): string {
+  const pts = rawPts.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
   const n = pts.length;
   if (n < 2) return '';
   if (n === 2) {
@@ -412,7 +412,7 @@ export function computeXLayout(
       const maxTsMs = Math.max(...validTs);
       const spanMs = maxTsMs - minTsMs;
       if (spanMs > 0) {
-        const edgePad = Math.min(10, Math.max(4, slotW * 0.45));
+        const edgePad = Math.min(10, Math.max(0, Math.min(plotW * 0.25, Math.max(4, slotW * 0.45))));
         const innerW = Math.max(10, plotW - edgePad * 2);
         const xs = timestamps.map((ts) => padLeft + edgePad + ((ts - minTsMs) / spanMs) * innerW);
         let minGap = innerW;

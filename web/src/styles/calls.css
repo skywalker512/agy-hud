@@ -21,22 +21,6 @@
     opacity: 0.8;
     transition: opacity 0.15s;
   }
-  .chart-bar.latest {
-    fill: var(--hud-ok);
-    opacity: 1;
-  }
-  .chart-bar.ttft-fast {
-    fill: var(--seg-cache);
-    opacity: 0.85;
-  }
-  .chart-bar.ttft-mid {
-    fill: var(--hud-warn);
-    opacity: 0.88;
-  }
-  .chart-bar.ttft-slow {
-    fill: var(--hud-bad);
-    opacity: 0.9;
-  }
   .chart-bar.out-vis {
     fill: var(--seg-cache);
     opacity: 0.85;
@@ -44,29 +28,6 @@
   .chart-bar.out-thk {
     fill: var(--seg-think);
     opacity: 0.85;
-  }
-  .chart-bar.cache-good {
-    fill: var(--seg-cache);
-    opacity: 0.85;
-  }
-  .chart-bar.cache-mid {
-    fill: var(--hud-warn);
-    opacity: 0.88;
-  }
-  .chart-bar.cache-low {
-    fill: var(--hud-bad);
-    opacity: 0.9;
-  }
-  .chart-bar.ctx-bar {
-    fill: var(--seg-input);
-    opacity: 0.82;
-  }
-  .chart-bar.ctx-bar.latest {
-    fill: var(--seg-think);
-    opacity: 1;
-  }
-  .chart-bar:hover {
-    opacity: 1;
   }
 
   .trend-model-pill {

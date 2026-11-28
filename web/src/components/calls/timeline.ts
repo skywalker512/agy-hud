@@ -11,7 +11,7 @@ function isInvBeforeCompact(inv: Invocation, cmp: Compaction): boolean {
     return inv.stepIdx < cmp.stepIdx;
   }
   if (cmp.afterGmIdx !== null && Number.isFinite(cmp.afterGmIdx)) {
-    return inv.idx <= cmp.afterGmIdx;
+    return inv.idx < cmp.afterGmIdx;
   }
   if (inv.timestampMs > 0 && cmp.timestampMs > 0 && inv.timestampMs !== cmp.timestampMs) {
     return inv.timestampMs < cmp.timestampMs;
@@ -57,10 +57,15 @@ export function buildTimelineDesc(
   if (reverts.length > 0) {
     for (const rv of reverts) {
       let insertAt = merged.length;
-      if (rv.afterGmIdx !== null) {
+      let matched = false;
+      if (rv.afterGmIdx != null && Number.isFinite(rv.afterGmIdx)) {
         const pos = merged.findIndex((it) => it.kind === 'inv' && it.inv.idx === rv.afterGmIdx);
-        if (pos >= 0) insertAt = pos;
-      } else {
+        if (pos >= 0) {
+          insertAt = pos;
+          matched = true;
+        }
+      }
+      if (!matched) {
         const targetStep = rv.stepIdx + 0.5;
         const pos = merged.findIndex((it) => getItemOrderStep(it) > targetStep);
         if (pos >= 0) insertAt = pos;

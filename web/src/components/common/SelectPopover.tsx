@@ -44,15 +44,15 @@ export function SelectPopover({
   const selectedOpt = options[selectedIdx] || options[0];
 
   const handleClose = useCallback(() => setOpen(false), []);
+  const prevOpenRef = useRef(false);
 
+  // Sync activeIndex only when popover transitions closed -> open so live polling updates
+  // to `options` never jump the user's keyboard selection.
   useEffect(() => {
-    const onGlobalEsc = () => setOpen(false);
-    window.addEventListener('agy-hud-esc', onGlobalEsc);
-    return () => window.removeEventListener('agy-hud-esc', onGlobalEsc);
-  }, []);
-
-  useEffect(() => {
-    if (open) setActiveIndex(selectedIdx);
+    if (open && !prevOpenRef.current) {
+      setActiveIndex(selectedIdx);
+    }
+    prevOpenRef.current = open;
   }, [open, selectedIdx]);
 
   useEffect(() => {
@@ -110,6 +110,7 @@ export function SelectPopover({
         aria-expanded={open}
         aria-controls={listId}
         aria-haspopup="listbox"
+        aria-activedescendant={open && activeIndex >= 0 ? `${listId}-opt-${activeIndex}` : undefined}
         onClick={() => setOpen((p) => !p)}
         onKeyDown={handleKeyDown}
         className={`hud-select-trigger w-full inline-flex items-center justify-between gap-1.5 min-w-0 rounded-md cursor-pointer transition-colors ${sizeCls} ${
@@ -133,19 +134,21 @@ export function SelectPopover({
         ariaLabel={ariaLabel}
         minWidthPx={180}
         maxWidthPx={240}
-        className={`hud-select-popover ${popoverClassName}`}
+        className={popoverClassName}
       >
         {options.map((opt, idx) => {
           const isSelected = opt.value === value;
           const isFocused = idx === activeIndex;
           return (
-            <div key={opt.value} className="flex flex-col">
+            <div key={opt.value} role="none" className="flex flex-col">
               <button
+                id={`${listId}-opt-${idx}`}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
                 data-opt-idx={idx}
                 onMouseEnter={() => setActiveIndex(idx)}
+                onKeyDown={handleKeyDown}
                 onClick={() => commit(opt.value)}
                 className={`w-full flex items-center justify-between gap-2 px-2 py-[5px] border-0 rounded-[6px] text-left cursor-pointer transition-colors ${
                   mono ? 'font-hud-mono text-[10.5px]' : 'font-hud text-[11.5px]'

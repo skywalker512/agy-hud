@@ -1,5 +1,5 @@
 import { memo } from 'preact/compat';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
 import { getSwarmStrings, type SwarmStrings } from '../../i18n/swarm';
@@ -130,6 +130,7 @@ function StateIndicator({ state }: { state: SwarmMemberState }) {
 
 function buildMemberTooltip(
   c: ChildSessionItem,
+  resolvedState: SwarmMemberState,
   boardSeq: number,
   sw: SwarmStrings,
   t: Translations,
@@ -139,7 +140,7 @@ function buildMemberTooltip(
   if (m) {
     const headerParts = [
       `@${m.rosterName}`,
-      sw.stateLabel(m.swarmState),
+      sw.stateLabel(resolvedState),
       m.model || '',
       m.workspaceMode || '',
     ].filter(Boolean);
@@ -182,14 +183,14 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
   const qStr = c.quotaUsage ? formatSessionQuotaCompact(c.quotaUsage, true) : '';
   const actMs = memberActivityMs(c);
   const clockStr = actMs > 0 ? fmtClock(actMs) : '';
-  const tip = buildMemberTooltip(c, boardSeq, sw, t);
+  const tip = buildMemberTooltip(c, state, boardSeq, sw, t);
 
   if (!m) {
     const isRunning = Boolean(c.isActive);
     const badge = kindBadgeText(c.kind, t);
     const cls = isRunning ? kindBadgeClass(c.kind) : 'kind-main';
     const lbl = c.title || sw.subagentRoleFallback(c.subagentType, c.id.slice(0, 8));
-    const fullMeta = t.linkedMeta(c.calls || 0, fmtNum(c.outputTokens || 0), costStr, qStr);
+    const fullMeta = t.linkedMeta(c.calls || 0, fmtNum(c.outputTokens || 0, t.lang), costStr, qStr);
     const statusLabel = isRunning ? t.childRunningBadge(c.activeKind) : t.childFinishedBadge;
     const isSide = c.kind === 'side_question';
     const hasSideCold = isSide && (
@@ -210,14 +211,14 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
     return (
       <button
         type="button"
-        onClick={() => onJumpConversation(c.id)}
+        aria-disabled={!isRealConv}
+        onClick={() => {
+          if (isRealConv) onJumpConversation(c.id);
+        }}
         data-tip={rowTip}
-        className="swarm-member-card w-full text-left px-2.5 py-2 text-inherit cursor-pointer flex flex-col gap-1"
-        style={
-          isRunning
-            ? { background: 'color-mix(in srgb, var(--hud-ok) 5%, transparent)' }
-            : undefined
-        }
+        className={`swarm-member-card${isRunning ? ' is-working' : ''} w-full text-left px-2.5 py-2 text-inherit ${
+          isRealConv ? 'cursor-pointer' : 'cursor-default opacity-80'
+        } flex flex-col gap-1`}
       >
         <div className="flex items-center justify-between gap-1.5 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -275,7 +276,7 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
   const showWorkspacePill = m.workspaceMode === 'share' || m.workspaceMode === 'branch';
   const taskLine = m.taskTitle || (c.title && c.title !== `@${m.rosterName}` ? c.title : '');
   const metricsText =
-    c.calls > 0 ? sw.memberMeta(c.calls, fmtNum(c.outputTokens || 0), costStr) : sw.memberCallsZero;
+    c.calls > 0 ? sw.memberMeta(c.calls, fmtNum(c.outputTokens || 0, t.lang), costStr) : sw.memberCallsZero;
 
   return (
     <button
@@ -285,14 +286,9 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
         if (isRealConv) onJumpConversation(c.id);
       }}
       data-tip={tip}
-      className={`swarm-member-card w-full text-left px-2.5 py-2 text-inherit flex flex-col gap-1 ${
+      className={`swarm-member-card${state === 'working' ? ' is-working' : ''} w-full text-left px-2.5 py-2 text-inherit flex flex-col gap-1 ${
         isRealConv ? 'cursor-pointer' : 'cursor-default opacity-80'
       } ${isKilled ? 'opacity-55' : ''}`}
-      style={
-        state === 'working'
-          ? { background: 'color-mix(in srgb, var(--hud-ok) 5%, transparent)' }
-          : undefined
-      }
     >
       {/* Row 1: State dot + @rosterName + workspace + model + Jump */}
       <div className="flex items-center justify-between gap-1.5 min-w-0">
@@ -380,6 +376,11 @@ function SubagentsCardImpl({
   const sw = getSwarmStrings(lang);
   const swarm = sessionInfo?.swarm || null;
   const isSwarmCockpit = Boolean(swarm?.isCoordinatorView);
+  const swarmCoordId = swarm?.coordinatorConvId || '';
+
+  useEffect(() => {
+    setCollapsedThreads(new Set());
+  }, [swarmCoordId]);
 
   // 100% stable, non-jumping sort order:
   // 1) Regular workers (in deterministic plan/thread order, then alphabetical rosterName)
@@ -433,9 +434,11 @@ function SubagentsCardImpl({
     const groups: Array<{ id: string; title: string; goal?: string; items: ChildSessionItem[] }> = [];
 
     for (const th of swarm.threads) {
-      const memberSet = new Set(th.members);
+      const memberSet = new Set((th.members || []).map((m) => String(m).toLowerCase()));
       const items = sortedChildren.filter((c) => {
-        const hit = c.swarm?.threadId === th.id || (c.swarm?.rosterName && memberSet.has(c.swarm.rosterName));
+        const hit =
+          c.swarm?.threadId === th.id ||
+          (c.swarm?.rosterName && memberSet.has(String(c.swarm.rosterName).toLowerCase()));
         if (hit) assigned.add(c.id);
         return Boolean(hit);
       });
@@ -496,7 +499,11 @@ function SubagentsCardImpl({
               </span>
             )}
             {totalChildQuotaStr && (
-              <span className="quota-pill cursor-help" data-tip={totalChildQuotaTip}>
+              <span
+                className="quota-pill cursor-help"
+                data-tip={totalChildQuotaTip}
+                onClick={(e) => e.stopPropagation()}
+              >
                 {t.sessionQuotaPill(totalChildQuotaStr)}
               </span>
             )}
@@ -506,6 +513,7 @@ function SubagentsCardImpl({
             <button
               type="button"
               className="collapse-btn"
+              aria-label={cardOpen ? (lang === 'zh' ? '收起子代理' : 'Collapse subagents') : (lang === 'zh' ? '展开子代理' : 'Expand subagents')}
               aria-expanded={cardOpen}
               onClick={(e) => {
                 e.stopPropagation();
@@ -676,9 +684,10 @@ function SubagentsCardImpl({
           </div>
 
           {canGroupByThread && (
-            <div className="metric-tabs shrink-0" role="group" aria-label="View mode">
+            <div className="metric-tabs shrink-0" role="group" aria-label={lang === 'zh' ? '视图模式' : 'View mode'}>
               <button
                 type="button"
+                aria-pressed={effectiveGroupMode === 'flat'}
                 onClick={() => setGroupMode('flat')}
                 className={`metric-tab ${effectiveGroupMode === 'flat' ? 'is-active' : ''}`}
               >
@@ -686,6 +695,7 @@ function SubagentsCardImpl({
               </button>
               <button
                 type="button"
+                aria-pressed={effectiveGroupMode === 'thread'}
                 onClick={() => setGroupMode('thread')}
                 className={`metric-tab ${effectiveGroupMode === 'thread' ? 'is-active' : ''}`}
               >
@@ -700,7 +710,7 @@ function SubagentsCardImpl({
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
             <span className="font-hud font-semibold text-hud-fg">{sw.swarmTotalLabel}</span>
             <span className="text-hud-muted">
-              {sw.swarmTotalMeta(totalCalls, fmtNum(totalOutput), totalCostStr)}
+              {sw.swarmTotalMeta(totalCalls, fmtNum(totalOutput, t.lang), totalCostStr)}
             </span>
           </div>
           {swarmQuotaStr && (
@@ -767,7 +777,7 @@ function SubagentsCardImpl({
             );
           })}
         </div>
-      ) : (
+      ) : sortedChildren.length > 0 ? (
         <div className="hud-expand-anim swarm-member-list flex flex-col">
           {sortedChildren.map((c) => (
             <SwarmMemberRow
@@ -779,6 +789,10 @@ function SubagentsCardImpl({
               onJumpConversation={onJumpConversation}
             />
           ))}
+        </div>
+      ) : (
+        <div className="hud-expand-anim swarm-surface-well rounded-lg px-3 py-2.5 text-center font-hud text-[11px] text-hud-muted">
+          {lang === 'zh' ? '等待 Swarm 成员加入...' : 'Waiting for swarm workers...'}
         </div>
       ))}
     </section>

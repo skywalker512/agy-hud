@@ -2,7 +2,7 @@ import type { RefObject } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
-import type { CallDetailPayload, Invocation, Lang, StatsSnapshot } from '../../types/telemetry';
+import type { CallDetailPayload, ChildSessionItem, Compaction, Invocation, Lang, StatsSnapshot, TurnSummary } from '../../types/telemetry';
 import { fmtCachePct, fmtQuotaPct, fmtSec, fmtTps, fmtUsd, formatModelTag } from '../../utils/format';
 import { IconChevronDown, IconChevronRight } from '../common/Icons';
 import { ContextWindowCard } from './ContextWindowCard';
@@ -11,6 +11,10 @@ import { KpiGrid } from './KpiGrid';
 import { LiveQuotaCard } from './LiveQuotaCard';
 import { RecentCallsCard } from './RecentCallsCard';
 import { SubagentsCard } from './SubagentsCard';
+
+const EMPTY_COMPACTS: Compaction[] = [];
+const EMPTY_TURNS: TurnSummary[] = [];
+const EMPTY_CHILDREN: ChildSessionItem[] = [];
 
 interface LiveTabProps {
   snap: StatsSnapshot | null;
@@ -146,14 +150,14 @@ export function LiveTab({
     () => (forkInfo && forkInfo.ownCalls > 0 ? rawInvocations.filter((r) => !r.isInherited) : rawInvocations),
     [forkInfo, rawInvocations],
   );
-  const compactions = found ? snap?.compactions || [] : [];
-  const turns = found ? snap?.turns || [] : [];
-  const children = found ? snap?.sessionInfo?.childSessions || [] : [];
+  const compactions = found ? snap?.compactions || EMPTY_COMPACTS : EMPTY_COMPACTS;
+  const turns = found ? snap?.turns || EMPTY_TURNS : EMPTY_TURNS;
+  const children = found ? snap?.sessionInfo?.childSessions || EMPTY_CHILDREN : EMPTY_CHILDREN;
 
   const modelMix = useMemo(() => buildModelMix(invocations), [invocations]);
 
   return (
-    <section id="tab-live" className="flex flex-col gap-2.5 min-w-0">
+    <section id="tab-live" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
       <HeroSpeedCards
         found={found}
         latest={latest}
@@ -176,6 +180,7 @@ export function LiveTab({
         quota={snap?.accountQuota}
         summary={found ? snap?.summary : undefined}
         sessionInfo={found ? snap?.sessionInfo || null : null}
+        currentModel={found ? snap?.currentModel || null : null}
         t={t}
         onOpenAccount={onOpenAccount}
       />
@@ -210,12 +215,18 @@ export function LiveTab({
                       <span>{t.modelMixCalls(row.calls)}</span>
                     </span>
                   ))}
+                  {modelMix.length > 3 && (
+                    <span className="px-1.5 py-[1px] rounded-md bg-hud-surface-2 font-hud-mono text-[9.5px] text-hud-muted tabular-nums">
+                      +{modelMix.length - 3}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
             <button
               type="button"
               className="collapse-btn shrink-0"
+              aria-label={mixOpen ? (t.lang === 'zh' ? '收起模型分布' : 'Collapse model mix') : (t.lang === 'zh' ? '展开模型分布' : 'Expand model mix')}
               aria-expanded={mixOpen}
               onClick={(e) => {
                 e.stopPropagation();
@@ -227,7 +238,7 @@ export function LiveTab({
           </div>
 
           {mixOpen && (
-            <div className="hud-expand-anim l2-well mt-2 px-2.5 py-2 flex flex-col gap-1 min-w-0">
+            <div className="hud-expand-anim l2-well mt-2 px-2.5 py-2 flex flex-col gap-1 min-w-0 overflow-x-auto">
               <div className="model-mix-grid text-[9px] font-hud font-semibold uppercase tracking-[0.04em] text-hud-muted pb-1 border-b border-hud-hairline">
                 <span>{t.modelMixColModel}</span>
                 <span className="text-right">{t.modelMixColCalls}</span>

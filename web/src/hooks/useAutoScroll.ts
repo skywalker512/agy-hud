@@ -7,6 +7,8 @@ export function useAutoScroll<T extends HTMLElement>(enabled: boolean, depKey: s
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled) return;
+    // Re-arm auto-stick whenever streaming turns back on for a fresh call
+    stickRef.current = true;
     const onScroll = () => {
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       stickRef.current = el.scrollHeight <= el.clientHeight + 4 || gap <= 32;

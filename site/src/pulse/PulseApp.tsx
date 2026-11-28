@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { IconArrowUpRight, IconGitHub } from '../components/Icons';
 import { BrandLogo } from '../components/Navbar';
 import { ThemePicker } from '../components/ThemePicker';
@@ -70,13 +70,20 @@ export function PulseApp() {
     saveLocale(locale);
   }, [locale, isZh]);
 
+  const reqSeqRef = useRef(0);
+
   const loadData = useCallback(async (urlOverride?: string) => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const next = await fetchLiveGeminiPulse(urlOverride !== undefined ? urlOverride : feedUrl);
-      setData(next);
+      if (seq === reqSeqRef.current) {
+        setData(next);
+      }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [feedUrl]);
 
@@ -156,10 +163,13 @@ export function PulseApp() {
   const handleSaveFeed = (e: Event) => {
     e.preventDefault();
     const clean = feedDraft.trim().replace(/\/+$/, '');
+    const unchanged = clean === feedUrl;
     saveFeedUrl(clean);
     setFeedUrl(clean);
     setFeedOpen(false);
-    void loadData(clean);
+    if (unchanged) {
+      void loadData(clean);
+    }
   };
 
   return (

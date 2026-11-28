@@ -1,4 +1,4 @@
-import { useNowMs } from '../../hooks/useNow';
+import { useStopwatchMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type { ActiveStep } from '../../types/telemetry';
 import { fmtSec, formatLiveStage, formatModelTag, ttftTier } from '../../utils/format';
@@ -19,7 +19,7 @@ export function LiveCallRow({
   latestContext = 0,
   t,
 }: LiveCallRowProps) {
-  const nowMs = useNowMs();
+  const nowMs = useStopwatchMs();
   if (!activeStep || (activeStep.stepType !== 15 && activeStep.stepType !== 23)) {
     return null;
   }

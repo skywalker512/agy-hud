@@ -2,7 +2,6 @@ import type { Lang, SwarmMemberState } from '../types/telemetry';
 
 export interface SwarmStrings {
   cockpitTitle: string;
-  goalPrefix: string;
   boardBadge: (seq: number) => string;
   stateLabel: (state: SwarmMemberState) => string;
   workingPill: (n: number) => string;
@@ -18,7 +17,6 @@ export interface SwarmStrings {
   memberMeta: (calls: number, outStr: string, costStr: string) => string;
   lastPostTag: (seq: number) => string;
   workspaceLabel: (mode: string) => string;
-  workspaceTip: (mode: string) => string;
   pendingConv: string;
   backCoordinator: (swarmTitle: string) => string;
   backCoordinatorTip: (swarmTitle: string, coordId: string, quotaTip?: string) => string;
@@ -45,13 +43,11 @@ export interface SwarmStrings {
   memberTipTask: (task: string) => string;
   memberTipBoard: (readSeq: number | undefined, boardSeq: number, postSeq?: number, postTime?: string) => string;
   memberTipLatest: (snippet: string) => string;
-  swarmRoleBadge: string;
   subagentRoleFallback: (role: string, shortId: string) => string;
 }
 
 const enSwarm: SwarmStrings = {
   cockpitTitle: 'SWARM COCKPIT',
-  goalPrefix: 'Goal',
   boardBadge: (seq) => `Board #${seq}`,
   stateLabel: (state) => {
     if (state === 'working') return 'working';
@@ -74,11 +70,6 @@ const enSwarm: SwarmStrings = {
     `${calls}c · ${outStr} out${costStr ? ` · ${costStr}` : ''}`,
   lastPostTag: (seq) => `post #${seq}`,
   workspaceLabel: (mode) => mode,
-  workspaceTip: (mode) => {
-    if (mode === 'share') return 'Isolated git worktree (share)';
-    if (mode === 'branch') return 'Isolated repo clone (branch)';
-    return 'Shared workspace (inherit)';
-  },
   pendingConv: 'Starting…',
   backCoordinator: (swarmTitle) => `@coordinator · ${swarmTitle}`,
   backCoordinatorTip: (swarmTitle, coordId, quotaTip) =>
@@ -112,13 +103,11 @@ const enSwarm: SwarmStrings = {
     return parts.join(' · ');
   },
   memberTipLatest: (snippet) => `Latest: ${snippet}`,
-  swarmRoleBadge: 'SWARM',
   subagentRoleFallback: (role, shortId) => `${role || 'Subagent'} · ${shortId}…`,
 };
 
 const zhSwarm: SwarmStrings = {
   cockpitTitle: '蜂群总控台',
-  goalPrefix: '目标',
   boardBadge: (seq) => `消息板 #${seq}`,
   stateLabel: (state) => {
     if (state === 'working') return '工作中';
@@ -141,11 +130,6 @@ const zhSwarm: SwarmStrings = {
     `${calls}次 · 输出 ${outStr}${costStr ? ` · ${costStr}` : ''}`,
   lastPostTag: (seq) => `发言 #${seq}`,
   workspaceLabel: (mode) => mode,
-  workspaceTip: (mode) => {
-    if (mode === 'share') return '独立 Git Worktree (share)';
-    if (mode === 'branch') return '独立仓库副本 (branch)';
-    return '共享工作区 (inherit)';
-  },
   pendingConv: '初始化中…',
   backCoordinator: (swarmTitle) => `@coordinator · ${swarmTitle}`,
   backCoordinatorTip: (swarmTitle, coordId, quotaTip) =>
@@ -179,7 +163,6 @@ const zhSwarm: SwarmStrings = {
     return parts.join(' · ');
   },
   memberTipLatest: (snippet) => `最新动态: ${snippet}`,
-  swarmRoleBadge: '蜂群',
   subagentRoleFallback: (role, shortId) => `${role || '子会话'} · ${shortId}…`,
 };
 

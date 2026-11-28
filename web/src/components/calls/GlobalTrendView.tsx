@@ -186,7 +186,7 @@ function GlobalTrendViewImpl({
       return { yMin: Math.max(0, Math.floor((lo - 5) / 10) * 10), yMax: 100 };
     }
     if (metric === 'cache') return { yMin: 0, yMax: 100 };
-    return { yMin: 0, yMax: niceMax(hi * 1.12) };
+    return { yMin: 0, yMax: niceMax(hi) };
   }, [seriesLines, metric]);
 
   const yTickVals = [yMax, (yMax + yMin) * 0.5, yMin];
@@ -203,6 +203,20 @@ function GlobalTrendViewImpl({
   };
   const slotX = (idx: number) =>
     xLabels.length <= 1 ? padLeft + plotW / 2 : padLeft + (idx / (xLabels.length - 1)) * plotW;
+
+  const seriesPathMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const span = Math.max(0.001, yMax - yMin);
+    const toY = (v: number) => padTop + chartH - clamp((v - yMin) / span, 0, 1) * chartH;
+    const toX = (idx: number) =>
+      xLabels.length <= 1 ? padLeft + plotW / 2 : padLeft + (idx / (xLabels.length - 1)) * plotW;
+    for (const s of seriesLines) {
+      if (s.points.length < 2) continue;
+      const coords = s.points.map((pt) => ({ x: toX(pt.xIdx), y: toY(pt.val) }));
+      map.set(s.id, buildMonotonePath(coords, padTop, yBase));
+    }
+    return map;
+  }, [seriesLines, yMax, yMin, padTop, chartH, yBase, padLeft, plotW, xLabels.length]);
 
   const summaryCells = useMemo(
     () =>
@@ -299,7 +313,7 @@ function GlobalTrendViewImpl({
           ))}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {canUseIntraday && (
             <button
               type="button"
@@ -451,11 +465,26 @@ function GlobalTrendViewImpl({
           </div>
         ) : (
           <svg
-            className="trend-main-svg block w-full overflow-visible"
+            className="trend-main-svg block w-full overflow-visible focus:outline-none focus-visible:ring-1 focus-visible:ring-hud-accent rounded-sm"
             style={{ height: `${svgH}px` }}
             viewBox={`0 0 ${svgW} ${svgH}`}
+            tabIndex={0}
+            role="img"
+            aria-label={isZh ? 'Gemini 全局大盘趋势图' : 'Gemini Global Pulse trend chart'}
             onPointerMove={handlePointerMove}
             onPointerLeave={() => setHoveredIdx(null)}
+            onKeyDown={(e) => {
+              if (!xLabels.length) return;
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setHoveredIdx((prev) => (prev === null ? 0 : Math.min(xLabels.length - 1, prev + 1)));
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setHoveredIdx((prev) => (prev === null ? xLabels.length - 1 : Math.max(0, prev - 1)));
+              } else if (e.key === 'Escape') {
+                setHoveredIdx(null);
+              }
+            }}
           >
             {yTickVals.map((tv, gi) => {
               const gy = valY(tv);
@@ -497,8 +526,7 @@ function GlobalTrendViewImpl({
             )}
 
             {seriesLines.map((s) => {
-              const coords = s.points.map((pt) => ({ x: slotX(pt.xIdx), y: valY(pt.val) }));
-              const pathD = coords.length >= 2 ? buildMonotonePath(coords, padTop, yBase) : '';
+              const pathD = seriesPathMap.get(s.id) || '';
               return (
                 <g key={`gline-${s.id}`}>
                   {pathD && (

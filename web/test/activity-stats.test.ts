@@ -19,7 +19,9 @@ test('computeActivityInsights calculates streak, peak day, cache rate, and Ultra
   assert.equal(ins.peakDate, '2026-11-20');
   assert.equal(ins.peakCostUSD, 72.5);
   assert.equal(ins.totalCalls, 69);
-  assert.ok(ins.cacheHitPct !== null && ins.cacheHitPct >= 89 && ins.cacheHitPct <= 91);
+  assert.equal(ins.totalAllTokens, 312_000_000);
+  assert.equal(ins.peakTokens, 122_000_000);
+  assert.ok(ins.cacheHitPct !== null && ins.cacheHitPct >= 92 && ins.cacheHitPct <= 93);
   assert.equal(ins.persona.id, 'ultra_titan');
 });
 

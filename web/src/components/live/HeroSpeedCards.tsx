@@ -1,5 +1,5 @@
 import { useId, useMemo } from 'preact/hooks';
-import { useNowMs } from '../../hooks/useNow';
+import { useStopwatchMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type { ActiveStep, GeminiPulseSnapshot, Invocation } from '../../types/telemetry';
 import { cacheTier, fmtCachePct, fmtNum, fmtSec, fmtTps } from '../../utils/format';
@@ -83,7 +83,7 @@ export function HeroSpeedCards({
   t,
 }: HeroSpeedCardsProps) {
   const gradId = useId();
-  const nowMs = useNowMs();
+  const nowMs = useStopwatchMs();
 
   let genValue = '--';
   let genSub = 'OUT -- · GEN --';
@@ -261,12 +261,20 @@ export function HeroSpeedCards({
       avgTtftSec > 0 ? Math.max(padTop + 1, Math.min(h - padBottom - 1, h - padBottom - (avgTtftSec / maxVal) * plotH)) : null;
 
     const latestSec = liveBarSec !== null ? liveBarSec : latest?.ttftSec || vals[vals.length - 1];
-    const totalSec = Math.max(latest?.totalSec || 0, latestSec + (latest?.genSec || 0));
-    const sharePct = totalSec > 0 ? Math.round((latestSec / totalSec) * 100) : 0;
+    let sharePct = 0;
+    if (isWaitingTtft) {
+      sharePct = 100;
+    } else if (isActivelyGenerating && liveLockedTtftSec !== null) {
+      const liveTot = liveLockedTtftSec + liveGenElapsedSec;
+      sharePct = liveTot > 0 ? Math.round((liveLockedTtftSec / liveTot) * 100) : 100;
+    } else {
+      const totalSec = Math.max(latest?.totalSec || 0, latestSec + (latest?.genSec || 0));
+      sharePct = totalSec > 0 ? Math.round((latestSec / totalSec) * 100) : 0;
+    }
     const tip = t.ttftBarsTip(vals.length, fmtSec(latestSec), sharePct, fmtSec(avgTtftSec || latestSec));
 
     return { w, h, bars, avgY, tip };
-  }, [found, invocations, avgTtftSec, latest, liveBarSec, t]);
+  }, [found, invocations, avgTtftSec, latest, liveBarSec, isWaitingTtft, isActivelyGenerating, liveLockedTtftSec, liveGenElapsedSec, t]);
 
   const pulseIndicator = useMemo(() => {
     const attr = geminiPulse?.attribution;
@@ -326,7 +334,7 @@ export function HeroSpeedCards({
       return { isAlert: true, dotCls: 'bg-hud-warn', pillCls: 'text-hud-warn bg-tint-warn', text: t.ttftVerdictConcurrency(attr.inFlightCount), tip };
     }
     if (attr.verdict === 'account_or_network') {
-      return { isAlert: true, dotCls: 'bg-seg-input', pillCls: 'text-seg-input bg-tint-input', text: t.ttftVerdictLocalSlow(gP50), tip };
+      return { isAlert: true, dotCls: 'bg-seg-input', pillCls: 'text-seg-input bg-tint-accent', text: t.ttftVerdictLocalSlow(gP50), tip };
     }
     return calmGlobal;
   }, [found, geminiPulse?.attribution, isWaitingTtft, t]);

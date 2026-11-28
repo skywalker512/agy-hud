@@ -193,23 +193,6 @@
     background: var(--tint-bad);
   }
 
-  /* Restrained cache survival pill: fresh is calm neutral, warm/stale get amber/red */
-  .cache-age-pill {
-    @apply inline-flex items-center px-1.5 py-[1px] rounded font-hud-mono font-medium tabular-nums whitespace-nowrap;
-    font-size: calc(10px * var(--hud-font-scale, 1));
-  }
-  .cache-age-pill.fresh {
-    @apply text-hud-fg-2 bg-hud-fill;
-  }
-  .cache-age-pill.warm {
-    @apply text-hud-warn font-semibold;
-    background: var(--tint-warn);
-  }
-  .cache-age-pill.stale {
-    @apply text-hud-bad font-semibold;
-    background: var(--tint-bad);
-  }
-
   .quota-pill {
     @apply inline-flex items-center px-1.5 py-[1px] rounded-full font-hud-mono font-semibold tabular-nums whitespace-nowrap text-hud-accent-ink;
     font-size: calc(10px * var(--hud-font-scale, 1));

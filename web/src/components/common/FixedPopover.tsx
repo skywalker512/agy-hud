@@ -1,4 +1,5 @@
 import type { ComponentChildren, JSX, RefObject } from 'preact';
+import { createPortal } from 'preact/compat';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 interface FixedPopoverProps {
@@ -80,18 +81,20 @@ export function FixedPopover({
         top = Math.max(VIEWPORT_MARGIN, rect.top - TRIGGER_GAP - usedH);
       }
 
-      setPos({
-        top: Math.round(top),
-        left: Math.round(left),
-        maxHeight: Math.round(maxHeight),
-        ready: true,
-      });
+      const nextTop = Math.round(top);
+      const nextLeft = Math.round(left);
+      const nextMaxH = Math.round(maxHeight);
+      setPos((prev) =>
+        prev.ready && prev.top === nextTop && prev.left === nextLeft && prev.maxHeight === nextMaxH
+          ? prev
+          : { top: nextTop, left: nextLeft, maxHeight: nextMaxH, ready: true },
+      );
     };
 
     computePosition();
     const raf = requestAnimationFrame(computePosition);
 
-    const onDocDown = (e: MouseEvent) => {
+    const onDocDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (popRef.current?.contains(target) || triggerRef.current?.contains(target)) {
         return;
@@ -100,21 +103,27 @@ export function FixedPopover({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         onClose();
         triggerRef.current?.focus();
       }
     };
-    const onScrollOrResize = () => computePosition();
+    const onScrollOrResize = (e?: Event) => {
+      if (e && e.type === 'scroll' && e.target instanceof Node && popRef.current?.contains(e.target)) {
+        return;
+      }
+      computePosition();
+    };
 
-    document.addEventListener('mousedown', onDocDown);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onDocDown);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onScrollOrResize);
     window.addEventListener('scroll', onScrollOrResize, true);
     return () => {
       cancelAnimationFrame(raf);
-      document.removeEventListener('mousedown', onDocDown);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onDocDown);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
@@ -132,7 +141,7 @@ export function FixedPopover({
     visibility: pos.ready ? 'visible' : 'hidden',
   };
 
-  return (
+  const node = (
     <div
       ref={popRef}
       id={id}
@@ -144,4 +153,6 @@ export function FixedPopover({
       {children}
     </div>
   );
+
+  return typeof document !== 'undefined' && document.body ? createPortal(node, document.body) : node;
 }

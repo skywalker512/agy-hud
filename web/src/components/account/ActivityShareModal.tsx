@@ -29,6 +29,7 @@ export function ActivityShareModal({
   tierLabel,
 }: ActivityShareModalProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [theme, setTheme] = useState<PosterThemeId>('cyber');
   const [span, setSpan] = useState<'16w' | '52w'>(initialSpan);
   const [chartMode, setChartMode] = useState<'heatmap' | 'iceberg'>(initialChartMode);
@@ -37,6 +38,16 @@ export function ActivityShareModal({
   const [copiedText, setCopiedText] = useState(false);
   const [copiedImg, setCopiedImg] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedImgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (copiedImgTimerRef.current) clearTimeout(copiedImgTimerRef.current);
+      if (copiedTextTimerRef.current) clearTimeout(copiedTextTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -45,18 +56,59 @@ export function ActivityShareModal({
     setStatusMsg('');
   }, [open, initialSpan, initialChartMode]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusRaf = requestAnimationFrame(() => {
+      const dlg = dialogRef.current;
+      if (!dlg) return;
+      const first = dlg.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      (first || dlg).focus();
+    });
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      cancelAnimationFrame(focusRaf);
+      document.removeEventListener('keydown', onKey, true);
+      document.body.style.overflow = prevOverflow;
+      prevActive?.focus?.();
+    };
+  }, [open]);
 
   const hm = history?.dailyHeatmap;
   const activeSpan: '16w' | '52w' = has52w ? span : '16w';
   const activeChart: 'heatmap' | 'iceberg' = hasIceberg ? chartMode : 'heatmap';
+  const effectiveTierLabel = hideSpend ? undefined : tierLabel;
 
   const days = useMemo<DailyHeatmapDay[]>(() => {
     if (!hm) return [];
@@ -78,18 +130,27 @@ export function ActivityShareModal({
 
   useEffect(() => {
     if (!open || !canvasRef.current || days.length === 0) return;
-    renderActivityPoster(canvasRef.current, {
-      theme,
-      span: activeSpan,
-      chartMode: activeChart,
-      hideSpend,
-      isZh,
-      days,
-      weeks,
-      insights,
-      tierLabel,
-    });
-  }, [open, theme, activeSpan, activeChart, hideSpend, isZh, days, weeks, insights, tierLabel]);
+    let cancelled = false;
+    const draw = () => {
+      if (cancelled || !canvasRef.current) return;
+      renderActivityPoster(canvasRef.current, {
+        theme,
+        span: activeSpan,
+        chartMode: activeChart,
+        hideSpend,
+        isZh,
+        days,
+        weeks,
+        insights,
+        tierLabel: effectiveTierLabel,
+      });
+    };
+    draw();
+    document.fonts?.ready?.then(draw).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, theme, activeSpan, activeChart, hideSpend, isZh, days, weeks, insights, effectiveTierLabel]);
 
   if (!open || !hm) return null;
 
@@ -99,13 +160,21 @@ export function ActivityShareModal({
     timerRef.current = setTimeout(() => setStatusMsg(''), 2200);
   };
 
+  const localDateTag = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   const handleDownloadPng = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dataUrl = canvas.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = dataUrl;
-    a.download = `agy-hud-wrapped-${activeSpan}-${new Date().toISOString().slice(0, 10)}.png`;
+    a.download = `agy-hud-wrapped-${activeSpan}-${localDateTag()}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -122,7 +191,8 @@ export function ActivityShareModal({
       if (navigator.clipboard?.write && CItem) {
         await navigator.clipboard.write([new CItem({ 'image/png': blob })]);
         setCopiedImg(true);
-        setTimeout(() => setCopiedImg(false), 1600);
+        if (copiedImgTimerRef.current) clearTimeout(copiedImgTimerRef.current);
+        copiedImgTimerRef.current = setTimeout(() => setCopiedImg(false), 1600);
         flashStatus(isZh ? '已复制高清 PNG，可直接粘贴发群/发推' : 'PNG copied to clipboard!');
         return;
       }
@@ -135,11 +205,15 @@ export function ActivityShareModal({
   };
 
   const handleCopyText = async () => {
-    const text = buildWrappedTextReport({ insights, span: activeSpan, hideSpend, isZh, tierLabel });
+    const text = buildWrappedTextReport({ insights, span: activeSpan, hideSpend, isZh, tierLabel: effectiveTierLabel });
     const ok = await copyText(text);
-    if (!ok) return;
+    if (!ok) {
+      flashStatus(isZh ? '剪贴板写入受限，请改用保存 PNG' : 'Clipboard blocked; try saving PNG');
+      return;
+    }
     setCopiedText(true);
-    setTimeout(() => setCopiedText(false), 1500);
+    if (copiedTextTimerRef.current) clearTimeout(copiedTextTimerRef.current);
+    copiedTextTimerRef.current = setTimeout(() => setCopiedText(false), 1500);
     flashStatus(isZh ? '已复制文字战报' : 'Text summary copied');
   };
 
@@ -158,7 +232,9 @@ export function ActivityShareModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] max-h-[92vh] overflow-y-auto rounded-xl bg-hud-card border border-hud-border shadow-2xl p-3 flex flex-col gap-2.5"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-[440px] max-h-[92vh] overflow-y-auto rounded-xl bg-hud-card border border-hud-border shadow-2xl p-3 flex flex-col gap-2.5 outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

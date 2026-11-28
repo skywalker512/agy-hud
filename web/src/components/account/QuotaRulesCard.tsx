@@ -1,7 +1,7 @@
 import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
 import type { AccountQuota, QuotaPool } from '../../types/telemetry';
-import { fmtNum, fmtUsd, friendlyFamilyName } from '../../utils/format';
+import { buildWinTokCapTip, fmtNum, fmtUsd, friendlyFamilyName } from '../../utils/format';
 import { IconAlert, IconCheck, IconChevronDown, IconChevronRight } from '../common/Icons';
 
 interface QuotaRulesCardProps {
@@ -24,7 +24,7 @@ function fmtPctClean(v: number): string {
 }
 
 export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
-  const [open, toggleOpen] = usePersistedOpen('quota-rules', true);
+  const [open, toggleOpen] = usePersistedOpen('quota-rules', false);
 
   if (!quota?.available || !Array.isArray(quota.pools)) {
     return null;
@@ -47,6 +47,7 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
         <button
           type="button"
           className="collapse-btn"
+          aria-label={open ? (t.lang === 'zh' ? '收起配额机制' : 'Collapse quota mechanics') : (t.lang === 'zh' ? '展开配额机制' : 'Expand quota mechanics')}
           aria-expanded={open}
           onClick={(e) => {
             e.stopPropagation();
@@ -81,22 +82,7 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
             const tc5 = w5?.estTokenCapacity || null;
             const tc7 = w7?.estTokenCapacity || null;
             const buildTokTip = (spanLabel: string, tc: NonNullable<typeof tc5>) =>
-              t.winTokCapTip({
-                spanLabel,
-                remTok: fmtNum(tc.remainingTotalTokens),
-                fullTok: fmtNum(tc.fullTotalTokens),
-                remCacheTok: fmtNum(tc.remainingCachedTokens),
-                remNewTok: fmtNum(tc.remainingNewInputTokens),
-                remOutTok: fmtNum(tc.remainingOutputTokens),
-                fullCacheTok: fmtNum(tc.fullCachedTokens),
-                fullNewTok: fmtNum(tc.fullNewInputTokens),
-                fullOutTok: fmtNum(tc.fullOutputTokens),
-                cachePct: `${tc.cacheHitPct.toFixed(1)}%`,
-                outSharePct: `${tc.outSharePct.toFixed(1)}%`,
-                calls: tc.sampleCalls,
-                basisWindow: tc.basisWindow,
-                isProv: tc.isProvisional,
-              });
+              buildWinTokCapTip(spanLabel, tc, t);
 
             const errNum = fs.oosRelErrPct !== null && fs.holdoutCount > 0 ? fs.oosRelErrPct : fs.relErrPct;
             const errStr = formatErrPct(errNum);
@@ -157,8 +143,8 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
                           data-tip={buildTokTip('5h', tc5)}
                         >
                           {t.rulesTankTokSub(
-                            fmtNum(tc5.remainingTotalTokens),
-                            fmtNum(tc5.fullTotalTokens),
+                            fmtNum(tc5.remainingTotalTokens, t.lang),
+                            fmtNum(tc5.fullTotalTokens, t.lang),
                             `${tc5.cacheHitPct.toFixed(0)}%`,
                           )}
                         </span>
@@ -186,8 +172,8 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
                             data-tip={buildTokTip('7d', tc7)}
                           >
                             {t.rulesTankTokSub(
-                              fmtNum(tc7.remainingTotalTokens),
-                              fmtNum(tc7.fullTotalTokens),
+                              fmtNum(tc7.remainingTotalTokens, t.lang),
+                              fmtNum(tc7.fullTotalTokens, t.lang),
                               `${tc7.cacheHitPct.toFixed(0)}%`,
                             )}
                           </span>
@@ -207,9 +193,9 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
 
                     if (isPerTok && m.tokenWeights) {
                       const [wIn, wCa, wOut] = m.tokenWeights;
-                      const capInTok = wIn > 0 ? fmtNum((100 / wIn) * 1_000_000) : '--';
-                      const capCaTok = wCa > 0 ? fmtNum((100 / wCa) * 1_000_000) : '--';
-                      const capOutTok = wOut > 0 ? fmtNum((100 / wOut) * 1_000_000) : '--';
+                      const capInTok = wIn > 0 ? fmtNum((100 / wIn) * 1_000_000, t.lang) : '--';
+                      const capCaTok = wCa > 0 ? fmtNum((100 / wCa) * 1_000_000, t.lang) : '--';
+                      const capOutTok = wOut > 0 ? fmtNum((100 / wOut) * 1_000_000, t.lang) : '--';
 
                       return (
                         <div
@@ -273,7 +259,7 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
                     const inPctM = rates ? m.beta * rates[0] : 0;
                     const caPctM = rates ? m.beta * rates[1] : 0;
                     const outPctM = rates ? m.beta * rates[2] : 0;
-                    const fullOutTok = outPctM > 0 ? fmtNum((100 / outPctM) * 1_000_000) : '';
+                    const fullOutTok = outPctM > 0 ? fmtNum((100 / outPctM) * 1_000_000, t.lang) : '';
 
                     return (
                       <div

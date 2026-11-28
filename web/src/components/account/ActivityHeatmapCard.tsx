@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
+import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
 import type { AccountHistory, DailyHeatmapDay } from '../../types/telemetry';
 import { computeActivityInsights } from '../../utils/activityStats';
 import { fmtNum, fmtUsd } from '../../utils/format';
-import { IconFlame, IconShare } from '../common/Icons';
+import { IconChevronDown, IconChevronRight, IconFlame, IconShare } from '../common/Icons';
 import { ActivityShareModal } from './ActivityShareModal';
 
 interface ActivityHeatmapCardProps {
@@ -13,9 +14,14 @@ interface ActivityHeatmapCardProps {
 }
 
 export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCardProps) {
+  const [open, toggleOpen] = usePersistedOpen('activity-heatmap', true);
   const [spanMode, setSpanMode] = useState<'16w' | '52w'>('16w');
   const [chartMode, setChartMode] = useState<'heatmap' | 'iceberg'>('heatmap');
   const [shareOpen, setShareOpen] = useState(false);
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [focusedDate, setFocusedDate] = useState<string>('');
+  const heatmapGridRef = useRef<HTMLDivElement>(null);
+  const handleCloseShare = useCallback(() => setShareOpen(false), []);
 
   const hm = history?.dailyHeatmap;
   const isZh = t.lang === 'zh';
@@ -90,6 +96,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
         key: string;
         label: string;
         newTok: number;
+        outTok: number;
         cachedTok: number;
         calls: number;
         costUSD: number;
@@ -98,11 +105,13 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
         const slice = activeDaysList.slice(w * 7, w * 7 + 7);
         if (!slice.length) continue;
         let newTok = 0;
+        let outTok = 0;
         let cachedTok = 0;
         let calls = 0;
         let costUSD = 0;
         for (const d of slice) {
           newTok += d.newTokens || 0;
+          outTok += d.outputTokens || 0;
           cachedTok += d.cachedTokens || 0;
           calls += d.calls || 0;
           costUSD += d.costUSD || 0;
@@ -113,6 +122,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           key: firstDate,
           label: firstDate === lastDate ? firstDate : `${firstDate} – ${lastDate}`,
           newTok,
+          outTok,
           cachedTok,
           calls,
           costUSD,
@@ -131,6 +141,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
       key: d.date,
       label: d.date,
       newTok: d.newTokens || 0,
+      outTok: d.outputTokens || 0,
       cachedTok: d.cachedTokens || 0,
       calls: d.calls || 0,
       costUSD: d.costUSD || 0,
@@ -167,29 +178,37 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
   const personaTagline = isZh ? insights.persona.taglineZh : insights.persona.taglineEn;
   const personaBadgeCls =
     insights.persona.tier === 'mythic'
-      ? 'text-hud-warn bg-tint-warn border-tint-warn-border'
+      ? 'text-seg-think bg-tint-think border-tint-think-border'
       : insights.persona.tier === 'gold'
         ? 'text-hud-warn bg-tint-warn border-tint-warn-border'
         : insights.persona.tier === 'emerald'
           ? 'text-hud-ok bg-tint-ok border-tint-ok-border'
-          : 'text-hud-accent-ink bg-tint-accent border-tint-accent-border';
+          : insights.persona.tier === 'slate'
+            ? 'text-hud-muted bg-hud-fill border-hud-hairline'
+            : 'text-hud-accent-ink bg-tint-accent border-tint-accent-border';
+
+  const selectedDayObj = selectedDate ? activeDaysList.find((d) => d.date === selectedDate) || null : null;
 
   return (
     <section className="hud-card flex flex-col gap-2">
-      <div className="card-head flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+      <div
+        className="card-head flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 cursor-pointer select-none"
+        onClick={toggleOpen}
+      >
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span className="card-k">{t.heatmapTitle}</span>
           <span
             className={`inline-flex items-center px-1.5 py-[1px] rounded-full border font-hud text-[9.5px] font-semibold whitespace-nowrap cursor-help ${personaBadgeCls}`}
             data-tip={personaTagline}
+            onClick={(e) => e.stopPropagation()}
           >
             {personaTitle}
           </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {hasIcebergData && (
-            <div className="metric-tabs" role="group" aria-label="Activity view">
+        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+          {open && hasIcebergData && (
+            <div className="metric-tabs" role="group" aria-label={isZh ? '活动视图' : 'Activity view'}>
               <button
                 type="button"
                 className={`metric-tab${effectiveChartMode === 'heatmap' ? ' is-active' : ''}`}
@@ -207,8 +226,8 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
             </div>
           )}
 
-          {has52w && (
-            <div className="metric-tabs" role="group" aria-label="Activity span">
+          {open && has52w && (
+            <div className="metric-tabs" role="group" aria-label={isZh ? '活动时间跨度' : 'Activity span'}>
               <button
                 type="button"
                 className={`metric-tab font-hud-mono${activeSpan === '16w' ? ' is-active' : ''}`}
@@ -235,9 +254,21 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
             <IconShare size={10} />
             <span>{isZh ? '战报' : 'Share'}</span>
           </button>
+
+          <button
+            type="button"
+            className="collapse-btn"
+            aria-label={open ? (isZh ? '收起活动热力图' : 'Collapse activity heatmap') : (isZh ? '展开活动热力图' : 'Expand activity heatmap')}
+            aria-expanded={open}
+            onClick={toggleOpen}
+          >
+            {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+          </button>
         </div>
       </div>
 
+      {open && (
+        <>
       {/* Viral Highlight Ribbon: Streak / Peak Day / Cache Iceberg / Total Tokens */}
       <div className="narrow-grid-2 grid grid-cols-4 gap-1.5 min-w-0">
         <div
@@ -265,7 +296,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           data-tip={
             insights.peakDate
               ? isZh
-                ? `巅峰单日 ${insights.peakDate}：等效 ${fmtUsd(insights.peakCostUSD)} · ${insights.peakCalls} 次调用 · ${fmtNum(insights.peakTokens)} tokens`
+                ? `巅峰单日 ${insights.peakDate}：等效 ${fmtUsd(insights.peakCostUSD)} · ${insights.peakCalls} 次调用 · ${fmtNum(insights.peakTokens, 'zh')} tokens`
                 : `Peak day ${insights.peakDate}: ${fmtUsd(insights.peakCostUSD)} · ${insights.peakCalls} calls · ${fmtNum(insights.peakTokens)} tokens`
               : ''
           }
@@ -285,7 +316,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           className="l2-well px-2 py-1.5 flex flex-col gap-0.5 min-w-0 cursor-help"
           data-tip={
             isZh
-              ? `缓存读取 ${fmtNum(insights.totalCachedTokens)} / 新增 ${fmtNum(insights.totalNewTokens)} · 预估省下 ${fmtUsd(insights.totalSavedUSD)}`
+              ? `缓存读取 ${fmtNum(insights.totalCachedTokens, 'zh')} / 新增 ${fmtNum(insights.totalNewTokens, 'zh')} · 预估省下 ${fmtUsd(insights.totalSavedUSD)}`
               : `Cached ${fmtNum(insights.totalCachedTokens)} / New ${fmtNum(insights.totalNewTokens)} · Est. saved ${fmtUsd(insights.totalSavedUSD)}`
           }
         >
@@ -304,7 +335,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           className="l2-well px-2 py-1.5 flex flex-col gap-0.5 min-w-0 cursor-help"
           data-tip={
             isZh
-              ? `区间累计吞吐 ${fmtNum(insights.totalAllTokens)} tok · ${fmtNum(insights.totalCalls)} 次调用（Desktop ${100 - insights.cliSharePct}% / CLI ${insights.cliSharePct}%）`
+              ? `区间累计吞吐 ${fmtNum(insights.totalAllTokens, 'zh')} tok · ${fmtNum(insights.totalCalls, 'zh')} 次调用（Desktop ${100 - insights.cliSharePct}% / CLI ${insights.cliSharePct}%）`
               : `Total ${fmtNum(insights.totalAllTokens)} tok · ${fmtNum(insights.totalCalls)} calls (Desktop ${100 - insights.cliSharePct}% / CLI ${insights.cliSharePct}%)`
           }
         >
@@ -312,10 +343,10 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
             {isZh ? '总吞吐' : 'Tokens'}
           </span>
           <span className="font-hud-mono text-[11.5px] font-bold text-hud-fg tabular-nums truncate">
-            {fmtNum(insights.totalAllTokens)}
+            {fmtNum(insights.totalAllTokens, t.lang)}
           </span>
           <span className="font-hud-mono text-[8.5px] text-hud-muted tabular-nums truncate">
-            {fmtNum(insights.totalCalls)}{isZh ? '次' : ' calls'}
+            {fmtNum(insights.totalCalls, t.lang)}{isZh ? '次' : ' calls'}
           </span>
         </div>
       </div>
@@ -327,14 +358,14 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
               <span className="inline-block w-2 h-2 rounded-[2px] bg-hud-fg opacity-80" />
               <span>{t.icebergNewLabel}</span>
               <span className="font-hud-mono font-semibold text-hud-fg tabular-nums">
-                {fmtNum(icebergData.sumNew)}
+                {fmtNum(icebergData.sumNew, t.lang)}
               </span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="inline-block w-2 h-2 rounded-[2px] bg-hud-fg opacity-25" />
               <span>{t.icebergCachedLabel}</span>
               <span className="font-hud-mono font-semibold text-hud-fg-2 tabular-nums">
-                {fmtNum(icebergData.sumCached)}
+                {fmtNum(icebergData.sumCached, t.lang)}
               </span>
             </span>
           </div>
@@ -356,11 +387,12 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
                   const newH = b.newTok > 0 ? Math.max(4, Math.round((b.newTok / icebergData.maxNew) * 100)) : 0;
                   const cachedH =
                     b.cachedTok > 0 ? Math.max(4, Math.round((b.cachedTok / icebergData.maxCached) * 100)) : 0;
-                  const totalPrompt = b.newTok + b.cachedTok;
+                  const newInputOnly = Math.max(0, b.newTok - b.outTok);
+                  const totalPrompt = newInputOnly + b.cachedTok;
                   const cachePct = totalPrompt > 0 ? `${Math.round((b.cachedTok / totalPrompt) * 100)}%` : '--';
                   const tip =
                     b.calls > 0 || totalPrompt > 0
-                      ? t.icebergBarTip(b.label, fmtNum(b.newTok), fmtNum(b.cachedTok), cachePct, b.calls, fmtUsd(b.costUSD))
+                      ? t.icebergBarTip(b.label, fmtNum(b.newTok, t.lang), fmtNum(b.cachedTok, t.lang), cachePct, b.calls, fmtUsd(b.costUSD))
                       : t.heatmapEmptyTip(b.label);
 
                   return (
@@ -421,8 +453,9 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
             </div>
           </div>
 
-          {/* 7-row x N-week borderless square matrix */}
-          <div className="grid grid-cols-[18px_minmax(0,1fr)] gap-1 items-stretch min-w-0">
+          {/* 7-row x N-week borderless square matrix (horizontal scroll in 52w so cells stay tappable) */}
+          <div className={activeSpan === '52w' ? 'overflow-x-auto pb-1' : ''}>
+          <div className={`grid grid-cols-[18px_minmax(0,1fr)] gap-1 items-stretch min-w-0${activeSpan === '52w' ? ' min-w-[440px]' : ''}`}>
             <div className={`grid grid-rows-7 ${cellGapCls} font-hud-mono text-[9px] text-hud-muted leading-none`}>
               <span className="flex items-center">{t.heatmapWeekdays[0]}</span>
               <span />
@@ -434,40 +467,110 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
             </div>
 
             <div
+              ref={heatmapGridRef}
               className={`grid ${cellGapCls} min-w-0`}
               style={{ gridTemplateColumns: `repeat(${gridData.weeks}, minmax(0, 1fr))` }}
             >
-              {gridData.cols.map((col, cIdx) => (
-                <div key={`wk-${cIdx}`} className={`grid grid-rows-7 ${cellGapCls} min-w-0`}>
-                  {col.map((day, rIdx) => {
-                    if (!day) {
-                      return <div key={`empty-${rIdx}`} className="aspect-square w-full opacity-0 pointer-events-none" />;
-                    }
-                    const lvl = getLevel(day);
-                    const tip =
-                      day.calls > 0 || day.costUSD > 0
-                        ? t.heatmapDayTip(
-                            day.date,
-                            fmtUsd(day.costUSD),
-                            day.calls,
-                            day.appCalls || 0,
-                            day.cliCalls || 0,
-                            fmtNum(day.outputTokens || 0),
-                          )
-                        : t.heatmapEmptyTip(day.date);
+              {(() => {
+                const defaultTabDate = activeDaysList[activeDaysList.length - 1]?.date || '';
+                const rovingDate =
+                  (focusedDate && activeDaysList.some((d) => d.date === focusedDate) && focusedDate) ||
+                  (selectedDate && activeDaysList.some((d) => d.date === selectedDate) && selectedDate) ||
+                  defaultTabDate;
+                const moveFocusByOffset = (curIdx: number, delta: number) => {
+                  const nextIdx = Math.max(0, Math.min(activeDaysList.length - 1, curIdx + delta));
+                  const nextDay = activeDaysList[nextIdx];
+                  if (!nextDay) return;
+                  setFocusedDate(nextDay.date);
+                  requestAnimationFrame(() => {
+                    heatmapGridRef.current
+                      ?.querySelector<HTMLElement>(`[data-hm-date="${nextDay.date}"]`)
+                      ?.focus();
+                  });
+                };
 
-                    return (
-                      <div
-                        key={day.date}
-                        className={`heatmap-cell lvl-${lvl} cursor-help${activeSpan === '52w' ? ' !rounded-[1.5px]' : ''}`}
-                        data-tip={tip}
-                      />
-                    );
-                  })}
-                </div>
-              ))}
+                return gridData.cols.map((col, cIdx) => (
+                  <div key={`wk-${cIdx}`} className={`grid grid-rows-7 ${cellGapCls} min-w-0`}>
+                    {col.map((day, rIdx) => {
+                      if (!day) {
+                        return <div key={`empty-${rIdx}`} className="aspect-square w-full opacity-0 pointer-events-none" />;
+                      }
+                      const flatIdx = cIdx * 7 + rIdx;
+                      const lvl = getLevel(day);
+                      const isSelected = selectedDate === day.date;
+                      const isTabTarget = day.date === rovingDate;
+                      const tip =
+                        day.calls > 0 || day.costUSD > 0
+                          ? t.heatmapDayTip(
+                              day.date,
+                              fmtUsd(day.costUSD),
+                              day.calls,
+                              day.appCalls || 0,
+                              day.cliCalls || 0,
+                              fmtNum(day.outputTokens || 0, t.lang),
+                            )
+                          : t.heatmapEmptyTip(day.date);
+
+                      return (
+                        <div
+                          key={day.date}
+                          data-hm-date={day.date}
+                          role="button"
+                          tabIndex={isTabTarget ? 0 : -1}
+                          aria-label={tip}
+                          className={`heatmap-cell lvl-${lvl} cursor-pointer${activeSpan === '52w' ? ' !rounded-[1.5px]' : ''}${isSelected ? ' ring-1 ring-hud-accent' : ''}`}
+                          data-tip={tip}
+                          onFocus={() => setFocusedDate(day.date)}
+                          onClick={() => {
+                            setFocusedDate(day.date);
+                            setSelectedDate((prev) => (prev === day.date ? '' : day.date));
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedDate((prev) => (prev === day.date ? '' : day.date));
+                            } else if (e.key === 'ArrowRight') {
+                              e.preventDefault();
+                              moveFocusByOffset(flatIdx, 7);
+                            } else if (e.key === 'ArrowLeft') {
+                              e.preventDefault();
+                              moveFocusByOffset(flatIdx, -7);
+                            } else if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              moveFocusByOffset(flatIdx, 1);
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              moveFocusByOffset(flatIdx, -1);
+                            }
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                ));
+              })()}
             </div>
           </div>
+          </div>
+
+          {selectedDayObj && (
+            <div className="l2-well px-2 py-1 flex items-center justify-between gap-2 font-hud-mono text-[9.5px] text-hud-muted tabular-nums">
+              <span className="truncate">
+                <strong className="text-hud-fg">{selectedDayObj.date}</strong> ·{' '}
+                {selectedDayObj.calls > 0 || selectedDayObj.costUSD > 0
+                  ? `${fmtUsd(selectedDayObj.costUSD)} · ${selectedDayObj.calls}${isZh ? '次' : ' calls'} · ${fmtNum(selectedDayObj.outputTokens || 0, t.lang)} out`
+                  : isZh ? '无活动记录' : 'No activity'}
+              </span>
+              <button
+                type="button"
+                className="bg-transparent border-0 p-0 text-hud-muted hover:text-hud-fg cursor-pointer shrink-0"
+                aria-label={isZh ? '清除选中日期' : 'Clear selected day'}
+                onClick={() => setSelectedDate('')}
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           {/* Legend */}
           <div className="mt-0.5 flex items-center justify-end gap-1 font-hud text-[9px] text-hud-muted">
@@ -479,17 +582,21 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           </div>
         </div>
       )}
-      <ActivityShareModal
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        history={history}
-        initialSpan={activeSpan}
-        initialChartMode={effectiveChartMode}
-        has52w={has52w}
-        hasIceberg={hasIcebergData}
-        isZh={isZh}
-        tierLabel={tierLabel}
-      />
+        </>
+      )}
+      {shareOpen && (
+        <ActivityShareModal
+          open={shareOpen}
+          onClose={handleCloseShare}
+          history={history}
+          initialSpan={activeSpan}
+          initialChartMode={effectiveChartMode}
+          has52w={has52w}
+          hasIceberg={hasIcebergData}
+          isZh={isZh}
+          tierLabel={tierLabel}
+        />
+      )}
     </section>
   );
 }

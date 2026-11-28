@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Translations } from '../../i18n';
 import type {
   ActiveStep,
@@ -7,11 +7,14 @@ import type {
   Compaction,
   Invocation,
   Lang,
+  RevertEvent,
   StatsSnapshot,
   TurnSummary,
 } from '../../types/telemetry';
 import { CallLogCard, type JumpRequest } from './CallLogCard';
 import { TrendChartCard } from './TrendChartCard';
+
+const EMPTY_REVERTS: RevertEvent[] = [];
 
 interface CallsTabProps {
   snap: StatsSnapshot | null;
@@ -99,16 +102,18 @@ export function CallsTab({
   }, []);
 
   const forkInfo = snap?.forkInfo || null;
-  const reverts = snap?.reverts || [];
-  const chartInvocations = (forkInfo && forkInfo.ownCalls > 0)
-    ? invocations.filter((r) => !r.isInherited)
-    : invocations;
-  const chartCompactions = (forkInfo && forkInfo.ownCalls > 0)
-    ? compactions.filter((c) => c.stepIdx > forkInfo.forkStepIndex)
-    : compactions;
+  const reverts = snap?.reverts || EMPTY_REVERTS;
+  const chartInvocations = useMemo(
+    () => (forkInfo && forkInfo.ownCalls > 0 ? invocations.filter((r) => !r.isInherited) : invocations),
+    [forkInfo, invocations],
+  );
+  const chartCompactions = useMemo(
+    () => (forkInfo && forkInfo.ownCalls > 0 ? compactions.filter((c) => c.stepIdx > forkInfo.forkStepIndex) : compactions),
+    [forkInfo, compactions],
+  );
 
   return (
-    <section id="tab-calls" className="flex flex-col gap-2.5 min-w-0">
+    <section id="tab-calls" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
       <TrendChartCard
         invocations={chartInvocations}
         compactions={chartCompactions}

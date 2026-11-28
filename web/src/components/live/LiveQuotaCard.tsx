@@ -1,13 +1,22 @@
 import { useNowMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
-import type { AccountQuota, QuotaPool, QuotaWindow, SessionInfo, TelemetrySummary } from '../../types/telemetry';
-import { fmtClockHm, fmtDurationShort, fmtNum, fmtQuotaPct } from '../../utils/format';
+import type { AccountQuota, CurrentModelInfo, QuotaPool, SessionInfo, TelemetrySummary } from '../../types/telemetry';
+import {
+  buildWinTokCapTip,
+  computeQuotaWindowBarState,
+  fmtClockHm,
+  fmtDurationShort,
+  fmtNum,
+  fmtQuotaPct,
+  resolvePoolWindows,
+} from '../../utils/format';
 import { IconArrowRight } from '../common/Icons';
 
 interface LiveQuotaCardProps {
   quota: AccountQuota | undefined;
   summary: TelemetrySummary | undefined;
   sessionInfo?: SessionInfo | null;
+  currentModel?: CurrentModelInfo | null;
   t: Translations;
   onOpenAccount: () => void;
 }
@@ -16,6 +25,7 @@ function selectActivePools(
   pools: QuotaPool[],
   summary: TelemetrySummary | undefined,
   sessionInfo?: SessionInfo | null,
+  currentModel?: CurrentModelInfo | null,
 ): QuotaPool[] {
   if (!pools.length) return [];
   const sq = sessionInfo?.treeTotals?.quotaUsage || summary?.sessionQuota || sessionInfo?.quotaUsage;
@@ -30,14 +40,26 @@ function selectActivePools(
     });
     if (matched.length > 0) return matched;
   }
+  const curName = `${currentModel?.modelDisplay || ''} ${currentModel?.modelId || ''} ${currentModel?.model || ''}`.toLowerCase();
+  if (curName.trim()) {
+    const wantsClaude = /\b(?:claude|opus|sonnet|haiku|gpt|o1|o3|o4)\b/.test(curName);
+    const wantsGemini = /\b(?:gemini|neon|hydrogen)\b/.test(curName);
+    const matched = pools.filter((p) => {
+      const lbl = (p.label || '').toLowerCase();
+      if (wantsClaude && (lbl.includes('claude') || lbl.includes('gpt'))) return true;
+      if (wantsGemini && lbl.includes('gemini')) return true;
+      return false;
+    });
+    if (matched.length > 0) return matched;
+  }
   return pools.slice(0, 1);
 }
 
-export function LiveQuotaCard({ quota, summary, sessionInfo, t, onOpenAccount }: LiveQuotaCardProps) {
+export function LiveQuotaCard({ quota, summary, sessionInfo, currentModel, t, onOpenAccount }: LiveQuotaCardProps) {
   const nowMs = useNowMs();
   if (!quota?.available || !quota.pools?.length) return null;
 
-  const activePools = selectActivePools(quota.pools, summary, sessionInfo);
+  const activePools = selectActivePools(quota.pools, summary, sessionInfo, currentModel);
   if (!activePools.length) return null;
 
   return (
@@ -63,18 +85,7 @@ export function LiveQuotaCard({ quota, summary, sessionInfo, t, onOpenAccount }:
 
       <div className="flex flex-col gap-2 min-w-0">
         {activePools.map((pool, pIdx) => {
-          const wins: QuotaWindow[] =
-            Array.isArray(pool.windows) && pool.windows.length
-              ? pool.windows
-              : [
-                  {
-                    spanKey: '5h',
-                    label: '5h',
-                    remainingPct: pool.remainingPct,
-                    resetTime: pool.resetTime,
-                    resetAtMs: pool.resetAtMs,
-                  },
-                ];
+          const wins = resolvePoolWindows(pool);
 
           return (
             <div
@@ -88,68 +99,22 @@ export function LiveQuotaCard({ quota, summary, sessionInfo, t, onOpenAccount }:
               )}
 
               {wins.map((w, wIdx) => {
-                const pct = Math.max(0, Math.min(100, w.remainingPct || 0));
-                const remSec = w.resetAtMs > nowMs ? (w.resetAtMs - nowMs) / 1000 : 0;
+                const bar = computeQuotaWindowBarState(w, nowMs);
+                const { pct, remSec, isExhausted, willExhaust, liveSec, isUrgent, solidPct, hatchPct, solidBg, hatchCls } = bar;
                 const resetStr = remSec > 0 ? fmtDurationShort(remSec) : '';
                 const metaStr = t.winMeta(pct, resetStr);
                 const rw = w.runway;
-
-                const isExhausted = Boolean(rw && rw.status === 'exhausted');
-                const willExhaust = Boolean(rw && remSec > 0 && rw.willExhaustBeforeReset);
-                const liveSec = rw && remSec > 0 ? Math.max(0, (rw.exhaustAtMs - nowMs) / 1000) : 0;
-                const isUrgent = isExhausted || (willExhaust && liveSec <= 3600);
-
-                const solidPct =
-                  rw && remSec > 0 && !isExhausted
-                    ? willExhaust
-                      ? 0
-                      : Math.max(0, Math.min(pct, rw.projectedRemAtResetPct))
-                    : pct;
-                const projectedBurnPct =
-                  rw && remSec > 0 && !isExhausted ? Math.max(0, pct - solidPct) : 0;
-
-                const fillBg = isUrgent
-                  ? 'bg-hud-bad'
-                  : willExhaust
-                    ? 'bg-hud-warn'
-                    : solidPct >= 30
-                      ? 'bg-hud-ok'
-                      : solidPct >= 15
-                        ? 'bg-hud-warn'
-                        : 'bg-hud-bad';
-                const hatchCls = isUrgent
-                  ? 'runway-hatch-bad'
-                  : willExhaust || solidPct < 30
-                    ? 'runway-hatch-warn'
-                    : 'runway-hatch-safe';
 
                 const tc = w.estTokenCapacity || null;
                 const spanLbl = w.spanKey || w.label || '5h';
                 const tokLine = tc
                   ? t.winTokCapCompact(
-                      fmtNum(tc.remainingTotalTokens),
-                      fmtNum(tc.fullTotalTokens),
+                      fmtNum(tc.remainingTotalTokens, t.lang),
+                      fmtNum(tc.fullTotalTokens, t.lang),
                       `${tc.cacheHitPct.toFixed(0)}%`,
                     )
                   : '';
-                const tokTip = tc
-                  ? t.winTokCapTip({
-                      spanLabel: spanLbl,
-                      remTok: fmtNum(tc.remainingTotalTokens),
-                      fullTok: fmtNum(tc.fullTotalTokens),
-                      remCacheTok: fmtNum(tc.remainingCachedTokens),
-                      remNewTok: fmtNum(tc.remainingNewInputTokens),
-                      remOutTok: fmtNum(tc.remainingOutputTokens),
-                      fullCacheTok: fmtNum(tc.fullCachedTokens),
-                      fullNewTok: fmtNum(tc.fullNewInputTokens),
-                      fullOutTok: fmtNum(tc.fullOutputTokens),
-                      cachePct: `${tc.cacheHitPct.toFixed(1)}%`,
-                      outSharePct: `${tc.outSharePct.toFixed(1)}%`,
-                      calls: tc.sampleCalls,
-                      basisWindow: tc.basisWindow,
-                      isProv: tc.isProvisional,
-                    })
-                  : '';
+                const tokTip = tc ? buildWinTokCapTip(spanLbl, tc, t) : '';
 
                 let rwTip = '';
                 if (rw && remSec > 0 && !isExhausted) {
@@ -173,7 +138,7 @@ export function LiveQuotaCard({ quota, summary, sessionInfo, t, onOpenAccount }:
                 return (
                   <div
                     key={`${w.spanKey || w.label || wIdx}`}
-                    className={`grid grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-[2px] min-w-0${tip ? ' cursor-help' : ''}`}
+                    className={`grid grid-cols-[minmax(22px,auto)_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-[2px] min-w-0${tip ? ' cursor-help' : ''}`}
                     data-tip={tip}
                   >
                     <span className="font-hud-mono text-[10px] font-semibold text-hud-muted">
@@ -182,18 +147,18 @@ export function LiveQuotaCard({ quota, summary, sessionInfo, t, onOpenAccount }:
                     <div className="h-[7px] rounded-full bg-hud-fill overflow-hidden flex">
                       {solidPct > 0 && (
                         <div
-                          className={`h-full transition-[width] duration-250 ${fillBg} ${
-                            projectedBurnPct > 0.2 ? 'rounded-l-full' : 'rounded-full'
+                          className={`h-full transition-[width] duration-250 ${solidBg} ${
+                            hatchPct > 0 ? 'rounded-l-full' : 'rounded-full'
                           }`}
                           style={{ width: `${solidPct.toFixed(1)}%` }}
                         />
                       )}
-                      {projectedBurnPct > 0.2 && (
+                      {hatchPct > 0 && (
                         <div
                           className={`h-full transition-[width] duration-250 ${hatchCls} ${
                             solidPct > 0 ? 'rounded-r-full' : 'rounded-full'
                           }`}
-                          style={{ width: `${projectedBurnPct.toFixed(1)}%` }}
+                          style={{ width: `${hatchPct.toFixed(1)}%` }}
                         />
                       )}
                     </div>

@@ -7,7 +7,6 @@ export interface TrendTranslations {
   axisSeq: string;
   axisTime: string;
   axisSeqShort: string;
-  axisTimeShort: string;
   axisSeqTip: string;
   axisTimeTip: string;
   zoomInTip: string;
@@ -35,7 +34,6 @@ export interface TrendTranslations {
   refDanger80: string;
   refSla3: string;
   refSla10: string;
-  compactTag: string;
   popGenTps: string;
   popE2eTps: string;
   popTtft: string;
@@ -46,7 +44,6 @@ export interface TrendTranslations {
   popCache: string;
   popPrompt: string;
   popContext: string;
-  popQuota5h: string;
   popQuota7d: string;
   popCost: string;
   popRateK: string;
@@ -76,7 +73,6 @@ const TREND_EN: TrendTranslations = {
   axisSeq: '#Seq',
   axisTime: 'Time',
   axisSeqShort: '#',
-  axisTimeShort: 'T',
   axisSeqTip: 'Uniform call-sequence X-axis (#1, #2, …)',
   axisTimeTip: 'Proportional wall-clock timeline (shows idle gaps & bursts)',
   zoomInTip: 'Zoom in 2× (or Ctrl/Meta/Shift + Wheel)',
@@ -105,7 +101,6 @@ const TREND_EN: TrendTranslations = {
   refDanger80: '80%',
   refSla3: '3s',
   refSla10: '10s',
-  compactTag: 'CMP',
   popGenTps: 'GEN TPS',
   popE2eTps: 'E2E TPS',
   popTtft: 'TTFT',
@@ -116,7 +111,6 @@ const TREND_EN: TrendTranslations = {
   popCache: 'CACHE',
   popPrompt: 'CACHED / NEW',
   popContext: 'CONTEXT',
-  popQuota5h: '5H QUOTA',
   popQuota7d: '7D QUOTA',
   popCost: 'LIST COST',
   popRateK: 'RATE',
@@ -146,7 +140,6 @@ const TREND_ZH: TrendTranslations = {
   axisSeq: '#序号',
   axisTime: '时间',
   axisSeqShort: '#',
-  axisTimeShort: 'T',
   axisSeqTip: '按调用序号等距排列（#1, #2…）',
   axisTimeTip: '按真实时间轴等比排列（显示空闲间隔与突发）',
   zoomInTip: '放大 2×（或按住 Ctrl/Meta/Shift 滚轮）',
@@ -175,7 +168,6 @@ const TREND_ZH: TrendTranslations = {
   refDanger80: '80%',
   refSla3: '3s',
   refSla10: '10s',
-  compactTag: '压缩',
   popGenTps: '生成速度',
   popE2eTps: '端到端',
   popTtft: '首字耗时',
@@ -186,7 +178,6 @@ const TREND_ZH: TrendTranslations = {
   popCache: '缓存命中',
   popPrompt: '缓存 / 新增',
   popContext: '上下文',
-  popQuota5h: '5h 配额',
   popQuota7d: '7d 配额',
   popCost: '官网估算',
   popRateK: '倍率',

@@ -102,8 +102,9 @@ function InvocationRowImpl({
     stallNote,
   );
 
+  const safeGenSec = Math.max(0, Number.isFinite(r.genSec) ? r.genSec : 0);
   const hasDetail = Boolean(r.hasThinking || r.hasReply || (r.toolCount || 0) > 0);
-  const primary = r.isBuffered ? t.histBuf((r.genSec * 1000).toFixed(0)) : `${fmtTps(r.genTps)} tok/s`;
+  const primary = r.isBuffered ? t.histBuf((safeGenSec * 1000).toFixed(0)) : `${fmtTps(r.genTps)} tok/s`;
 
   const inlineContent =
     r.thinkingPreview || r.replyPreview || (r.toolCalls && r.toolCalls.length > 0) ? r : undefined;
@@ -260,7 +261,18 @@ function InvocationRowImpl({
       onClick={() => onToggle(r.idx, hasDetail)}
     >
       {/* Collapsed Row Line 1 */}
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        className="flex items-center justify-between gap-1.5 min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-hud-accent rounded-sm"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggle(r.idx, hasDetail);
+          }
+        }}
+      >
         <div className="flex items-center gap-[5px] min-w-0 flex-1 flex-wrap">
           <span className="font-hud-mono text-[11px] text-hud-muted tabular-nums shrink-0">#{r.idx + 1}</span>
           {r.isInherited && (
@@ -445,7 +457,7 @@ function InvocationRowImpl({
                     {r.isBuffered ? t.inspBufTag : fmtTps(r.genTps)} / {fmtTps(r.e2eTps)}
                   </span>
                   <span className="insp-cell-sub">
-                    {r.isBuffered ? `${(r.genSec * 1000).toFixed(0)}ms` : 'tok/s'}
+                    {r.isBuffered ? `${(genSec * 1000).toFixed(0)}ms` : 'tok/s'}
                   </span>
                 </div>
 
@@ -577,7 +589,7 @@ function InvocationRowImpl({
                   </span>
                   <span>·</span>
                   <span>
-                    {t.inspMetaCtx}: {fmtNum(r.totalContext)} / {fmtNum(r.contextLimit)} ({r.contextPct.toFixed(1)}%)
+                    {t.inspMetaCtx}: {fmtNum(r.totalContext)} / {fmtNum(r.contextLimit)} ({(r.contextPct || 0).toFixed(1)}%)
                   </span>
                   {showPricingFallback && r.pricingKey && (
                     <>

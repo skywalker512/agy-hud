@@ -46,10 +46,6 @@
     font-size: calc(10px * var(--hud-font-scale, 1));
   }
 
-  :root:lang(zh) .card-k {
-    letter-spacing: 0.02em;
-  }
-
   .card-sub {
     @apply mt-1 text-hud-muted font-hud-mono tabular-nums;
     font-variant-numeric: tabular-nums lining-nums;

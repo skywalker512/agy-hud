@@ -1,3 +1,5 @@
+import { memo } from 'preact/compat';
+import { useMemo } from 'preact/hooks';
 import type { Translations } from '../../../i18n';
 import type { TrendTranslations } from '../../../i18n/trend';
 import type { ChartMetric, Invocation } from '../../../types/telemetry';
@@ -61,11 +63,12 @@ export interface TrendSvgPlotProps {
   onPointerMove: (e: PointerEvent) => void;
   onPointerUp: (e: PointerEvent) => void;
   onPointerCancel: (e: PointerEvent) => void;
+  onLostPointerCapture?: () => void;
   onPointerLeave: () => void;
   onKeyDown: (e: KeyboardEvent) => void;
 }
 
-export function TrendSvgPlot({
+function TrendSvgPlotImpl({
   bindMainSvg,
   gradPrefix,
   metric,
@@ -108,10 +111,23 @@ export function TrendSvgPlot({
   onPointerMove,
   onPointerUp,
   onPointerCancel,
+  onLostPointerCapture,
   onPointerLeave,
   onKeyDown,
 }: TrendSvgPlotProps) {
   const valY = (val: number) => padTop + chartH - clamp(yMax > 0 ? val / yMax : 0, 0, 1) * chartH;
+
+  const seriesCurveMap = useMemo(() => {
+    const map = new Map<string, { curve: string; meanY: number }>();
+    if (metric === 'out' || metric === 'ctx' || metric === 'quota') return map;
+    for (const s of seriesList) {
+      const curve = s.points.length >= 2 ? buildMonotonePath(s.points, padTop, yBase) : '';
+      const meanVal = s.points.reduce((acc, p) => acc + p.val, 0) / Math.max(1, s.points.length);
+      const meanY = padTop + chartH - clamp(yMax > 0 ? meanVal / yMax : 0, 0, 1) * chartH;
+      map.set(s.key, { curve, meanY });
+    }
+    return map;
+  }, [metric, seriesList, padTop, yBase, chartH, yMax]);
 
   if (visible.length === 0) {
     return (
@@ -155,6 +171,7 @@ export function TrendSvgPlot({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onLostPointerCapture}
       onPointerLeave={onPointerLeave}
       onKeyDown={onKeyDown}
     >
@@ -568,9 +585,9 @@ export function TrendSvgPlot({
       {metric !== 'out' && metric !== 'ctx' && metric !== 'quota' && (
         <g>
           {seriesList.map((s, si) => {
-            const curve = s.points.length >= 2 ? buildMonotonePath(s.points, padTop, yBase) : '';
-            const meanVal = s.points.reduce((acc, p) => acc + p.val, 0) / Math.max(1, s.points.length);
-            const meanY = valY(meanVal);
+            const cached = seriesCurveMap.get(s.key);
+            const curve = cached?.curve || '';
+            const meanY = cached?.meanY ?? yBase;
             const dense = visible.length > 56;
 
             return (
@@ -819,3 +836,5 @@ export function TrendSvgPlot({
     </svg>
   );
 }
+
+export const TrendSvgPlot = memo(TrendSvgPlotImpl);

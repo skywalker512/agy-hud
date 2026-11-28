@@ -224,14 +224,20 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
   const json = await fetchJson<any>(endpoint, 8000);
   if (!json || !Array.isArray(json.models) || json.models.length === 0) return null;
 
-  // Enrich with live routes & pricing from OpenRouter's fast CORS /endpoints API in parallel
+  // Enrich with live routes & pricing from OpenRouter's CORS /endpoints API within a short
+  // budget so slow/blocked OpenRouter networks never delay rendering the already-fetched Worker snapshot.
   const routeMap = new Map<string, PulseEndpointRoute[]>();
-  await Promise.all(
+  const routeEnrich = Promise.all(
     GEMINI_SPECS.map(async (spec) => {
-      const { routes } = await fetchModelRoutes(spec.slug);
-      routeMap.set(spec.family, routes);
+      try {
+        const { routes } = await fetchModelRoutes(spec.slug);
+        routeMap.set(spec.family, routes);
+      } catch {
+        /* non-fatal */
+      }
     }),
   );
+  await Promise.race([routeEnrich, new Promise((r) => setTimeout(r, 1500))]);
 
   const models: PulseModelData[] = GEMINI_SPECS.map((spec) => {
     const m = json.models.find((row: any) => row && row.family === spec.family) || {};

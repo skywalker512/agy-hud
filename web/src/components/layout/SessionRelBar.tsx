@@ -105,11 +105,13 @@ export function SessionRelBar({
           data-tip={coordTip}
           className="swarm-interactive-pill swarm-pill-share inline-flex items-center gap-1 max-w-full px-[7px] py-[2px] rounded-md border font-hud text-[10.5px] font-semibold cursor-pointer truncate transition-colors"
         >
-          <IconArrowLeft size={11} />
-          <span className="truncate">
-            {sw.backCoordinator(coordLabel)}
-            {parentSummaryTag ? ` (${parentSummaryTag})` : ''}
-          </span>
+          <IconArrowLeft size={11} className="shrink-0" />
+          <span className="truncate">{sw.backCoordinator(coordLabel)}</span>
+          {parentSummaryTag && (
+            <span className="shrink-0 opacity-85 font-hud-mono text-[9.5px] tabular-nums">
+              ({parentSummaryTag})
+            </span>
+          )}
         </button>
 
         {self && (
@@ -165,10 +167,13 @@ export function SessionRelBar({
           data-tip={combinedParentTip}
           className="swarm-interactive-pill swarm-pill-share inline-flex items-center gap-1 max-w-full px-[7px] py-[2px] rounded-md border font-hud text-[10.5px] font-semibold cursor-pointer truncate transition-colors"
         >
-          <IconArrowLeft size={11} />
-          <span className="truncate">
-            {t.backParent(`${shortTitleLabel(parent.title, parent.id)}${parentSummaryTag ? ` (${parentSummaryTag})` : ''}`)}
-          </span>
+          <IconArrowLeft size={11} className="shrink-0" />
+          <span className="truncate">{t.backParent(shortTitleLabel(parent.title, parent.id))}</span>
+          {parentSummaryTag && (
+            <span className="shrink-0 opacity-85 font-hud-mono text-[9.5px] tabular-nums">
+              ({parentSummaryTag})
+            </span>
+          )}
         </button>
       )}
       {isSelfActive ? (

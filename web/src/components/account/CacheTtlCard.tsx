@@ -22,7 +22,7 @@ function providerKindLabel(kind: CacheTtlModelSummary['providerKind'], t: Transl
 }
 
 export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
-  const [open, toggleOpen] = usePersistedOpen('cache-ttl', true);
+  const [open, toggleOpen] = usePersistedOpen('cache-ttl', false);
 
   if (!cacheTtl || !Array.isArray(cacheTtl.models) || cacheTtl.models.length === 0) {
     return null;
@@ -50,6 +50,7 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
         <button
           type="button"
           className="collapse-btn"
+          aria-label={open ? (t.lang === 'zh' ? '收起缓存存活' : 'Collapse cache survival') : (t.lang === 'zh' ? '展开缓存存活' : 'Expand cache survival')}
           aria-expanded={open}
           onClick={(e) => {
             e.stopPropagation();
@@ -248,7 +249,7 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
                           {b.count > 0 && b.hitRate !== null ? `${Math.round(b.hitRate * 100)}%` : '—'}
                         </span>
                         <span className="text-[8px] text-hud-faint truncate">
-                          {b.count > 0 ? fmtNum(b.count) : '0'}
+                          {b.count > 0 ? fmtNum(b.count, t.lang) : '0'}
                         </span>
                       </div>
                     ))}

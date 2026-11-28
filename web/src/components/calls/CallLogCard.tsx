@@ -30,6 +30,7 @@ import { InvocationRow } from './InvocationRow';
 import { LiveCallRow } from './LiveCallRow';
 import { TurnDivider } from './TurnDivider';
 import { buildTimelineDesc, type TimelineItem } from './timeline';
+import { getModelKey } from './trend/modelLabels';
 
 export type CallSortMode = 'timeline' | 'slowest' | 'ttft' | 'low_tps' | 'cost';
 
@@ -78,10 +79,6 @@ export interface CallLogCardProps {
   onEnsureShowAllHistory?: () => void;
   onUnfoldTurn?: (turnIdx: number) => void;
   onEnsureInvocationExpanded?: (idx: number, hasDetail: boolean) => void;
-}
-
-function getModelKey(r: Invocation): string {
-  return formatModelTag(r.modelId, r.modelDisplay, r.model) || 'unknown';
 }
 
 function matchesSearch(
@@ -208,6 +205,8 @@ export function CallLogCard({
     setStallBufOnly(false);
     setHighlightedIdx(null);
     setShowInherited(false);
+    setExportMenuOpen(false);
+    setExportFeedback(null);
   }, [convId]);
 
   useEffect(() => {
@@ -400,14 +399,25 @@ export function CallLogCard({
     }, 950);
   };
 
-  const hasLiveRow = Boolean(activeStep && (activeStep.stepType === 15 || activeStep.stepType === 23));
+  const activeStepAlreadyCommitted = Boolean(
+    activeStep &&
+      activeStep.idx != null &&
+      (invocations.some((r) => r.stepIdx === activeStep.idx) ||
+        compactions.some((c) => c.stepIdx === activeStep.idx)),
+  );
+  const hasLiveRow = Boolean(
+    activeStep &&
+      !activeStepAlreadyCommitted &&
+      (activeStep.stepType === 15 || activeStep.stepType === 23),
+  );
+  const hasLiveCompactRow = Boolean(hasLiveRow && activeStep?.stepType === 23);
   const allFolded = turns.length > 0 && turns.every((u) => collapsedTurns.has(u.turnIndex));
-  const latestInvIdx = invocations.length > 0 ? invocations[invocations.length - 1].idx : -1;
+  const latestInvIdx = effectiveInvocations.length > 0 ? effectiveInvocations[effectiveInvocations.length - 1].idx : -1;
 
   const nodes: ComponentChildren[] = [];
 
   if (isOpen && compactOnly) {
-    if (hasLiveRow) {
+    if (hasLiveCompactRow) {
       nodes.push(
         <LiveCallRow
           key="live-call"
@@ -426,7 +436,7 @@ export function CallLogCard({
           <CompactCard
             key={`cmp-${c.stepIdx}`}
             compact={c}
-            isLatest={idx === 0 && !hasLiveRow}
+            isLatest={idx === 0 && !hasLiveCompactRow}
             expanded={expandedCompacts.has(c.stepIdx)}
             cached={cmpKey ? detailCache.get(cmpKey) : undefined}
             isLoading={cmpKey ? detailLoading.has(cmpKey) : false}
@@ -435,10 +445,13 @@ export function CallLogCard({
           />,
         );
       });
-    } else if (!hasLiveRow) {
+    } else if (!hasLiveCompactRow) {
       nodes.push(
-        <div key="empty-compact" className="py-[18px] px-2 text-center text-[12px] text-hud-muted">
-          {t.noCompactions}
+        <div key="empty-compact" className="py-[18px] px-2 text-center text-[12px] text-hud-muted flex flex-col items-center gap-1.5">
+          <span>{t.noCompactions}</span>
+          <button type="button" className="link-btn !py-0 !text-[11px]" onClick={onToggleCompactOnly}>
+            {t.filterClear}
+          </button>
         </div>,
       );
     }
@@ -481,8 +494,11 @@ export function CallLogCard({
 
     if (flatInvocations.length === 0) {
       nodes.push(
-        <div key="no-match" className="py-[18px] px-2 text-center text-[12px] text-hud-muted">
-          {t.filterNoMatches}
+        <div key="no-match" className="py-[18px] px-2 text-center text-[12px] text-hud-muted flex flex-col items-center gap-1.5">
+          <span>{t.filterNoMatches}</span>
+          <button type="button" className="link-btn !py-0 !text-[11px]" onClick={clearAllFilters}>
+            {t.filterClear}
+          </button>
         </div>,
       );
     }
@@ -551,6 +567,7 @@ export function CallLogCard({
       }
     }
 
+    const firstEntryIdx = visibleItems.findIndex((it) => it.kind === 'inv' || it.kind === 'compact');
     visibleItems.forEach((entry, idx) => {
       if (entry.kind === 'fork') {
         const f = entry.fork;
@@ -603,6 +620,8 @@ export function CallLogCard({
       const isTurnCollapsed = Boolean(turnIdx && collapsedTurns.has(turnIdx));
       if (isTurnCollapsed) return;
 
+      const isLatestItem = idx === firstEntryIdx && !hasLiveRow;
+
       if (entry.kind === 'inv') {
         const r = entry.inv;
         const invKey = convId ? `${convId}:inv:${r.idx}` : '';
@@ -611,7 +630,7 @@ export function CallLogCard({
           <InvocationRow
             key={`inv-${r.idx}`}
             inv={r}
-            isLatest={idx === 0 && !hasLiveRow}
+            isLatest={isLatestItem}
             expanded={expandedRows.has(r.idx)}
             cached={invKey ? detailCache.get(invKey) : undefined}
             isLoading={invKey ? detailLoading.has(invKey) : false}
@@ -629,7 +648,7 @@ export function CallLogCard({
           <CompactCard
             key={`cmp-${c.stepIdx}`}
             compact={c}
-            isLatest={idx === 0 && !hasLiveRow}
+            isLatest={isLatestItem}
             expanded={expandedCompacts.has(c.stepIdx)}
             cached={cmpKey ? detailCache.get(cmpKey) : undefined}
             isLoading={cmpKey ? detailLoading.has(cmpKey) : false}
@@ -693,12 +712,12 @@ export function CallLogCard({
     [t.sortTimeline, t.sortTtft, t.sortSlowest, t.sortLowTps, t.sortCost],
   );
 
-  const shouldScrollInline = isRecent && (showAllHistory || (compactOnly && compactions.length > limit));
+  const shouldScrollInline = isRecent && (showAllHistory || (compactOnly && effectiveCompactions.length > limit));
 
   const showSlowChip = anomalyCounts.slowTtft > 0 || slowTtftOnly;
   const showLowCacheChip = anomalyCounts.lowCache > 0 || lowCacheOnly;
   const showStallChip = anomalyCounts.stallBuf > 0 || stallBufOnly;
-  const showCompactChip = compactions.length > 0 || compactOnly;
+  const showCompactChip = effectiveCompactions.length > 0 || compactOnly;
   const hasChipRow = Boolean(activeModelFilter) || showSlowChip || showLowCacheChip || showStallChip || showCompactChip;
 
   return (
@@ -722,13 +741,13 @@ export function CallLogCard({
               {allFolded ? t.unfoldAllTurns : t.foldAllTurns}
             </button>
           )}
-          {isRecent && isOpen && compactions.length > 0 && (
+          {isRecent && isOpen && effectiveCompactions.length > 0 && (
             <button
               type="button"
               className={`filter-chip${compactOnly ? ' is-active' : ''}`}
               onClick={onToggleCompactOnly}
             >
-              {t.compactFilterBtn(compactions.length, compactOnly)}
+              {t.compactFilterBtn(effectiveCompactions.length, compactOnly)}
             </button>
           )}
           {isFull && snap?.found && invocations.length > 0 && (
@@ -901,10 +920,11 @@ export function CallLogCard({
               {showCompactChip && (
                 <button
                   type="button"
+                  aria-pressed={compactOnly}
                   className={`anomaly-chip is-think${compactOnly ? ' is-active' : ''}`}
                   onClick={onToggleCompactOnly}
                 >
-                  {t.compactFilterBtn(compactions.length, compactOnly)}
+                  {t.compactFilterBtn(effectiveCompactions.length, compactOnly)}
                 </button>
               )}
             </div>
@@ -915,8 +935,8 @@ export function CallLogCard({
             <div className="l2-well flex items-center justify-between gap-2 px-2.5 py-[4px] font-hud-mono text-[10px] text-hud-muted tabular-nums">
               <span>
                 {compactOnly
-                  ? t.compactFilterBtn(compactions.length, true)
-                  : t.filterBanner(isFlatMode ? flatInvocations.length : invocations.length, invocations.length)}
+                  ? t.compactFilterBtn(effectiveCompactions.length, true)
+                  : t.filterBanner(isFlatMode ? flatInvocations.length : effectiveInvocations.length, effectiveInvocations.length)}
               </span>
               <button type="button" className="link-btn !py-0 !text-[10px]" onClick={clearAllFilters}>
                 {t.filterClear}

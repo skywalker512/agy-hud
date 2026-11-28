@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useAutoScroll } from '../../hooks/useAutoScroll';
 import type { Translations } from '../../i18n';
@@ -198,7 +199,7 @@ export function ToolsPane({
   }
 
   return (
-    <div className="flex flex-col gap-1.5 max-h-[280px] overflow-y-auto pr-0.5">
+    <div className="flex flex-col gap-1.5">
       {toolCalls.map((tc, i) => {
         const formatted = prettyToolArgs(tc.args || '');
         const key = `tool:${i}`;
@@ -244,7 +245,7 @@ interface ContentBlocksProps {
   t: Translations;
 }
 
-export function ContentBlocks({ item, isLive = false, t }: ContentBlocksProps) {
+function ContentBlocksImpl({ item, isLive = false, t }: ContentBlocksProps) {
   const thinkText = item.thinkingPreview || '';
   const replyText = item.replyPreview || '';
   const toolCalls = item.toolCalls || [];
@@ -309,3 +310,5 @@ export function ContentBlocks({ item, isLive = false, t }: ContentBlocksProps) {
     </div>
   );
 }
+
+export const ContentBlocks = memo(ContentBlocksImpl);

@@ -84,7 +84,8 @@ export function computeActivityInsights(
     appCalls += d.appCalls || 0;
     cliCalls += d.cliCalls || 0;
 
-    const dayTokens = outTok + newTok + cachedTok;
+    // Note: backend `newTokens` already sums `newInput + outputTokens`; do not double-count `outTok`.
+    const dayTokens = newTok + cachedTok;
     if (cost > peakCostUSD || (peakCostUSD === 0 && dayTokens > peakTokens)) {
       peakCostUSD = cost;
       peakDate = d.date;
@@ -112,8 +113,10 @@ export function computeActivityInsights(
 
   const spanDays = Math.max(1, days.length);
   const activeRatePct = Math.round((activeDays / spanDays) * 100);
-  const totalPromptTokens = totalNewTokens + totalCachedTokens;
-  const totalAllTokens = totalPromptTokens + totalOutputTokens;
+  // Backend `newTokens` includes `newInput + outputTokens`; strip outputTokens for prompt cache-hit denominator.
+  const totalNewInput = Math.max(0, totalNewTokens - totalOutputTokens);
+  const totalPromptTokens = totalNewInput + totalCachedTokens;
+  const totalAllTokens = totalNewTokens + totalCachedTokens;
   const cacheHitPct = totalPromptTokens > 0 ? Math.round((totalCachedTokens / totalPromptTokens) * 1000) / 10 : null;
   const denomCalls = Math.max(1, appCalls + cliCalls);
   const cliSharePct = Math.round((cliCalls / denomCalls) * 100);

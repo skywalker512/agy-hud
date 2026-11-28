@@ -165,7 +165,8 @@ function TrendMinimapImpl({
       const clickedIdx = miniXToIndex(mx);
       const centered = centerViewRangeAt(safeRange, totalCount, clickedIdx);
       initRange = centered.range;
-      onRangeChange(centered.range, centered.followLive, centered.followLive ? 'all' : 'custom');
+      const isFull = centered.range.start === 0 && centered.range.end === totalCount - 1;
+      onRangeChange(centered.range, centered.followLive, isFull ? 'all' : 'custom');
       mode = 'pan';
     }
 
@@ -192,7 +193,8 @@ function TrendMinimapImpl({
 
     if (b.mode === 'pan') {
       const next = panViewRange(b.initRange, totalCount, deltaIdx);
-      onRangeChange(next.range, next.followLive, next.followLive ? 'all' : 'custom');
+      const isFull = next.range.start === 0 && next.range.end === totalCount - 1;
+      onRangeChange(next.range, next.followLive, isFull ? 'all' : 'custom');
     } else if (b.mode === 'resize-left') {
       const maxStart = b.initRange.end - minSpan + 1;
       const nextStart = clamp(b.initRange.start + deltaIdx, 0, Math.max(0, maxStart));
@@ -234,11 +236,13 @@ function TrendMinimapImpl({
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       const next = panViewRange(safeRange, totalCount, -step);
-      onRangeChange(next.range, next.followLive, next.followLive ? 'all' : 'custom');
+      const isFull = next.range.start === 0 && next.range.end === totalCount - 1;
+      onRangeChange(next.range, next.followLive, isFull ? 'all' : 'custom');
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
       const next = panViewRange(safeRange, totalCount, step);
-      onRangeChange(next.range, next.followLive, next.followLive ? 'all' : 'custom');
+      const isFull = next.range.start === 0 && next.range.end === totalCount - 1;
+      onRangeChange(next.range, next.followLive, isFull ? 'all' : 'custom');
     } else if (e.key === '+' || e.key === '=' || e.key === 'ArrowUp') {
       e.preventDefault();
       const next = zoomViewRange(safeRange, totalCount, 0.5, 0.5, followLive);
@@ -250,11 +254,13 @@ function TrendMinimapImpl({
     } else if (e.key === 'Home') {
       e.preventDefault();
       const next = panViewRange(safeRange, totalCount, -totalCount);
-      onRangeChange(next.range, next.followLive, 'custom');
+      const isFull = next.range.start === 0 && next.range.end === totalCount - 1;
+      onRangeChange(next.range, next.followLive, isFull ? 'all' : 'custom');
     } else if (e.key === 'End') {
       e.preventDefault();
       const next = panViewRange(safeRange, totalCount, totalCount);
-      onRangeChange(next.range, next.followLive, next.followLive ? 'all' : 'custom');
+      const isFull = next.range.start === 0 && next.range.end === totalCount - 1;
+      onRangeChange(next.range, next.followLive, isFull ? 'all' : 'custom');
     } else if (e.key === 'Enter') {
       e.preventDefault();
       onFollowLive();
@@ -282,6 +288,12 @@ function TrendMinimapImpl({
         onPointerMove={handleMiniPointerMove}
         onPointerUp={handleMiniPointerUp}
         onPointerCancel={handleMiniPointerUp}
+        onLostPointerCapture={() => {
+          if (brushRef.current.active) {
+            brushRef.current.active = false;
+            setBrushDragging(false);
+          }
+        }}
         onDblClick={handleMiniDoubleClick}
         onKeyDown={handleMiniKeyDown}
       >

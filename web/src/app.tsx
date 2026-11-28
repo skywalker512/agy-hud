@@ -38,14 +38,20 @@ export function App() {
     };
   }, []);
 
+  const shellRef = useRef<HTMLDivElement>(null);
+
   // Keep --hud-sticky-h synced to the unified PulseBar + TabNav dock height
+  // Set on `.hud-shell` (not `document.documentElement`) to avoid triggering `useThemeSync` root style observer.
   useEffect(() => {
     const el = stickyDockRef.current;
-    if (!el) return;
+    const shell = shellRef.current;
+    if (!el || !shell) return;
+    let lastH = 0;
     const syncHeight = () => {
       const h = Math.floor(el.getBoundingClientRect().height);
-      if (h > 0) {
-        document.documentElement.style.setProperty('--hud-sticky-h', `${h}px`);
+      if (h > 0 && h !== lastH) {
+        lastH = h;
+        shell.style.setProperty('--hud-sticky-h', `${h}px`);
       }
     };
     syncHeight();
@@ -70,28 +76,39 @@ export function App() {
     return () => io.disconnect();
   }, []);
 
-  // Smart PulseBar: on Live tab, reveal PulseBar ONLY when scrolled past HeroSpeedCards
+  // Smart PulseBar with hysteresis: show when scrolled past HeroSpeedCards (< 46px),
+  // hide only when scrolled clearly back above (> 104px) to eliminate sticky-height oscillation.
   useEffect(() => {
     if (store.tab !== 'live') {
       setHeroPassed(false);
       return;
     }
-    const sentinel = heroSentinelRef.current;
-    if (!sentinel || typeof IntersectionObserver === 'undefined') {
-      setHeroPassed(false);
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        // Reveal PulseBar when sentinel has scrolled above viewport top
-        setHeroPassed(!entry.isIntersecting && entry.boundingClientRect.top < 80);
-      },
-      { threshold: 0, rootMargin: '-46px 0px 0px 0px' },
-    );
-    io.observe(sentinel);
-    return () => io.disconnect();
+    let rafId = 0;
+    const check = () => {
+      rafId = 0;
+      const sentinel = heroSentinelRef.current;
+      if (!sentinel) {
+        setHeroPassed(false);
+        return;
+      }
+      const top = sentinel.getBoundingClientRect().top;
+      setHeroPassed((prev) => {
+        if (!prev && top < 46) return true;
+        if (prev && top > 104) return false;
+        return prev;
+      });
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = requestAnimationFrame(check);
+    };
+    check();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
   }, [store.tab]);
 
   const handleSwitchTab = useCallback(
@@ -111,9 +128,11 @@ export function App() {
   const handleInspectChildren = useCallback(() => {
     store.switchTab('live');
     requestAnimationFrame(() => {
-      document.getElementById('child-sessions-card')?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
+      requestAnimationFrame(() => {
+        document.getElementById('child-sessions-card')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
       });
     });
   }, [store.switchTab]);
@@ -136,7 +155,7 @@ export function App() {
   // Global keyboard shortcuts: 1/2/3 tabs, / call search, Esc clear/close
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
 
       if (e.key === 'Escape') {
         window.dispatchEvent(new CustomEvent('agy-hud-esc'));
@@ -144,6 +163,7 @@ export function App() {
       }
 
       if (isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
 
       if (e.key === '1') {
         handleSwitchTab('live');
@@ -172,12 +192,12 @@ export function App() {
   }, [handleSwitchTab, store.switchTab, store.tab]);
 
   const totalCalls = snap?.found ? snap.invocations?.length || 0 : 0;
-  const showEmptyBox = Boolean(snap && !snap.found);
+  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'account');
   const showPulseBar = store.tab !== 'live' || heroPassed;
 
   return (
     <NowProvider isActiveStep={Boolean(snap?.activeStep)} clockSkewMs={store.clockSkewMs}>
-    <div className="hud-shell">
+    <div ref={shellRef} className="hud-shell">
       <TopBar
         snap={snap}
         retrying={store.retrying}
@@ -278,6 +298,8 @@ export function App() {
           updateApplyResult={store.updateApplyResult}
           updateError={store.updateError}
           highlightUpdates={highlightUpdates}
+          quotaRefreshing={store.quotaRefreshing}
+          quotaRefreshStatus={store.quotaRefreshStatus}
           pulseRefreshing={store.pulseRefreshing}
           onRefreshQuota={store.refreshQuota}
           onRefreshPulse={store.refreshGeminiPulse}
@@ -289,7 +311,7 @@ export function App() {
 
       {showEmptyBox && (
         <div className="px-3 py-[18px] text-center text-[12px] text-hud-muted hud-card">
-          {t.noDbEmpty}
+          {snap?.error ? `${t.noDbEmpty} (${snap.error})` : t.noDbEmpty}
         </div>
       )}
 

@@ -131,7 +131,7 @@ export function useThemeSync(): void {
       const borderRgba = sampleCssRgba('var(--card-border, var(--border))') || sampleCssRgba('var(--border)');
       if (!borderRgba) return false;
       const borderLum = relLum(borderRgba);
-      if (borderRgba[3] >= 0.24) return true;
+      if (borderRgba[3] < 0.99 && borderRgba[3] >= 0.24) return true;
       if (borderLum === null) return false;
       const bgRgba = sampleCssRgba('var(--background)');
       if (!bgRgba) return false;

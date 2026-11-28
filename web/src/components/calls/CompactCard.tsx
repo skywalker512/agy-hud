@@ -87,7 +87,18 @@ function CompactCardImpl({
       className={`history-row is-compact${isLatest ? ' is-latest' : ''}${expanded ? ' is-expanded' : ''}`}
       onClick={() => onToggle(c.stepIdx, hasDetail)}
     >
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        className="flex items-center justify-between gap-1.5 min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-hud-accent rounded-sm"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggle(c.stepIdx, hasDetail);
+          }
+        }}
+      >
         <div className="flex items-center gap-[5px] min-w-0 flex-1">
           <span className="compact-pill">{t.compactBadge}</span>
           <span className="history-model">{modelTag}</span>

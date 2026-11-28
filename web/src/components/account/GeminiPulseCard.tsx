@@ -185,7 +185,7 @@ function GeminiPulseCardImpl({
   onToggleEnabled,
   t,
 }: GeminiPulseCardProps) {
-  const [open, toggleOpen] = usePersistedOpen('gemini-pulse', true);
+  const [open, toggleOpen] = usePersistedOpen('gemini-pulse', false);
   const [view, setView] = useState<PulseView>('overview');
   const [localWin, setLocalWin] = useState<LocalWindow>('30m');
   const [fighterAId, setFighterAId] = useState<string>('');
@@ -234,7 +234,7 @@ function GeminiPulseCardImpl({
         family: m.family,
         name: isZh ? `大盘 · ${short} (30m)` : `Global · ${short} (30m)`,
         shortName: isZh ? `大盘 ${short}` : `Glb ${short}`,
-        tag: `OpenRouter 30m · ${fmtNum(m.requestCount30m)}`,
+        tag: `OpenRouter 30m · ${fmtNum(m.requestCount30m, t.lang)}`,
         ttftSec: m.p50TtftSec,
         tps: m.p50Tps,
         cachePct: m.cacheHitPct,
@@ -254,7 +254,7 @@ function GeminiPulseCardImpl({
             family: m.family,
             name: `${prov} · ${short} (30m)`,
             shortName: `${prov} ${short}`,
-            tag: `30m · ${fmtNum(ep.requestCount)} req`,
+            tag: `30m · ${fmtNum(ep.requestCount, t.lang)} req`,
             ttftSec: ep.p50TtftSec,
             tps: ep.p50Tps,
             cachePct: ep.cacheHitPct,
@@ -501,6 +501,9 @@ function GeminiPulseCardImpl({
           )}
           <button
             type="button"
+            role="switch"
+            aria-checked={enabled}
+            aria-label={isZh ? 'Gemini 大盘实时同步开关' : 'Toggle Gemini Pulse live sync'}
             className="px-1.5 py-[1px] rounded font-hud text-[9.5px] text-hud-muted hover:text-hud-fg bg-hud-fill transition-colors cursor-pointer"
             data-tip={enabled ? t.pulseDisableTip : t.pulseEnableTip}
             onClick={() => onToggleEnabled(!enabled)}
@@ -510,6 +513,7 @@ function GeminiPulseCardImpl({
           <button
             type="button"
             className="collapse-btn"
+            aria-label={open ? (isZh ? '收起 Gemini 大盘' : 'Collapse Gemini Pulse') : (isZh ? '展开 Gemini 大盘' : 'Expand Gemini Pulse')}
             aria-expanded={open}
             onClick={toggleOpen}
           >
@@ -583,14 +587,42 @@ function GeminiPulseCardImpl({
                 </div>
               )}
 
+              {/* Non-blocking error warning even when cached models are shown */}
+              {pulse?.error && models.length > 0 && !isBusy && (
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-tint-warn text-[9.5px] font-hud text-hud-warn">
+                  <IconAlert size={11} className="shrink-0" />
+                  <span className="truncate">{t.pulseErrorNote(pulse.error)}</span>
+                </div>
+              )}
+
               {incidents.length > 0 && (
                 <div className="l2-well px-2.5 py-1.5 flex items-start gap-1.5 text-[10px] font-hud text-hud-warn border border-hud-warn/25">
                   <IconAlert size={12} className="shrink-0 mt-[1px]" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-hud-fg truncate">
-                      {incidents[0].service} · {incidents[0].severity.toUpperCase()}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold text-hud-fg truncate">
+                        {incidents[0].service} · {incidents[0].severity.toUpperCase()}
+                      </span>
+                      {incidents.length > 1 && (
+                        <span className="font-hud-mono text-[9px] text-hud-warn shrink-0">
+                          +{incidents.length - 1}
+                        </span>
+                      )}
                     </div>
-                    <div className="text-hud-muted leading-[1.35] break-words">{incidents[0].summary}</div>
+                    <div className="text-hud-muted leading-[1.35] break-words">
+                      {incidents[0].url ? (
+                        <a
+                          href={incidents[0].url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-hud-muted hover:text-hud-fg underline decoration-hud-hairline"
+                        >
+                          {incidents[0].summary}
+                        </a>
+                      ) : (
+                        incidents[0].summary
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -603,11 +635,11 @@ function GeminiPulseCardImpl({
               ) : view === 'overview' ? (
                 <div className="l2-well px-2 py-1.5 flex flex-col gap-1 min-w-0">
                   {/* Column header */}
-                  <div className="grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
+                  <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
                     <span>{t.pulseColModel}</span>
                     <span className="text-right">TTFT</span>
                     <span className="text-right">TPS</span>
-                    <span className="text-right">{t.pulseColCache}</span>
+                    <span className="text-right pulse-col-hide-xs">{t.pulseColCache}</span>
                     <span className="text-right">{t.pulseColUp}</span>
                   </div>
 
@@ -655,7 +687,7 @@ function GeminiPulseCardImpl({
                     const rowTip = t.pulseRowTip({
                       label: m.label,
                       provider: m.primaryProvider || 'Google',
-                      req30m: m.requestCount30m > 0 ? fmtNum(m.requestCount30m) : '--',
+                      req30m: m.requestCount30m > 0 ? fmtNum(m.requestCount30m, t.lang) : '--',
                       p50Ttft: ttftStr,
                       p90Ttft: m.p90TtftSec !== null ? fmtSec(m.p90TtftSec) : '--',
                       p50Tps: tpsStr,
@@ -665,26 +697,34 @@ function GeminiPulseCardImpl({
                       localLine,
                     });
 
+                    const openArenaForRow = () => {
+                      const locF = fighters.find((f) => f.id === `local:${m.family}`);
+                      if (locF) {
+                        setFighterAId(locF.id);
+                        setFighterBId(`global:${m.family}`);
+                      } else {
+                        setFighterAId(`global:${m.family}`);
+                        const other = fighters.find((f) => f.kind === 'global' && f.family !== m.family);
+                        if (other) setFighterBId(other.id);
+                      }
+                      setView('arena');
+                    };
+
                     return (
                       <div
                         key={m.family}
                         role="button"
                         tabIndex={0}
-                        className={`grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 py-[3px] rounded cursor-pointer font-hud-mono text-[10px] tabular-nums transition-colors hover:bg-hud-fill/75${
+                        className={`pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_36px] items-center gap-1 px-1 py-[3px] rounded cursor-pointer font-hud-mono text-[10px] tabular-nums transition-colors hover:bg-hud-fill/75${
                           isActive ? ' bg-hud-fill/80' : ''
                         }`}
                         data-tip={`${rowTip}\n${isZh ? '点击进入「赛博斗蛐蛐」单挑对比' : 'Click to open in Cyber Arena PK'}`}
-                        onClick={() => {
-                          const locF = fighters.find((f) => f.id === `local:${m.family}`);
-                          if (locF) {
-                            setFighterAId(locF.id);
-                            setFighterBId(`global:${m.family}`);
-                          } else {
-                            setFighterAId(`global:${m.family}`);
-                            const other = fighters.find((f) => f.kind === 'global' && f.family !== m.family);
-                            if (other) setFighterBId(other.id);
+                        onClick={openArenaForRow}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openArenaForRow();
                           }
-                          setView('arena');
                         }}
                       >
                         <div className="flex items-center gap-1 min-w-0 font-hud text-[10.5px]">
@@ -700,7 +740,7 @@ function GeminiPulseCardImpl({
                         </div>
                         <span className={`text-right ${ttftCls}`}>{ttftStr}</span>
                         <span className="text-right text-hud-fg/90">{tpsStr}</span>
-                        <span className="text-right text-hud-muted">{cacheStr}</span>
+                        <span className="text-right text-hud-muted pulse-col-hide-xs">{cacheStr}</span>
                         <span className={`text-right ${upCls}`}>{upStr}</span>
                       </div>
                     );

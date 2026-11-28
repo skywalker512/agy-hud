@@ -605,7 +605,6 @@ export interface AccountQuota {
   deferred?: boolean;
   stale?: boolean;
   reason?: string;
-  name?: string;
   tierId?: string;
   tierName?: string;
   tierMeta?: AccountTierMeta;

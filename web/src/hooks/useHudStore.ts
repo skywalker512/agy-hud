@@ -40,7 +40,7 @@ interface PaneConvInfo {
   paneEmpty: boolean;
 }
 
-function getPaneConvInfo(messageConvId = ''): PaneConvInfo {
+function getPaneConvInfo(messageConvId = '', hasMessageConv = false, sidecarChanged = false): PaneConvInfo {
   const params = new URLSearchParams(location.search);
   const urlHasConvParam = params.has('conversationId');
   const urlConvRaw = (params.get('conversationId') || '').trim();
@@ -48,6 +48,21 @@ function getPaneConvInfo(messageConvId = ''): PaneConvInfo {
   const sidecarHasProp = Boolean(sidecar && 'conversationId' in sidecar);
   const sidecarConvRaw = typeof sidecar?.conversationId === 'string' ? sidecar.conversationId.trim() : '';
   const msgConvRaw = messageConvId.trim();
+
+  // If the host sent an explicit postMessage context update (and window.sidecar.conversationId
+  // hasn't moved more recently), trust the live message — including an explicit empty string
+  // signalling an empty pane instead of falling back to the initial iframe URL query param.
+  if (hasMessageConv && !sidecarChanged) {
+    if (UUID_RE.test(msgConvRaw)) {
+      try {
+        localStorage.setItem(HOST_CONV_CAP_KEY, '1');
+      } catch {
+        /* ignore */
+      }
+      return { convId: msgConvRaw, paneEmpty: false };
+    }
+    return { convId: '', paneEmpty: true };
+  }
 
   const validId = [sidecarConvRaw, msgConvRaw, urlConvRaw].find((c) => UUID_RE.test(c)) || '';
   if (validId) {
@@ -108,6 +123,8 @@ export interface HudStore {
   setMetric: (m: ChartMetric) => void;
   selectConversationOption: (val: string) => void;
   jumpToConversation: (convId: string) => void;
+  quotaRefreshing: boolean;
+  quotaRefreshStatus: 'idle' | 'ok' | 'error';
   refreshQuota: () => void;
   pulseRefreshing: boolean;
   refreshGeminiPulse: () => Promise<void>;
@@ -161,6 +178,8 @@ export function useHudStore(): HudStore {
   const [updateApplying, setUpdateApplying] = useState<boolean>(false);
   const [updateApplyResult, setUpdateApplyResult] = useState<UpdateApplyResponse | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [quotaRefreshing, setQuotaRefreshing] = useState<boolean>(false);
+  const [quotaRefreshStatus, setQuotaRefreshStatus] = useState<'idle' | 'ok' | 'error'>('idle');
   const [pulseRefreshing, setPulseRefreshing] = useState<boolean>(false);
 
   const etagRef = useRef<string>('');
@@ -169,7 +188,17 @@ export function useHudStore(): HudStore {
   const activeConvIdRef = useRef<string>('');
   const lastPaneSigRef = useRef<string>('');
   const messagePaneConvRef = useRef<string>('');
+  const hasMsgConvRef = useRef<boolean>(false);
+  const lastSidecarConvRef = useRef<string>(
+    typeof window !== 'undefined' && typeof window.sidecar?.conversationId === 'string'
+      ? window.sidecar.conversationId.trim()
+      : '',
+  );
+  const unmountedRef = useRef<boolean>(false);
   const refreshQuotaOnceRef = useRef<boolean>(false);
+  const quotaRefreshStartedAtRef = useRef<number>(0);
+  const quotaRefreshClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const checkAccountOnceRef = useRef<boolean>(false);
   const pollSeqRef = useRef<number>(0);
   const pollAbortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -285,10 +314,23 @@ export function useHudStore(): HudStore {
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     pollAbortRef.current = ac;
     const usedRefreshQuota = refreshQuotaOnceRef.current;
+    const usedCheckAccount = checkAccountOnceRef.current;
 
     try {
       const curMode = modeRef.current;
-      const paneInfo = curMode === 'auto' ? getPaneConvInfo(messagePaneConvRef.current) : null;
+      const curSidecarRaw =
+        typeof window !== 'undefined' && typeof window.sidecar?.conversationId === 'string'
+          ? window.sidecar.conversationId.trim()
+          : '';
+      const sidecarChanged = curSidecarRaw !== lastSidecarConvRef.current;
+      if (sidecarChanged) {
+        lastSidecarConvRef.current = curSidecarRaw;
+        hasMsgConvRef.current = false;
+        messagePaneConvRef.current = '';
+      }
+      const paneInfo = curMode === 'auto'
+        ? getPaneConvInfo(messagePaneConvRef.current, hasMsgConvRef.current, sidecarChanged)
+        : null;
       if (paneInfo) {
         const nextPaneSig = `${paneInfo.convId}|${paneInfo.paneEmpty ? 1 : 0}`;
         if (lastPaneSigRef.current && lastPaneSigRef.current !== nextPaneSig) {
@@ -311,13 +353,32 @@ export function useHudStore(): HudStore {
       if (curMode === 'auto' && paneInfo?.paneEmpty && !conv) qs.set('paneEmpty', '1');
       if (etagRef.current) qs.set('etag', etagRef.current);
       if (usedRefreshQuota) qs.set('refreshQuota', '1');
+      if (usedCheckAccount) qs.set('checkAccount', '1');
 
       const fetcher = getSidecarFetch();
       const res = await fetcher(`/api/stats?${qs.toString()}`, ac ? { method: 'GET', signal: ac.signal } : { method: 'GET' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const nextSnap = (await res.json()) as StatsSnapshot;
-      if (seq !== pollSeqRef.current) return;
-      if (usedRefreshQuota) refreshQuotaOnceRef.current = false;
+      if (unmountedRef.current || seq !== pollSeqRef.current) return;
+      if (usedRefreshQuota) {
+        refreshQuotaOnceRef.current = false;
+        const quotaOk = Boolean(nextSnap.accountQuota?.available && !nextSnap.accountQuota?.stale);
+        const finishStatus: 'ok' | 'error' = quotaOk ? 'ok' : 'error';
+        const elapsed = Date.now() - quotaRefreshStartedAtRef.current;
+        const rem = Math.max(0, 350 - elapsed);
+        if (quotaRefreshClearTimerRef.current) clearTimeout(quotaRefreshClearTimerRef.current);
+        if (rem > 0) {
+          quotaRefreshClearTimerRef.current = setTimeout(() => {
+            quotaRefreshClearTimerRef.current = null;
+            setQuotaRefreshing(false);
+            setQuotaRefreshStatus(finishStatus);
+          }, rem);
+        } else {
+          setQuotaRefreshing(false);
+          setQuotaRefreshStatus(finishStatus);
+        }
+      }
+      if (usedCheckAccount) checkAccountOnceRef.current = false;
 
       if (nextSnap.bootId) {
         const bootChanged = Boolean(bootIdRef.current && bootIdRef.current !== nextSnap.bootId);
@@ -374,10 +435,15 @@ export function useHudStore(): HudStore {
         setSnap(nextSnap);
       }
     } catch (err: unknown) {
-      if (seq !== pollSeqRef.current || (err instanceof Error && err.name === 'AbortError')) return;
+      if (unmountedRef.current || seq !== pollSeqRef.current || (err instanceof Error && err.name === 'AbortError')) return;
+      if (usedRefreshQuota) {
+        refreshQuotaOnceRef.current = false;
+        setQuotaRefreshing(false);
+        setQuotaRefreshStatus('error');
+      }
       setRetrying(true);
     } finally {
-      if (seq === pollSeqRef.current) {
+      if (!unmountedRef.current && seq === pollSeqRef.current) {
         if (pollAbortRef.current === ac) pollAbortRef.current = null;
         if (timerRef.current) clearTimeout(timerRef.current);
         if (!document?.hidden) {
@@ -397,11 +463,13 @@ export function useHudStore(): HudStore {
   const triggerImmediatePoll = useCallback((clearEtag = false) => {
     if (clearEtag) etagRef.current = '';
     if (timerRef.current) clearTimeout(timerRef.current);
-    void poll();
+    return poll();
   }, [poll]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     const stopAll = () => {
+      pollSeqRef.current += 1;
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -414,11 +482,20 @@ export function useHudStore(): HudStore {
         }
         pollAbortRef.current = null;
       }
+      if (refreshQuotaOnceRef.current) {
+        refreshQuotaOnceRef.current = false;
+        setQuotaRefreshing(false);
+      }
     };
 
     const syncPaneContext = () => {
       if (modeRef.current !== 'auto' || document.hidden) return;
-      const info = getPaneConvInfo(messagePaneConvRef.current);
+      const curSidecarRaw =
+        typeof window !== 'undefined' && typeof window.sidecar?.conversationId === 'string'
+          ? window.sidecar.conversationId.trim()
+          : '';
+      const sidecarChanged = curSidecarRaw !== lastSidecarConvRef.current;
+      const info = getPaneConvInfo(messagePaneConvRef.current, hasMsgConvRef.current, sidecarChanged);
       const nextSig = `${info.convId}|${info.paneEmpty ? 1 : 0}`;
       if (nextSig !== lastPaneSigRef.current) {
         triggerImmediatePoll(true);
@@ -426,6 +503,8 @@ export function useHudStore(): HudStore {
     };
 
     const onHostContextMessage = (event: MessageEvent) => {
+      // Only trust messages from host parent frame (or self when top-level)
+      if (event.source && event.source !== window.parent && event.source !== window) return;
       const msg = event?.data;
       if (!msg || typeof msg !== 'object') return;
       const type = typeof msg.type === 'string' ? msg.type : '';
@@ -434,7 +513,16 @@ export function useHudStore(): HudStore {
       const hasPayload = Boolean(msg.payload && typeof msg.payload === 'object' && 'conversationId' in msg.payload);
       if (!hasDirect && !hasPayload) return;
       const raw = hasDirect ? msg.conversationId : msg.payload.conversationId;
-      messagePaneConvRef.current = typeof raw === 'string' ? raw.trim() : '';
+      // Only accept a valid UUID or explicit empty (`""` / `null`); ignore undefined or malformed noise
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      const isExplicitEmpty = raw === null || (typeof raw === 'string' && trimmed === '');
+      if (!isExplicitEmpty && !UUID_RE.test(trimmed)) return;
+      messagePaneConvRef.current = isExplicitEmpty ? '' : trimmed;
+      hasMsgConvRef.current = true;
+      lastSidecarConvRef.current =
+        typeof window !== 'undefined' && typeof window.sidecar?.conversationId === 'string'
+          ? window.sidecar.conversationId.trim()
+          : '';
       if (modeRef.current === 'auto' && !document.hidden) {
         triggerImmediatePoll(true);
       }
@@ -456,11 +544,16 @@ export function useHudStore(): HudStore {
       void poll();
     }
     return () => {
+      unmountedRef.current = true;
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener?.('focus', syncPaneContext);
       window.removeEventListener?.('popstate', syncPaneContext);
       window.removeEventListener?.('hashchange', syncPaneContext);
       window.removeEventListener?.('message', onHostContextMessage);
+      if (quotaRefreshClearTimerRef.current) {
+        clearTimeout(quotaRefreshClearTimerRef.current);
+        quotaRefreshClearTimerRef.current = null;
+      }
       stopAll();
     };
   }, [poll, triggerImmediatePoll]);
@@ -484,10 +577,8 @@ export function useHudStore(): HudStore {
         /* ignore */
       }
       if (nextTab === 'account') {
-        const q = snapRef.current?.accountQuota;
-        if (!q || q.deferred || !q.available) {
-          triggerImmediatePoll(true);
-        }
+        checkAccountOnceRef.current = true;
+        triggerImmediatePoll(true);
       }
     },
     [triggerImmediatePoll],
@@ -539,16 +630,25 @@ export function useHudStore(): HudStore {
   );
 
   const refreshQuota = useCallback(() => {
+    if (refreshQuotaOnceRef.current || document.hidden) return;
+    if (quotaRefreshClearTimerRef.current) {
+      clearTimeout(quotaRefreshClearTimerRef.current);
+      quotaRefreshClearTimerRef.current = null;
+    }
+    quotaRefreshStartedAtRef.current = Date.now();
     refreshQuotaOnceRef.current = true;
-    triggerImmediatePoll(true);
+    setQuotaRefreshStatus('idle');
+    setQuotaRefreshing(true);
+    void triggerImmediatePoll(true);
   }, [triggerImmediatePoll]);
 
   const refreshGeminiPulse = useCallback(async () => {
     setPulseRefreshing(true);
     try {
       const fetcher = getSidecarFetch();
-      await fetcher('/api/gemini-pulse?refresh=1', { method: 'GET' });
-      triggerImmediatePoll(true);
+      const res = await fetcher('/api/gemini-pulse?refresh=1', { method: 'GET' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await triggerImmediatePoll(true);
     } catch {
       /* non-fatal */
     } finally {
@@ -561,12 +661,13 @@ export function useHudStore(): HudStore {
       setPulseRefreshing(true);
       try {
         const fetcher = getSidecarFetch();
-        await fetcher('/api/gemini-pulse', {
+        const res = await fetcher('/api/gemini-pulse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled }),
         });
-        triggerImmediatePoll(true);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await triggerImmediatePoll(true);
       } catch {
         /* non-fatal */
       } finally {
@@ -787,6 +888,8 @@ export function useHudStore(): HudStore {
     setMetric,
     selectConversationOption,
     jumpToConversation,
+    quotaRefreshing,
+    quotaRefreshStatus,
     refreshQuota,
     pulseRefreshing,
     refreshGeminiPulse,

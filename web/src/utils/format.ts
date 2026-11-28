@@ -2,18 +2,43 @@ import type { Translations } from '../i18n';
 import type {
   ActiveStep,
   Compaction,
+  Lang,
   PoolQuotaUsageItem,
+  QuotaPool,
+  QuotaWindow,
+  QuotaWindowTokenCapacity,
   SessionKind,
   SessionQuotaUsage,
   StatsSnapshot,
 } from '../types/telemetry';
 
-export function fmtNum(n: number | null | undefined): string {
+export function fmtNum(n: number | null | undefined, lang?: Lang): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '--';
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(Math.round(n));
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (lang === 'zh') {
+    if (abs >= 999_950_000_000) {
+      const wy = abs / 1_000_000_000_000;
+      return `${sign}${wy >= 9.995 ? wy.toFixed(1) : wy.toFixed(2)}万亿`;
+    }
+    if (abs >= 99_995_000) {
+      const yi = abs / 100_000_000;
+      if (yi >= 999.95) return `${sign}${Math.round(yi)}亿`;
+      if (yi >= 9.995) return `${sign}${yi.toFixed(1)}亿`;
+      return `${sign}${yi.toFixed(2)}亿`;
+    }
+    if (abs >= 9_995) {
+      const wan = abs / 10_000;
+      if (wan >= 99.95) return `${sign}${Math.round(wan)}万`;
+      if (wan >= 9.995) return `${sign}${wan.toFixed(1)}万`;
+      return `${sign}${wan.toFixed(2)}万`;
+    }
+    return `${sign}${Math.round(abs)}`;
+  }
+  if (abs >= 999_995_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 999_950) return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}k`;
+  return `${sign}${Math.round(abs)}`;
 }
 
 export function fmtTps(v: number | null | undefined): string {
@@ -412,4 +437,103 @@ export function fmtTtlDuration(sec: number | null | undefined): string {
   if (min < 90) return `${Math.round(min)}m`;
   const hr = min / 60;
   return hr < 10 ? `${hr.toFixed(1)}h` : `${Math.round(hr)}h`;
+}
+
+export function resolvePoolWindows(pool: QuotaPool): QuotaWindow[] {
+  return Array.isArray(pool.windows) && pool.windows.length
+    ? pool.windows
+    : [
+        {
+          spanKey: '5h',
+          label: '5h',
+          remainingPct: pool.remainingPct,
+          resetTime: pool.resetTime,
+          resetAtMs: pool.resetAtMs,
+        },
+      ];
+}
+
+export interface QuotaWindowBarState {
+  pct: number;
+  remSec: number;
+  isExhausted: boolean;
+  willExhaust: boolean;
+  liveSec: number;
+  isUrgent: boolean;
+  solidPct: number;
+  hatchPct: number;
+  solidBg: string;
+  hatchCls: string;
+}
+
+export function computeQuotaWindowBarState(w: QuotaWindow, nowMs: number): QuotaWindowBarState {
+  const pct = Math.max(0, Math.min(100, w.remainingPct || 0));
+  const remSec = w.resetAtMs > nowMs ? (w.resetAtMs - nowMs) / 1000 : 0;
+  const rw = w.runway;
+  const isExhausted = Boolean(rw && rw.status === 'exhausted');
+  const willExhaust = Boolean(rw && remSec > 0 && !isExhausted && rw.willExhaustBeforeReset);
+  const liveSec = rw && remSec > 0 ? Math.max(0, (rw.exhaustAtMs - nowMs) / 1000) : 0;
+  const isUrgent = isExhausted || (willExhaust && liveSec <= 3600);
+
+  const solidPct =
+    rw && remSec > 0 && !isExhausted
+      ? willExhaust
+        ? 0
+        : Math.max(0, Math.min(pct, rw.projectedRemAtResetPct))
+      : isExhausted
+        ? 0
+        : pct;
+  const rawHatch = rw && remSec > 0 && !isExhausted ? Math.max(0, pct - solidPct) : 0;
+  const hatchPct = rawHatch > 0.2 ? rawHatch : 0;
+
+  const solidBg = isUrgent
+    ? 'bg-hud-bad'
+    : willExhaust
+      ? 'bg-hud-warn'
+      : solidPct >= 30
+        ? 'bg-hud-ok'
+        : solidPct >= 15
+          ? 'bg-hud-warn'
+          : 'bg-hud-bad';
+  const hatchCls = isUrgent
+    ? 'runway-hatch-bad'
+    : willExhaust || solidPct < 30
+      ? 'runway-hatch-warn'
+      : 'runway-hatch-safe';
+
+  return {
+    pct,
+    remSec,
+    isExhausted,
+    willExhaust,
+    liveSec,
+    isUrgent,
+    solidPct,
+    hatchPct,
+    solidBg,
+    hatchCls,
+  };
+}
+
+export function buildWinTokCapTip(
+  spanLabel: string,
+  tc: QuotaWindowTokenCapacity,
+  t: Translations,
+): string {
+  return t.winTokCapTip({
+    spanLabel,
+    remTok: fmtNum(tc.remainingTotalTokens, t.lang),
+    fullTok: fmtNum(tc.fullTotalTokens, t.lang),
+    remCacheTok: fmtNum(tc.remainingCachedTokens, t.lang),
+    remNewTok: fmtNum(tc.remainingNewInputTokens, t.lang),
+    remOutTok: fmtNum(tc.remainingOutputTokens, t.lang),
+    fullCacheTok: fmtNum(tc.fullCachedTokens, t.lang),
+    fullNewTok: fmtNum(tc.fullNewInputTokens, t.lang),
+    fullOutTok: fmtNum(tc.fullOutputTokens, t.lang),
+    cachePct: `${tc.cacheHitPct.toFixed(1)}%`,
+    outSharePct: `${tc.outSharePct.toFixed(1)}%`,
+    calls: tc.sampleCalls,
+    basisWindow: tc.basisWindow,
+    isProv: tc.isProvisional,
+  });
 }

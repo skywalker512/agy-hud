@@ -1,7 +1,8 @@
 import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useState } from 'preact/hooks';
 
-const NowContext = createContext<number>(Date.now());
+const NowSecContext = createContext<number>(Date.now());
+const NowFastContext = createContext<number>(Date.now());
 
 interface NowProviderProps {
   isActiveStep: boolean;
@@ -10,27 +11,60 @@ interface NowProviderProps {
 }
 
 /**
- * Isolated live-clock context so 100ms/1s ticks only re-render clock-driven leaf components
- * (TopBar, PulseBar, HeroSpeedCards, LiveCallRow, ContextWindowCard, LiveQuotaCard, QuotaPoolsList)
- * instead of triggering full-tree re-renders across TrendChartCard and CallLogCard.
+ * Dual-cadence live-clock context:
+ * - `useNowMs()` ticks at 1s (for badges, quota countdowns, PulseBar, ContextWindowCard)
+ * - `useStopwatchMs()` ticks at 100ms ONLY while an active step is streaming (HeroSpeedCards, LiveCallRow)
+ * This prevents 10Hz re-renders across non-stopwatch components during streaming.
  */
 export function NowProvider({ isActiveStep, clockSkewMs, children }: NowProviderProps) {
-  const [tickNow, setTickNow] = useState<number>(() => Date.now());
+  const [secNow, setSecNow] = useState<number>(() => Date.now());
+  const [fastNow, setFastNow] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    if (isActiveStep && !document.hidden) {
-      setTickNow(Date.now());
-    }
-    const intervalMs = isActiveStep ? 100 : 1000;
+    const syncNow = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      setSecNow(now);
+      setFastNow(now);
+    };
     const id = setInterval(() => {
-      if (!document.hidden) setTickNow(Date.now());
-    }, intervalMs);
+      if (!document.hidden) {
+        const now = Date.now();
+        setSecNow(now);
+        if (!isActiveStep) setFastNow(now);
+      }
+    }, 1000);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [isActiveStep]);
+
+  useEffect(() => {
+    if (!isActiveStep) return;
+    if (!document.hidden) {
+      const now = Date.now();
+      setSecNow(now);
+      setFastNow(now);
+    }
+    const id = setInterval(() => {
+      if (!document.hidden) setFastNow(Date.now());
+    }, 100);
     return () => clearInterval(id);
   }, [isActiveStep]);
 
-  return <NowContext.Provider value={tickNow - clockSkewMs}>{children}</NowContext.Provider>;
+  return (
+    <NowSecContext.Provider value={secNow - clockSkewMs}>
+      <NowFastContext.Provider value={fastNow - clockSkewMs}>{children}</NowFastContext.Provider>
+    </NowSecContext.Provider>
+  );
 }
 
 export function useNowMs(): number {
-  return useContext(NowContext);
+  return useContext(NowSecContext);
+}
+
+export function useStopwatchMs(): number {
+  return useContext(NowFastContext);
 }

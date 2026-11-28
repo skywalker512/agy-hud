@@ -7,7 +7,7 @@ import type {
 } from '../../types/telemetry';
 import { copyText } from '../../utils/clipboard';
 import { fmtClock, fmtNum, fmtUsd, fmtUsdWithBand } from '../../utils/format';
-import { IconArrowRight, IconCheck, IconCopy, IconExternalLink, IconRefresh } from '../common/Icons';
+import { IconArrowRight, IconCheck, IconCopy, IconDownload, IconExternalLink, IconRefresh } from '../common/Icons';
 import { ActivityHeatmapCard } from './ActivityHeatmapCard';
 import { CacheTtlCard } from './CacheTtlCard';
 import { GeminiPulseCard } from './GeminiPulseCard';
@@ -24,6 +24,8 @@ interface AccountTabProps {
   updateApplyResult: UpdateApplyResponse | null;
   updateError: string | null;
   highlightUpdates?: boolean;
+  quotaRefreshing: boolean;
+  quotaRefreshStatus?: 'idle' | 'ok' | 'error';
   pulseRefreshing: boolean;
   onRefreshQuota: () => void;
   onRefreshPulse: () => void;
@@ -32,14 +34,14 @@ interface AccountTabProps {
   onApplyUpdate: (force?: boolean) => Promise<UpdateApplyResponse | null>;
 }
 
-const INSTALL_CMD_UNIX = 'curl -fsSL https://raw.githubusercontent.com/skywalker512/agy-hud/main/scripts/install.sh | bash';
+const INSTALL_CMD_UNIX = 'curl -fsSL https://raw.githubusercontent.com/skywalker512/agy-hud/main/scripts/install.sh | sh';
 const INSTALL_CMD_WIN = 'irm https://raw.githubusercontent.com/skywalker512/agy-hud/main/scripts/install.ps1 | iex';
 const DEV_UPDATE_CMD = 'git pull && node plugin/install.mjs --update';
 
 function detectWindowsClient(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = `${navigator.userAgent || ''} ${navigator.platform || ''}`;
-  return /win/i.test(ua);
+  return /\bwin(?:dows|32|64|ce)\b/i.test(ua);
 }
 
 export function AccountTab({
@@ -51,6 +53,8 @@ export function AccountTab({
   updateApplyResult,
   updateError,
   highlightUpdates = false,
+  quotaRefreshing,
+  quotaRefreshStatus = 'idle',
   pulseRefreshing,
   onRefreshQuota,
   onRefreshPulse,
@@ -59,11 +63,42 @@ export function AccountTab({
   onApplyUpdate,
 }: AccountTabProps) {
   const [copiedCli, setCopiedCli] = useState(false);
+  const [copyCliErr, setCopyCliErr] = useState(false);
+  const [quotaFeedback, setQuotaFeedback] = useState<'none' | 'ok' | 'error'>('none');
+  const [dismissedVer, setDismissedVer] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('agy-hud:dismissed-update-ver') || '';
+    } catch {
+      return '';
+    }
+  });
   const cliTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const quotaSyncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevQuotaRefreshingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const wasRefreshing = prevQuotaRefreshingRef.current;
+    prevQuotaRefreshingRef.current = quotaRefreshing;
+    if (quotaRefreshing) {
+      setQuotaFeedback('none');
+      if (quotaSyncedTimerRef.current) {
+        clearTimeout(quotaSyncedTimerRef.current);
+        quotaSyncedTimerRef.current = null;
+      }
+    } else if (wasRefreshing && quotaRefreshStatus !== 'idle') {
+      setQuotaFeedback(quotaRefreshStatus);
+      if (quotaSyncedTimerRef.current) clearTimeout(quotaSyncedTimerRef.current);
+      quotaSyncedTimerRef.current = setTimeout(() => {
+        quotaSyncedTimerRef.current = null;
+        setQuotaFeedback('none');
+      }, quotaRefreshStatus === 'error' ? 2000 : 950);
+    }
+  }, [quotaRefreshing, quotaRefreshStatus]);
 
   useEffect(() => {
     return () => {
       if (cliTimerRef.current) clearTimeout(cliTimerRef.current);
+      if (quotaSyncedTimerRef.current) clearTimeout(quotaSyncedTimerRef.current);
     };
   }, []);
 
@@ -85,7 +120,7 @@ export function AccountTab({
 
   const creditsStr =
     q?.available && typeof q.availableCredits === 'number' && q.availableCredits > 0
-      ? fmtNum(q.availableCredits)
+      ? fmtNum(q.availableCredits, t.lang)
       : '';
 
   const totalUnpriced = h?.unpricedCount || s?.unpricedCount || 0;
@@ -117,14 +152,50 @@ export function AccountTab({
 
   const handleCopyCli = async () => {
     const ok = await copyText(manualUpdateCmd);
-    if (!ok) return;
     if (cliTimerRef.current) clearTimeout(cliTimerRef.current);
+    if (!ok) {
+      setCopiedCli(false);
+      setCopyCliErr(true);
+      cliTimerRef.current = setTimeout(() => setCopyCliErr(false), 1800);
+      return;
+    }
+    setCopyCliErr(false);
     setCopiedCli(true);
     cliTimerRef.current = setTimeout(() => setCopiedCli(false), 1100);
   };
 
   return (
-    <section id="tab-account" className="flex flex-col gap-2.5 min-w-0">
+    <section id="tab-account" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
+      {isAvailable && latestVer && dismissedVer !== latestVer && (
+        <div className="hud-card !py-2 !px-2.5 flex items-center justify-between gap-2 border-hud-accent/40 bg-tint-accent">
+          <button
+            type="button"
+            className="flex items-center gap-1.5 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer font-hud text-[11px] font-semibold text-hud-accent-ink truncate"
+            onClick={() => {
+              document.getElementById('plugin-updates-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }}
+          >
+            <IconDownload size={12} className="shrink-0" />
+            <span className="truncate">{t.updateStatusAvailable(curVer, latestVer)}</span>
+          </button>
+          <button
+            type="button"
+            className="collapse-btn shrink-0"
+            aria-label={t.lang === 'zh' ? '关闭更新提示' : 'Dismiss update notice'}
+            onClick={() => {
+              setDismissedVer(latestVer);
+              try {
+                sessionStorage.setItem('agy-hud:dismissed-update-ver', latestVer);
+              } catch {
+                /* ignore */
+              }
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <section className="hud-card">
         <div className="card-head flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0">
@@ -150,12 +221,26 @@ export function AccountTab({
             )}
             <button
               type="button"
-              className="collapse-btn"
-              aria-label="Refresh Quota"
-              data-tip={t.quotaRefreshTip(q?.fetchedAtMs ? fmtClock(q.fetchedAtMs) : '')}
+              disabled={quotaRefreshing}
+              className={`collapse-btn${quotaRefreshing ? ' opacity-75 cursor-wait' : ''}`}
+              aria-label={t.lang === 'zh' ? '刷新配额' : 'Refresh Quota'}
+              data-tip={
+                quotaFeedback === 'error'
+                  ? (t.lang === 'zh' ? '配额刷新失败或返回过期数据，请稍后重试' : 'Quota refresh failed or returned stale data')
+                  : t.quotaRefreshTip(q?.fetchedAtMs ? fmtClock(q.fetchedAtMs) : '')
+              }
               onClick={onRefreshQuota}
             >
-              <IconRefresh size={12} />
+              {quotaFeedback === 'ok' && !quotaRefreshing ? (
+                <IconCheck size={12} className="text-hud-ok" />
+              ) : quotaFeedback === 'error' && !quotaRefreshing ? (
+                <IconRefresh size={12} className="text-hud-bad" />
+              ) : (
+                <IconRefresh
+                  size={12}
+                  className={quotaRefreshing ? 'animate-spin text-hud-accent-ink' : ''}
+                />
+              )}
             </button>
           </div>
         </div>
@@ -177,8 +262,7 @@ export function AccountTab({
         </div>
       </section>
 
-      <QuotaRulesCard quota={q} t={t} />
-      <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
+      <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
       <GeminiPulseCard
         pulse={snap?.geminiPulse}
         refreshing={pulseRefreshing}
@@ -186,7 +270,8 @@ export function AccountTab({
         onToggleEnabled={onTogglePulse}
         t={t}
       />
-      <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
+      <QuotaRulesCard quota={q} t={t} />
+      <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
 
       {/* Compact Plugin & Updates Card */}
       <section
@@ -319,11 +404,11 @@ export function AccountTab({
               </div>
               <button
                 type="button"
-                className={`insp-copy-btn shrink-0${copiedCli ? ' is-copied' : ''}`}
+                className={`insp-copy-btn shrink-0${copiedCli ? ' is-copied' : copyCliErr ? ' text-hud-bad' : ''}`}
                 onClick={() => void handleCopyCli()}
               >
                 {copiedCli ? <IconCheck size={10} /> : <IconCopy size={10} />}
-                <span>{copiedCli ? t.copied : t.inspCopy}</span>
+                <span>{copyCliErr ? (t.lang === 'zh' ? '复制受限' : 'Blocked') : copiedCli ? t.copied : t.inspCopy}</span>
               </button>
             </div>
           )}

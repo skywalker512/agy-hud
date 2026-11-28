@@ -525,7 +525,7 @@ export const zh: Translations = {
   spendSessionTip:
     '当前对话按公开 API 列表价折算的等价消耗（纯本地只读统计，非真实银行卡扣款）。',
   spendLocalScopeTip:
-    '仅统计本机落盘的本地数据库（App + CLI + IDE）。其他设备或网页端的消耗不会落盘到本机；当前活跃窗口的跨设备差额已在下方单独估算。',
+    '仅统计本机落盘的本地数据库（App + CLI + IDE）。其他设备或网页端的消耗不会落盘到本机；若当前活跃窗口存在跨设备差额，将在下方单独估算。',
   activityViewHeatmap: '热力图',
   activityViewIceberg: '冰山图',
   icebergNewLabel: '新 Token',

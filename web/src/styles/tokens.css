@@ -2,8 +2,6 @@
   --color-hud-bg: var(--hud-bg);
   --color-hud-card: var(--hud-card);
   --color-hud-surface-2: var(--hud-surface-2);
-  --color-hud-secondary: var(--hud-secondary);
-  --color-hud-muted-surface: var(--hud-muted-surface);
   --color-hud-fg: var(--hud-fg);
   --color-hud-fg-2: var(--hud-fg-2);
   --color-hud-muted: var(--hud-muted);
@@ -49,8 +47,6 @@
     --hud-bg: var(--background, #f6f7f9);
     --hud-card: var(--card, #ffffff);
     --hud-surface-2: color-mix(in srgb, var(--hud-fg) 3.4%, var(--hud-card));
-    --hud-secondary: var(--secondary, #e6e8ec);
-    --hud-muted-surface: var(--muted, #eff1f4);
     --hud-fg: var(--foreground, #181a1f);
     --hud-fg-2: var(--secondary-foreground, color-mix(in srgb, var(--hud-fg) 80%, var(--hud-bg)));
     --hud-muted: var(--muted-foreground, #646c79);
@@ -135,13 +131,21 @@
     :root {
       --hud-bg: var(--background, #121316);
       --hud-card: var(--card, #191a1e);
-      --hud-secondary: var(--secondary, #23252b);
-      --hud-muted-surface: var(--muted, #1d1e23);
       --hud-fg: var(--foreground, #eaedf2);
       --hud-muted: var(--muted-foreground, #8b92a0);
       --hud-border: var(--card-border, var(--border, color-mix(in srgb, var(--hud-fg) 8%, transparent)));
       --hud-hairline: color-mix(in srgb, var(--hud-fg) 7.5%, transparent);
     }
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --hud-bg: var(--background, #f6f7f9);
+    --hud-card: var(--card, #ffffff);
+    --hud-fg: var(--foreground, #181a1f);
+    --hud-muted: var(--muted-foreground, #646c79);
+    --hud-border: var(--card-border, var(--border, color-mix(in srgb, var(--hud-fg) 9%, transparent)));
+    --hud-hairline: color-mix(in srgb, var(--hud-fg) 7%, transparent);
   }
 
   :root[data-theme="dark"] {

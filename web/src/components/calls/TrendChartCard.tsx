@@ -400,7 +400,7 @@ function TrendChartCardImpl({
     if (drag.active && drag.pointerId === e.pointerId) {
       const clampedX = clamp(rawX, padLeft, padLeft + plotW);
       drag.currentX = clampedX;
-      if (!drag.isDragZoom && Math.abs(clampedX - drag.startX) >= 8 && totalCount > minSpan) {
+      if (!drag.isDragZoom && Math.abs(clampedX - drag.startX) >= 6 && totalCount > minSpan) {
         drag.isDragZoom = true;
         setHoveredIdx(null);
       }
@@ -447,9 +447,11 @@ function TrendChartCardImpl({
       if (localA >= 0 && localB >= 0) {
         const lo = Math.min(localA, localB);
         const hi = Math.max(localA, localB);
-        setViewRange(clampViewRange({ start: safeRange.start + lo, end: safeRange.start + hi }, totalCount));
-        setFollowLive(false);
-        setRangePreset('custom');
+        const nextRange = clampViewRange({ start: safeRange.start + lo, end: safeRange.start + hi }, totalCount);
+        const isFull = nextRange.start === 0 && nextRange.end === totalCount - 1;
+        setViewRange(nextRange);
+        setFollowLive(isFull || nextRange.end >= totalCount - 1);
+        setRangePreset(isFull ? 'all' : 'custom');
         setHoveredIdx(null);
       }
       return;
@@ -538,10 +540,10 @@ function TrendChartCardImpl({
   }, [hoveredPt, svgW, isNarrow]);
 
   const showModelPills = sessionModels.length >= 2 || activeModel !== 'all';
-  const yTicks = [yMax, yMax * 0.5, 0];
+  const yTicks = useMemo(() => [yMax, yMax * 0.5, 0], [yMax]);
   const canZoomIn = totalCount > minSpan && visibleSpan > minSpan;
   const canZoomOut = totalCount > minSpan && visibleSpan < totalCount;
-  const isZoomedOrHistorical = !followLive && visible.length > 0;
+  const isZoomedOrHistorical = (!followLive || rangePreset === 'custom') && visible.length > 0 && visibleSpan < totalCount;
   const visiblePresets = totalCount <= 20 ? (['all'] as const) : RANGE_PRESETS;
 
   const ttftSla3Y = metric === 'ttft' && 3 < yMax * 0.96 ? valY(3) : null;
@@ -696,6 +698,13 @@ function TrendChartCardImpl({
               onPointerMove={handleMainPointerMove}
               onPointerUp={(e) => finishMainPointer(e, false)}
               onPointerCancel={(e) => finishMainPointer(e, true)}
+              onLostPointerCapture={() => {
+                if (plotDragRef.current.active) {
+                  plotDragRef.current.active = false;
+                  plotDragRef.current.isDragZoom = false;
+                  setDragZoom(null);
+                }
+              }}
               onPointerLeave={() => {
                 if (!plotDragRef.current.active) setHoveredIdx(null);
               }}

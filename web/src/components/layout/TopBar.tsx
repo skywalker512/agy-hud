@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { useNowMs } from '../../hooks/useNow';
+import { useStopwatchMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type {
   ConvMode,
@@ -34,75 +34,16 @@ interface TopBarProps {
   onCheckUpdates: (force?: boolean) => Promise<UpdateStatusResponse | null>;
 }
 
-export function TopBar({
+function TopBarStatusBadge({
   snap,
   retrying,
-  mode,
-  selectedConv,
-  lang,
   t,
-  updateStatus,
-  updateChecking,
-  onSelectConversation,
-  onJumpConversation,
-  onInspectChildren,
-  onToggleLang,
-  onOpenUpdates,
-  onCheckUpdates,
-}: TopBarProps) {
-  const nowMs = useNowMs();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [copiedField, setCopiedField] = useState<'id' | 'jsonl' | 'full' | 'md' | 'json-saved' | 'json-copied' | null>(
-    null,
-  );
-  const moreBtnRef = useRef<HTMLButtonElement>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleCloseMenu = useCallback(() => setMenuOpen(false), []);
-
-  useEffect(() => {
-    const onGlobalEsc = () => setMenuOpen(false);
-    window.addEventListener('agy-hud-esc', onGlobalEsc);
-    return () => window.removeEventListener('agy-hud-esc', onGlobalEsc);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  const flashField = (field: 'id' | 'jsonl' | 'full' | 'md' | 'json-saved' | 'json-copied', closeMenu = true) => {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    setCopiedField(field);
-    copyTimerRef.current = setTimeout(() => {
-      setCopiedField(null);
-      if (closeMenu) setMenuOpen(false);
-    }, 750);
-  };
-
-  const handleCopy = async (field: 'id' | 'jsonl' | 'full', value: string) => {
-    if (!value) return;
-    const ok = await copyText(value);
-    if (!ok) return;
-    flashField(field);
-  };
-
-  const handleCopySessionMd = async () => {
-    if (!snap?.found) return;
-    const ok = await copyText(formatSessionMarkdown(snap, lang));
-    if (!ok) return;
-    flashField('md');
-  };
-
-  const handleExportSessionJson = async () => {
-    if (!snap?.found) return;
-    const shortId = (snap.conversationId || 'session').slice(0, 8);
-    const res = await downloadOrCopyJson(`agy-hud-${shortId}.json`, formatSessionJson(snap));
-    if (res === 'failed') return;
-    flashField(res === 'downloaded' ? 'json-saved' : 'json-copied');
-  };
-
-  // Status badge state
+}: {
+  snap: StatsSnapshot | null;
+  retrying: boolean;
+  t: Translations;
+}) {
+  const nowMs = useStopwatchMs();
   let badgeCls = 'status-badge';
   let badgeText = t.connecting;
   let badgeTip: string | undefined;
@@ -146,6 +87,75 @@ export function TopBar({
     badgeCls = 'status-badge';
     badgeText = t.badgeIdle;
   }
+
+  return (
+    <span className={badgeCls} data-tip={badgeTip}>
+      <span className="dot" />
+      <span className="truncate">{badgeText}</span>
+    </span>
+  );
+}
+
+export function TopBar({
+  snap,
+  retrying,
+  mode,
+  selectedConv,
+  lang,
+  t,
+  updateStatus,
+  updateChecking,
+  onSelectConversation,
+  onJumpConversation,
+  onInspectChildren,
+  onToggleLang,
+  onOpenUpdates,
+  onCheckUpdates,
+}: TopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copiedField, setCopiedField] = useState<'id' | 'jsonl' | 'full' | 'md' | 'json-saved' | 'json-copied' | null>(
+    null,
+  );
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleCloseMenu = useCallback(() => setMenuOpen(false), []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const flashField = (field: 'id' | 'jsonl' | 'full' | 'md' | 'json-saved' | 'json-copied', closeMenu = true) => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    setCopiedField(field);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedField(null);
+      if (closeMenu) setMenuOpen(false);
+    }, 750);
+  };
+
+  const handleCopy = async (field: 'id' | 'jsonl' | 'full', value: string) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    if (!ok) return;
+    flashField(field);
+  };
+
+  const handleCopySessionMd = async () => {
+    if (!snap?.found) return;
+    const ok = await copyText(formatSessionMarkdown(snap, lang));
+    if (!ok) return;
+    flashField('md');
+  };
+
+  const handleExportSessionJson = async () => {
+    if (!snap?.found) return;
+    const shortId = (snap.conversationId || 'session').slice(0, 8);
+    const res = await downloadOrCopyJson(`agy-hud-${shortId}.json`, formatSessionJson(snap));
+    if (res === 'failed') return;
+    flashField(res === 'downloaded' ? 'json-saved' : 'json-copied');
+  };
 
   // Conversation options for custom SelectPopover
   const convPopoverOptions = useMemo<SelectPopoverOption[]>(() => {
@@ -231,15 +241,12 @@ export function TopBar({
           <span className="font-hud font-bold tracking-[0.015em] text-hud-fg whitespace-nowrap text-[13px]">
             {t.title}
           </span>
-          <span className={badgeCls} data-tip={badgeTip}>
-            <span className="dot" />
-            <span className="truncate">{badgeText}</span>
-          </span>
+          <TopBarStatusBadge snap={snap} retrying={retrying} t={t} />
         </div>
 
         <div className="flex items-center gap-1.5 min-w-0 max-w-full flex-initial">
           <SelectPopover
-            ariaLabel="Conversation"
+            ariaLabel={lang === 'zh' ? '选择会话' : 'Conversation'}
             value={selectValue}
             options={convPopoverOptions}
             onChange={onSelectConversation}
@@ -264,8 +271,9 @@ export function TopBar({
             <button
               ref={moreBtnRef}
               type="button"
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
-              aria-label="More"
+              aria-label={lang === 'zh' ? '更多操作' : 'More actions'}
               onClick={() => setMenuOpen((p) => !p)}
               className="hud-btn w-[26px] h-[25px] !p-0"
             >
@@ -278,6 +286,7 @@ export function TopBar({
               onClose={handleCloseMenu}
               align="right"
               role="menu"
+              ariaLabel={lang === 'zh' ? '更多操作' : 'More actions'}
               minWidthPx={204}
               maxWidthPx={236}
               className="p-1.5"
@@ -287,34 +296,37 @@ export function TopBar({
               </div>
               <button
                 type="button"
+                role="menuitem"
                 disabled={!convId}
                 data-tip={convId ? t.tipCopyId(convId) : undefined}
                 onClick={() => void handleCopy('id', convId)}
                 className={`w-full text-left px-2 py-[5px] border-0 rounded-[6px] bg-transparent text-[11.5px] cursor-pointer hover:bg-hud-fill hover:text-hud-fg transition-colors ${
                   copiedField === 'id' ? 'text-hud-ok font-semibold' : 'text-hud-fg-2'
-                } ${!convId ? 'opacity-50 cursor-default' : ''}`}
+                } ${!convId ? 'opacity-50 !cursor-default' : ''}`}
               >
                 {copiedField === 'id' ? t.copied : t.btnCopyId}
               </button>
               <button
                 type="button"
+                role="menuitem"
                 disabled={!jPath}
                 data-tip={jPath ? t.tipCopyJsonl(jPath, Boolean(snap?.jsonlExists)) : undefined}
                 onClick={() => void handleCopy('jsonl', jPath)}
                 className={`w-full text-left px-2 py-[5px] border-0 rounded-[6px] bg-transparent text-[11.5px] cursor-pointer hover:bg-hud-fill hover:text-hud-fg transition-colors ${
                   copiedField === 'jsonl' ? 'text-hud-ok font-semibold' : 'text-hud-fg-2'
-                } ${!snap?.jsonlExists ? 'opacity-55' : ''}`}
+                } ${!jPath ? 'opacity-50 !cursor-default' : !snap?.jsonlExists ? 'opacity-55' : ''}`}
               >
                 {copiedField === 'jsonl' ? t.copied : t.btnCopyJsonl}
               </button>
               <button
                 type="button"
+                role="menuitem"
                 disabled={!fPath}
                 data-tip={fPath ? t.tipCopyJsonlFull(fPath, Boolean(snap?.jsonlFullExists)) : undefined}
                 onClick={() => void handleCopy('full', fPath)}
                 className={`w-full text-left px-2 py-[5px] border-0 rounded-[6px] bg-transparent text-[11.5px] cursor-pointer hover:bg-hud-fill hover:text-hud-fg transition-colors ${
                   copiedField === 'full' ? 'text-hud-ok font-semibold' : 'text-hud-fg-2'
-                } ${!snap?.jsonlFullExists ? 'opacity-55' : ''}`}
+                } ${!fPath ? 'opacity-50 !cursor-default' : !snap?.jsonlFullExists ? 'opacity-55' : ''}`}
               >
                 {copiedField === 'full' ? t.copied : t.btnCopyJsonlFull}
               </button>
@@ -323,11 +335,12 @@ export function TopBar({
 
               <button
                 type="button"
+                role="menuitem"
                 disabled={!hasSessionData}
                 onClick={() => void handleCopySessionMd()}
                 className={`w-full text-left px-2 py-[5px] border-0 rounded-[6px] bg-transparent text-[11.5px] cursor-pointer hover:bg-hud-fill hover:text-hud-fg transition-colors ${
                   copiedField === 'md' ? 'text-hud-ok font-semibold' : 'text-hud-fg-2'
-                } ${!hasSessionData ? 'opacity-50 cursor-default' : ''}`}
+                } ${!hasSessionData ? 'opacity-50 !cursor-default' : ''}`}
               >
                 {copiedField === 'md' ? t.copied : t.btnCopyReportMd}
               </button>
