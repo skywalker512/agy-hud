@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 
@@ -29,6 +29,7 @@ export interface ResolveAppDataOptions {
   homeDir?: string;
   discoveredRootsPath?: string;
   processCommands?: string;
+  syncProcessScan?: boolean;
 }
 
 export const MODEL_LIMIT_FALLBACKS: readonly [RegExp, number][] = [
@@ -333,11 +334,9 @@ function readLinuxProcCommandLines(): string | null {
   return lines.join('\n');
 }
 
-function discoverRunningProcessAppDataDirs(homeDir = homedir()) {
-  const now = Date.now();
-  if (now - processScanCache.atMs < PROCESS_SCAN_TTL_MS) {
-    return processScanCache.entries;
-  }
+let processScanInFlight = false;
+
+function runProcessScanSync(homeDir: string): DiscoveredRootEntry[] {
   let stdout = '';
   try {
     if (process.platform === 'win32') {
@@ -381,8 +380,84 @@ function discoverRunningProcessAppDataDirs(homeDir = homedir()) {
     stdout = '';
   }
   const entries = parseProcessCommandLines(stdout, homeDir);
-  processScanCache = { atMs: now, entries };
+  processScanCache = { atMs: Date.now(), entries };
   return entries;
+}
+
+function runProcessScanAsync(homeDir: string) {
+  if (processScanInFlight) return;
+  processScanInFlight = true;
+  const finish = (stdout: string) => {
+    processScanInFlight = false;
+    const entries = parseProcessCommandLines(stdout || '', homeDir);
+    processScanCache = { atMs: Date.now(), entries };
+  };
+  try {
+    if (process.platform === 'linux') {
+      const procOut = readLinuxProcCommandLines();
+      if (procOut !== null) {
+        finish(procOut);
+        return;
+      }
+    }
+    if (process.platform === 'win32') {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "Get-CimInstance Win32_Process -Filter \"Name like 'agy%' or Name like 'language_server%'\" | ForEach-Object { $_.CommandLine }",
+        ],
+        { encoding: 'utf8', timeout: 2500, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+        (err, stdout) => {
+          if (!err && stdout) {
+            finish(stdout);
+            return;
+          }
+          try {
+            execFile(
+              'wmic',
+              ['process', 'where', "name like 'agy%' or name like 'language_server%'", 'get', 'CommandLine', '/VALUE'],
+              { encoding: 'utf8', timeout: 2500, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+              (_err2, stdout2) => finish(stdout2 || ''),
+            );
+          } catch {
+            finish('');
+          }
+        },
+      );
+      return;
+    }
+    execFile(
+      'ps',
+      ['-ax', '-o', 'command='],
+      { encoding: 'utf8', timeout: 1200, maxBuffer: 2 * 1024 * 1024 },
+      (_err, stdout) => finish(stdout || ''),
+    );
+  } catch {
+    finish('');
+  }
+}
+
+export function warmProcessAppDataDiscovery(homeDir = homedir()) {
+  if (Date.now() - processScanCache.atMs >= PROCESS_SCAN_TTL_MS) {
+    processScanCache.atMs = Date.now();
+    runProcessScanAsync(homeDir);
+  }
+}
+
+function discoverRunningProcessAppDataDirs(homeDir = homedir(), sync = false) {
+  const now = Date.now();
+  if (now - processScanCache.atMs >= PROCESS_SCAN_TTL_MS) {
+    if (sync) {
+      return runProcessScanSync(homeDir);
+    }
+    // Non-blocking background refresh so `/api/stats` never stalls the Node event loop
+    processScanCache.atMs = now;
+    runProcessScanAsync(homeDir);
+  }
+  return processScanCache.entries;
 }
 
 export function resolveDiscoveredRootsPath(appDataDir = resolveAppDataDir()) {
@@ -402,16 +477,42 @@ function loadDiscoveredRoots(filePath) {
   }
 }
 
-function saveDiscoveredRoots(filePath, roots) {
-  if (!filePath) return;
+export function writeJsonAtomic(filePath: string, data: unknown, pretty = true): boolean {
+  if (!filePath) return false;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const payload = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
   try {
     mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, roots }, null, 2), 'utf8');
-    renameSync(tmp, filePath);
+    writeFileSync(tmp, payload, 'utf8');
+    try {
+      renameSync(tmp, filePath);
+      return true;
+    } catch (renameErr: any) {
+      // Windows AV/indexer can briefly lock target files on rename (EPERM/EBUSY); fall back to direct write
+      if (renameErr?.code === 'EPERM' || renameErr?.code === 'EBUSY' || renameErr?.code === 'EACCES') {
+        writeFileSync(filePath, payload, 'utf8');
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp);
+        } catch {
+          /* ignore */
+        }
+        return true;
+      }
+      throw renameErr;
+    }
   } catch {
-    /* non-fatal persistence failure */
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {
+      /* ignore cleanup error */
+    }
+    return false;
   }
+}
+
+function saveDiscoveredRoots(filePath, roots) {
+  if (!filePath) return;
+  writeJsonAtomic(filePath, { version: 1, roots }, true);
 }
 
 export function inferAppDataSource(appDataDir) {
@@ -478,7 +579,7 @@ export function resolveAllAppDataDirs(
     const savedRoots = loadDiscoveredRoots(rootsPath);
     const procEntries = typeof options.processCommands === 'string'
       ? parseProcessCommandLines(options.processCommands, homeDir)
-      : discoverRunningProcessAppDataDirs(homeDir);
+      : discoverRunningProcessAppDataDirs(homeDir, Boolean(options.syncProcessScan));
 
     const baseKnownCount = out.length;
     for (const item of procEntries) {

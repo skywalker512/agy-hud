@@ -17,6 +17,7 @@ import {
   resolveAppDataDir,
   resolveTranscriptPaths,
   statSafe,
+  warmProcessAppDataDiscovery,
 } from './lib/constants.ts';
 import {
   computeCallCost,
@@ -170,18 +171,34 @@ function startSelfWatch() {
     const libDir = join(realDir, 'lib');
     const rootFiles = ['server.ts', 'pricing.json'];
 
+    const collectTsFiles = (dir: string, relPrefix: string, dirsOut: string[]): string[] => {
+      const out: string[] = [];
+      if (!existsSync(dir)) return out;
+      dirsOut.push(dir);
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) {
+          out.push(...collectTsFiles(full, `${relPrefix}${ent.name}/`, dirsOut));
+        } else if (ent.isFile() && ent.name.endsWith('.ts')) {
+          out.push(`${relPrefix}${ent.name}`);
+        }
+      }
+      return out;
+    };
+
+    const watchDirs: string[] = [];
     const snapshotSig = () => {
       const parts = rootFiles.map((n) => {
         const s = statSafe(join(realDir, n));
         return `${n}:${s.mtimeMs}:${s.size}`;
       });
-      if (existsSync(libDir)) {
-        const libFiles = readdirSync(libDir).filter((n) => n.endsWith('.ts')).sort();
-        for (const lf of libFiles) {
-          const s = statSafe(join(libDir, lf));
-          parts.push(`lib/${lf}:${s.mtimeMs}:${s.size}`);
-        }
+      const dirs: string[] = [];
+      const libFiles = collectTsFiles(libDir, 'lib/', dirs).sort();
+      for (const lf of libFiles) {
+        const s = statSafe(join(realDir, lf));
+        parts.push(`${lf}:${s.mtimeMs}:${s.size}`);
       }
+      if (watchDirs.length === 0) watchDirs.push(...dirs);
       return parts.join('|');
     };
 
@@ -203,16 +220,27 @@ function startSelfWatch() {
     });
     rootWatcher.unref?.();
 
-    if (existsSync(libDir)) {
-      const libWatcher = watch(libDir, (_evt, filename) => {
-        if (filename && !String(filename).endsWith('.ts')) return;
-        triggerRestartCheck();
-      });
-      libWatcher.unref?.();
+    for (const d of watchDirs) {
+      try {
+        const w = watch(d, (_evt, filename) => {
+          if (filename && !String(filename).endsWith('.ts')) return;
+          triggerRestartCheck();
+        });
+        w.unref?.();
+      } catch {
+        /* ignore individual dir watch failure */
+      }
     }
   } catch {
     /* ignore watch failures */
   }
+}
+
+function sanitizePublicAccountQuota<T extends Record<string, any> | null | undefined>(q: T): T {
+  if (!q || typeof q !== 'object') return q;
+  if (!('email' in q) && !('name' in q)) return q;
+  const { email: _email, name: _name, ...rest } = q;
+  return rest as T;
 }
 
 let lastAutoTargetId = '';
@@ -223,6 +251,7 @@ async function startServer() {
   const app = new SidecarApp();
 
   ensureLsModelCatalogWarm();
+  warmProcessAppDataDiscovery();
 
   const NO_STORE_HEADERS = {
     'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -268,9 +297,14 @@ async function startServer() {
     }
     const forceQuota = data.refreshQuota === '1';
     const includeQuota = data.includeQuota !== '0';
+    const checkAccount = data.checkAccount === '1';
     let accountQuota;
     if (forceQuota || includeQuota) {
-      accountQuota = await getUserStatusCached(quotaCache.fetchedAtMs === 0 || forceQuota, forceQuota);
+      accountQuota = await getUserStatusCached(
+        quotaCache.fetchedAtMs === 0 || forceQuota,
+        forceQuota,
+        checkAccount ? { probeAccountSwitch: true, probeCooldownMs: 15_000 } : undefined,
+      );
     } else {
       ensureLsModelCatalogWarm();
       accountQuota = quotaCache.fetchedAtMs > 0
@@ -279,7 +313,7 @@ async function startServer() {
     }
 
     if (!conversations.length && !explicitConvId && !paneEmpty) {
-      return { found: false, bootId: BOOT_ID, assetKey, conversations: [], accountQuota, serverTimeMs: Date.now() };
+      return { found: false, bootId: BOOT_ID, assetKey, conversations: [], accountQuota: sanitizePublicAccountQuota(accountQuota), serverTimeMs: Date.now() };
     }
 
     const graph = getConversationGraph(conversations, { requiredConvId: explicitConvId, appDataRoots });
@@ -299,7 +333,7 @@ async function startServer() {
         });
     const isPendingSession = paneEmpty || Boolean(mode === 'auto' && explicitConvId && !target);
     if (!target && !isPendingSession) {
-      return { found: false, bootId: BOOT_ID, assetKey, conversations: [], accountQuota, serverTimeMs: Date.now() };
+      return { found: false, bootId: BOOT_ID, assetKey, conversations: [], accountQuota: sanitizePublicAccountQuota(accountQuota), serverTimeMs: Date.now() };
     }
     const targetId = target ? target.id : explicitConvId;
     if (!explicitConvId && !paneEmpty && target?.id) {
@@ -455,7 +489,7 @@ async function startServer() {
         conversations: enrichedGraph.conversations,
         sessionInfo: enrichedGraph.sessionInfo,
         accountHistory,
-        accountQuota: fittedQuota,
+        accountQuota: sanitizePublicAccountQuota(fittedQuota),
         cacheTtl,
         geminiPulse,
         ...decoratedTelemetry,
@@ -472,7 +506,7 @@ async function startServer() {
         conversations: recentList,
         sessionInfo,
         accountHistory,
-        accountQuota,
+        accountQuota: sanitizePublicAccountQuota(accountQuota),
         serverTimeMs: Date.now(),
       };
     }

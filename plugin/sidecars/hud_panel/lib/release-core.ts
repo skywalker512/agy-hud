@@ -293,55 +293,57 @@ export async function downloadVerifiedArchive(
 
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    const res = await fetchWithTimeout(
-      fetchImpl,
-      currentUrl,
-      {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl(currentUrl, {
         method: 'GET',
         redirect: 'manual',
+        signal: controller.signal,
         headers: {
           'User-Agent': options.userAgent || `${PLUGIN_NAME}/updater`,
           Accept: 'application/octet-stream, application/gzip, application/zip, */*',
         },
-      },
-      DOWNLOAD_TIMEOUT_MS,
-    );
+      });
 
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers?.get?.('location');
-      if (!location) {
-        throw new Error(`Redirect response (${res.status}) missing Location header`);
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers?.get?.('location');
+        if (!location) {
+          throw new Error(`Redirect response (${res.status}) missing Location header`);
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!isAllowedDownloadUrl(nextUrl, { isRedirectHop: true, owner, repo })) {
+          throw new Error(`Refused redirect to disallowed URL: ${nextUrl}`);
+        }
+        currentUrl = nextUrl;
+        continue;
       }
-      const nextUrl = new URL(location, currentUrl).toString();
-      if (!isAllowedDownloadUrl(nextUrl, { isRedirectHop: true, owner, repo })) {
-        throw new Error(`Refused redirect to disallowed URL: ${nextUrl}`);
+
+      if (!res.ok) {
+        throw new Error(`Archive download failed with HTTP ${res.status}`);
       }
-      currentUrl = nextUrl;
-      continue;
-    }
 
-    if (!res.ok) {
-      throw new Error(`Archive download failed with HTTP ${res.status}`);
-    }
+      const declaredLen = Number(res.headers?.get?.('content-length') || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        throw new Error(`Archive exceeds maximum allowed size (${declaredLen} > ${maxBytes} bytes)`);
+      }
 
-    const declaredLen = Number(res.headers?.get?.('content-length') || 0);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-      throw new Error(`Archive exceeds maximum allowed size (${declaredLen} > ${maxBytes} bytes)`);
-    }
+      const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength === 0) {
+        throw new Error('Downloaded archive is empty');
+      }
+      if (arrayBuf.byteLength > maxBytes) {
+        throw new Error(`Archive exceeds maximum allowed size (${arrayBuf.byteLength} > ${maxBytes} bytes)`);
+      }
 
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0) {
-      throw new Error('Downloaded archive is empty');
+      return {
+        buffer: Buffer.from(arrayBuf),
+        finalUrl: currentUrl,
+        contentType: res.headers?.get?.('content-type') || '',
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    if (arrayBuf.byteLength > maxBytes) {
-      throw new Error(`Archive exceeds maximum allowed size (${arrayBuf.byteLength} > ${maxBytes} bytes)`);
-    }
-
-    return {
-      buffer: Buffer.from(arrayBuf),
-      finalUrl: currentUrl,
-      contentType: res.headers?.get?.('content-type') || '',
-    };
   }
 
   throw new Error(`Exceeded maximum redirect hops (${MAX_REDIRECT_HOPS})`);

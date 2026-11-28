@@ -544,9 +544,11 @@ export async function refreshGeminiPulse(opts: {
               },
             };
           });
+          const latestDisk = loadDiskCache(cachePath);
+          if (!latestDisk.enabled && !opts.allowWhenDisabled) return latestDisk;
           const next: GeminiPulseCacheFile = {
             version: 4,
-            enabled: cur.enabled,
+            enabled: latestDisk.enabled,
             fetchedAtMs: remote.fetchedAtMs,
             checkedAtMs: nowMs,
             lastAttemptMs: nowMs,
@@ -654,15 +656,17 @@ export async function refreshGeminiPulse(opts: {
       const [incidents, results] = await Promise.all([gcpPromise, Promise.all(modelPromises)]);
       const anyOk = results.some((r) => r.ok);
       if (!anyOk) {
+        const latestDisk = loadDiskCache(cachePath);
+        if (!latestDisk.enabled && !opts.allowWhenDisabled) return latestDisk;
         const errMsg = 'Unable to reach OpenRouter Gemini stats';
         const failed: GeminiPulseCacheFile = {
-          ...cur,
+          ...latestDisk,
           lastAttemptMs: nowMs,
-          failCount: (cur.failCount || 0) + 1,
+          failCount: (latestDisk.failCount || 0) + 1,
           error: errMsg,
         };
         saveDiskCache(cachePath, failed);
-        if (cur.error !== errMsg) pulseSeq += 1;
+        if (latestDisk.error !== errMsg) pulseSeq += 1;
         return failed;
       }
 
@@ -687,9 +691,11 @@ export async function refreshGeminiPulse(opts: {
           return base;
         });
 
+      const latestDisk = loadDiskCache(cachePath);
+      if (!latestDisk.enabled && !opts.allowWhenDisabled) return latestDisk;
       const next: GeminiPulseCacheFile = {
         version: 4,
-        enabled: cur.enabled,
+        enabled: latestDisk.enabled,
         fetchedAtMs: snapMs,
         checkedAtMs: snapMs,
         lastAttemptMs: snapMs,
@@ -700,15 +706,17 @@ export async function refreshGeminiPulse(opts: {
       pulseSeq += 1;
       return next;
     } catch (err: any) {
+      const latestDisk = loadDiskCache(cachePath);
+      if (!latestDisk.enabled && !opts.allowWhenDisabled) return latestDisk;
       const errMsg = err?.message || String(err);
       const failed: GeminiPulseCacheFile = {
-        ...cur,
+        ...latestDisk,
         lastAttemptMs: nowMs,
-        failCount: (cur.failCount || 0) + 1,
+        failCount: (latestDisk.failCount || 0) + 1,
         error: errMsg,
       };
       saveDiskCache(cachePath, failed);
-      if (cur.error !== errMsg) pulseSeq += 1;
+      if (latestDisk.error !== errMsg) pulseSeq += 1;
       return failed;
     } finally {
       if (fetchInFlight === run) {

@@ -50,8 +50,15 @@ export { buildAccountHistory, type DailyHeatmapDay } from './graph/account-histo
 
 const convSummaryCache = new Map();
 const pendingBgSummaries = new Map();
+const failedConvBackoff = new Map<string, { key: string; retryAfterMs: number }>();
+const FAILED_CONV_BACKOFF_MS = 30_000;
 let bgSummaryWarmScheduled = false;
 let bgSummaryWarmSeq = 0;
+
+function isMissingSchemaError(err: any): boolean {
+  const msg = String(err?.message || err || '');
+  return /no such table|no such column/i.test(msg);
+}
 
 export function getBgSummaryWarmSeq() {
   return bgSummaryWarmSeq;
@@ -118,8 +125,9 @@ export function summarizeConversationDb(conv) {
   const selfRevertStepSet = new Set<number>();
 
   let db;
+  let dbReadFailed = false;
   try {
-    db = new DatabaseSync(conv.dbPath, { readOnly: true });
+    db = new DatabaseSync(conv.dbPath, { readOnly: true, timeout: 1000 });
     try {
       let tm;
       try {
@@ -129,7 +137,9 @@ export function summarizeConversationDb(conv) {
       }
       if (tm && Number.isFinite(tm.trajectory_type)) trajectoryType = tm.trajectory_type;
       if (tm && Number.isFinite(tm.source)) dbSourceCode = tm.source;
-    } catch { /* table missing */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) dbReadFailed = true;
+    }
 
     if (resolvedSource === 'app' && dbSourceCode === 17) {
       resolvedSource = 'cli';
@@ -153,7 +163,9 @@ export function summarizeConversationDb(conv) {
       if (trajectoryType === 22 && lastExternalForkStep !== null) {
         forkStepIndex = lastExternalForkStep;
       }
-    } catch { /* table missing */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) dbReadFailed = true;
+    }
 
     // Fallback parent linkage for run_workflow child conversations whose parent_references table is empty:
     // trajectory_metadata_blob stores parent cascade ID at field 6 and origin tool invocation at field 12.1.{1,3.2}.
@@ -191,7 +203,9 @@ export function summarizeConversationDb(conv) {
           subagentType = 'workflow';
         }
       }
-    } catch { /* table missing */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) dbReadFailed = true;
+    }
 
     const stepTimeByGmIdx = new Map<number, number>();
     const stepTimeByBotId = new Map<string, number>();
@@ -279,7 +293,9 @@ export function summarizeConversationDb(conv) {
           break;
         }
       }
-    } catch { /* table missing */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) dbReadFailed = true;
+    }
 
     latestTsMs = stepLatestTsMs;
 
@@ -591,7 +607,9 @@ export function summarizeConversationDb(conv) {
           botId: parsed.botId || '',
         });
       }
-    } catch { /* table missing */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) dbReadFailed = true;
+    }
 
     for (const cm of compactionMetas) {
       if (forkStepIndex !== null && cm.stepIdx <= forkStepIndex) continue;
@@ -612,7 +630,8 @@ export function summarizeConversationDb(conv) {
       });
     }
   } catch {
-    /* db unreadable */
+    /* db unreadable / transiently locked */
+    dbReadFailed = true;
   } finally {
     try { db?.close(); } catch { /* ignore */ }
   }
@@ -624,6 +643,7 @@ export function summarizeConversationDb(conv) {
     id: conv.id,
     source: resolvedSource,
     key: `${conv.key}|${conv.annoKey}`,
+    ...(dbReadFailed ? { readFailed: true } : {}),
     updatedMs: conv.updatedMs,
     stepLatestTsMs,
     latestTsMs: latestTsMs || conv.updatedMs,
@@ -672,8 +692,14 @@ function scheduleBgSummaryWarm() {
       const cacheKey = `${conv.key}|${conv.annoKey}`;
       const existing = convSummaryCache.get(id);
       if (!existing || existing.key !== cacheKey) {
-        convSummaryCache.set(id, summarizeConversationDb(conv));
-        bgSummaryWarmSeq += 1;
+        const sum = summarizeConversationDb(conv);
+        if (!sum.readFailed) {
+          convSummaryCache.set(id, sum);
+          failedConvBackoff.delete(id);
+          bgSummaryWarmSeq += 1;
+        } else {
+          failedConvBackoff.set(id, { key: cacheKey, retryAfterMs: Date.now() + FAILED_CONV_BACKOFF_MS });
+        }
       }
       processed += 1;
       if (processed >= 8) break;
@@ -707,15 +733,41 @@ export function getConversationGraph(
   const byId = new Map<string, any>();
   const convById = new Map<string, any>(conversations.map((c) => [c.id, c]));
 
+  // Prune deleted conversations from in-memory caches so long-running processes stay bounded.
+  if (convSummaryCache.size > conversations.length + 32) {
+    for (const id of convSummaryCache.keys()) {
+      if (!convById.has(id)) convSummaryCache.delete(id);
+    }
+    for (const id of pendingBgSummaries.keys()) {
+      if (!convById.has(id)) pendingBgSummaries.delete(id);
+    }
+    for (const id of failedConvBackoff.keys()) {
+      if (!convById.has(id)) failedConvBackoff.delete(id);
+    }
+  }
+
+  const nowMs = Date.now();
+  const isBackingOff = (id: string, cacheKey: string): boolean => {
+    const entry = failedConvBackoff.get(id);
+    return Boolean(entry && entry.key === cacheKey && nowMs < entry.retryAfterMs);
+  };
+
   const ensureSynced = (conv) => {
     const cacheKey = `${conv.key}|${conv.annoKey}`;
-    let sum = convSummaryCache.get(conv.id);
-    if (!sum || sum.key !== cacheKey) {
-      sum = summarizeConversationDb(conv);
-      convSummaryCache.set(conv.id, sum);
-      pendingBgSummaries.delete(conv.id);
+    const existing = convSummaryCache.get(conv.id);
+    if (existing && existing.key === cacheKey) return existing;
+    if (isBackingOff(conv.id, cacheKey) && existing) {
+      return existing;
     }
-    return sum;
+    const sum = summarizeConversationDb(conv);
+    pendingBgSummaries.delete(conv.id);
+    if (!sum.readFailed) {
+      convSummaryCache.set(conv.id, sum);
+      failedConvBackoff.delete(conv.id);
+      return sum;
+    }
+    failedConvBackoff.set(conv.id, { key: cacheKey, retryAfterMs: Date.now() + FAILED_CONV_BACKOFF_MS });
+    return existing || sum;
   };
 
   for (let i = 0; i < conversations.length; i++) {
@@ -732,7 +784,9 @@ export function getConversationGraph(
       summaries.push(sum);
       byId.set(conv.id, sum);
     } else {
-      pendingBgSummaries.set(conv.id, conv);
+      if (!isBackingOff(conv.id, cacheKey)) {
+        pendingBgSummaries.set(conv.id, conv);
+      }
       if (cached) {
         summaries.push(cached);
         byId.set(conv.id, cached);

@@ -712,10 +712,38 @@ export async function fetchLiveActiveStep(
   return p;
 }
 
-async function refreshUserStatus(forceRefresh = false) {
-  if (!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN) {
-    quotaCache.data = { available: false, reason: 'no_ls_env' };
-    quotaCache.fetchedAtMs = Date.now();
+export const ACCOUNT_PROBE_COOLDOWN_MS = 15_000;
+
+export function accountIdentitySig(data: any): string {
+  if (!data?.available) return '';
+  const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+  const tierId = typeof data.tierId === 'string' ? data.tierId.trim().toLowerCase() : '';
+  const tierName = typeof data.tierName === 'string' ? data.tierName.trim().toLowerCase() : '';
+  return email || tierId || tierName ? `${email}|${tierId}|${tierName}` : '';
+}
+
+let lastAccountProbeAtMs = 0;
+let accountProbeInFlight: Promise<boolean> | null = null;
+let quotaRefreshSeq = 0;
+let quotaCommittedSeq = 0;
+let summaryRetryAfterMs = 0;
+const SUMMARY_TIMEOUT_BACKOFF_MS = 30_000;
+
+export function resetAccountProbeStateForTests() {
+  lastAccountProbeAtMs = 0;
+  accountProbeInFlight = null;
+  quotaRefreshSeq = 0;
+  quotaCommittedSeq = 0;
+  summaryRetryAfterMs = 0;
+}
+
+async function refreshUserStatus(forceRefresh = false, rpcFn: typeof postLsRpc = postLsRpc, reqSeq = ++quotaRefreshSeq) {
+  if (rpcFn === postLsRpc && (!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN)) {
+    if (reqSeq >= quotaCommittedSeq) {
+      quotaCommittedSeq = reqSeq;
+      quotaCache.data = { available: false, reason: 'no_ls_env' };
+      quotaCache.fetchedAtMs = Date.now();
+    }
     return quotaCache.data;
   }
   try {
@@ -723,8 +751,8 @@ async function refreshUserStatus(forceRefresh = false) {
     const summaryPayload = forceRefresh ? { forceRefresh: true } : {};
     const summaryTimeoutMs = forceRefresh ? 3500 : 2200;
     const [statusRes, summaryRes] = await Promise.allSettled([
-      postLsRpc('GetUserStatus', { metadata: { ideName: 'antigravity' } }, 1500),
-      postLsRpc('RetrieveUserQuotaSummary', summaryPayload, summaryTimeoutMs),
+      rpcFn('GetUserStatus', { metadata: { ideName: 'antigravity' } }, 1500),
+      rpcFn('RetrieveUserQuotaSummary', summaryPayload, summaryTimeoutMs),
     ]);
     const fetchedAtMs = Date.now();
 
@@ -745,15 +773,26 @@ async function refreshUserStatus(forceRefresh = false) {
         || (summaryRes.status === 'rejected' && summaryRes.reason?.message)
         || statusNorm.reason
         || 'rpc_error';
-      quotaCache.data = {
-        ...(quotaCache.data?.available ? quotaCache.data : { available: false }),
-        stale: !!quotaCache.data?.available,
-        reason: errMsg,
-        fetchedAtMs: Date.now(),
-      };
-      quotaCache.fetchedAtMs = Date.now();
+      if (reqSeq >= quotaCommittedSeq) {
+        quotaCommittedSeq = reqSeq;
+        quotaCache.data = {
+          ...(quotaCache.data?.available ? quotaCache.data : { available: false }),
+          stale: !!quotaCache.data?.available,
+          reason: errMsg,
+          fetchedAtMs: Date.now(),
+        };
+        quotaCache.fetchedAtMs = Date.now();
+      }
       return quotaCache.data;
     }
+
+    if (reqSeq < quotaCommittedSeq) {
+      return quotaCache.data;
+    }
+
+    const prevSig = accountIdentitySig(quotaCache.data);
+    const nextSig = statusNorm.available ? accountIdentitySig(statusNorm) : prevSig;
+    const sameAccount = !prevSig || !nextSig || prevSig === nextSig;
 
     const base: any = statusNorm.available
       ? statusNorm
@@ -770,8 +809,9 @@ async function refreshUserStatus(forceRefresh = false) {
         };
 
     // Never downgrade a previously fetched 2-window 'summary' snapshot to GetUserStatus's stale
-    // 5h-only cached quotaInfo when RetrieveUserQuotaSummary transiently times out!
-    if (!summaryPools.length && quotaCache.data?.source === 'summary' && quotaCache.data?.pools?.length) {
+    // 5h-only cached quotaInfo when RetrieveUserQuotaSummary transiently times out —
+    // EXCEPT when the account/tier switched, in which case old-account pools must never bleed over!
+    if (sameAccount && !summaryPools.length && quotaCache.data?.source === 'summary' && quotaCache.data?.pools?.length) {
       const preserved = {
         ...quotaCache.data,
         name: base.name || quotaCache.data.name,
@@ -784,7 +824,10 @@ async function refreshUserStatus(forceRefresh = false) {
         stale: true,
         summaryReason,
       };
+      quotaCommittedSeq = reqSeq;
       quotaCache.data = preserved;
+      quotaCache.updatedSeq += 1;
+      summaryRetryAfterMs = fetchedAtMs + SUMMARY_TIMEOUT_BACKOFF_MS;
       return preserved;
     }
 
@@ -802,25 +845,99 @@ async function refreshUserStatus(forceRefresh = false) {
       fetchedAtMs,
     };
 
+    quotaCommittedSeq = reqSeq;
     quotaCache.data = merged;
-    quotaCache.fetchedAtMs = fetchedAtMs;
+    // If summary RPC timed out (e.g. right after account switch), only hold the 5h-only fallback
+    // for 30s instead of locking out 2-window summary recovery for the full 5-minute TTL.
+    quotaCache.fetchedAtMs = summaryPools.length ? fetchedAtMs : Math.max(1, fetchedAtMs - QUOTA_TTL_MS + SUMMARY_TIMEOUT_BACKOFF_MS);
     quotaCache.updatedSeq += 1;
+    lastAccountProbeAtMs = fetchedAtMs;
+    summaryRetryAfterMs = summaryPools.length ? 0 : fetchedAtMs + SUMMARY_TIMEOUT_BACKOFF_MS;
     return merged;
   } catch (err: any) {
-    quotaCache.data = {
-      ...(quotaCache.data?.available ? quotaCache.data : { available: false }),
-      stale: !!quotaCache.data?.available,
-      reason: err?.message || 'rpc_error',
-      fetchedAtMs: Date.now(),
-    };
-    quotaCache.fetchedAtMs = Date.now();
+    if (reqSeq >= quotaCommittedSeq) {
+      quotaCommittedSeq = reqSeq;
+      quotaCache.data = {
+        ...(quotaCache.data?.available ? quotaCache.data : { available: false }),
+        stale: !!quotaCache.data?.available,
+        reason: err?.message || 'rpc_error',
+        fetchedAtMs: Date.now(),
+      };
+      quotaCache.fetchedAtMs = Date.now();
+    }
     return quotaCache.data;
   }
 }
 
-export async function getUserStatusCached(waitIfCold = true, force = false) {
+/**
+ * Lightweight local `GetUserStatus` identity probe to detect account switches or tier changes
+ * without waiting for the 5-minute `QUOTA_TTL_MS` cache or hitting `RetrieveUserQuotaSummary`.
+ * Only triggers a full forced quota refresh when `email` / `tierId` / `tierName` actually changes.
+ */
+export async function probeAccountSwitchIfNeeded(opts: {
+  cooldownMs?: number;
+  waitForRefresh?: boolean;
+  rpcFn?: typeof postLsRpc;
+} = {}): Promise<boolean> {
+  const rpcFn = opts.rpcFn || postLsRpc;
+  if (rpcFn === postLsRpc && (!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN)) {
+    return false;
+  }
+  if (!quotaCache.fetchedAtMs || quotaCache.inFlight) {
+    return false;
+  }
+  const prevSig = accountIdentitySig(quotaCache.data);
+
+  const cooldownMs = opts.cooldownMs ?? ACCOUNT_PROBE_COOLDOWN_MS;
   const now = Date.now();
-  if (!force && now - quotaCache.fetchedAtMs < QUOTA_TTL_MS && quotaCache.fetchedAtMs > 0) {
+  if (accountProbeInFlight) return accountProbeInFlight;
+  if (now - Math.max(quotaCache.fetchedAtMs, lastAccountProbeAtMs) < cooldownMs) {
+    return false;
+  }
+
+  lastAccountProbeAtMs = now;
+  const run = async (): Promise<boolean> => {
+    try {
+      const res = await rpcFn('GetUserStatus', { metadata: { ideName: 'antigravity' } }, 1000);
+      const nextNorm = normalizeUserStatus(res);
+      if (!nextNorm.available) return false;
+      const nextSig = accountIdentitySig(nextNorm);
+      if (!nextSig || nextSig === prevSig) return false;
+
+      // Account or subscription tier changed (or user just signed in) — immediately force-refresh quota summary.
+      await getUserStatusCached(Boolean(opts.waitForRefresh), true, { rpcFn });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      accountProbeInFlight = null;
+    }
+  };
+  accountProbeInFlight = run();
+  return accountProbeInFlight;
+}
+
+export async function getUserStatusCached(
+  waitIfCold = true,
+  force = false,
+  opts: { probeAccountSwitch?: boolean; probeCooldownMs?: number; rpcFn?: typeof postLsRpc } = {},
+) {
+  const rpcFn = opts.rpcFn || postLsRpc;
+  const now = Date.now();
+  const withinTtl = quotaCache.fetchedAtMs > 0 && now - quotaCache.fetchedAtMs < QUOTA_TTL_MS;
+  const withinTimeoutBackoff = summaryRetryAfterMs > 0 && now < summaryRetryAfterMs && Boolean(quotaCache.data?.pools?.length);
+  if (!force && (withinTtl || withinTimeoutBackoff)) {
+    if (opts.probeAccountSwitch) {
+      const probe = probeAccountSwitchIfNeeded({
+        cooldownMs: opts.probeCooldownMs,
+        waitForRefresh: true,
+        rpcFn,
+      });
+      await Promise.race([
+        probe,
+        new Promise((r) => setTimeout(r, 1200)),
+      ]);
+    }
     return quotaCache.data;
   }
   // Cold boot uses LS cache for instant first paint (summaryFresh=false); periodic 5-min TTL
@@ -828,11 +945,15 @@ export async function getUserStatusCached(waitIfCold = true, force = false) {
   // aligns with server quota state instead of returning a minutes-old LS cache.
   const shouldForceRpc = Boolean(force || quotaCache.fetchedAtMs > 0);
   if (!quotaCache.inFlight || (shouldForceRpc && !quotaCache.inFlightForce)) {
+    const reqSeq = ++quotaRefreshSeq;
     quotaCache.inFlightForce = shouldForceRpc;
-    quotaCache.inFlight = refreshUserStatus(shouldForceRpc).finally(() => {
-      quotaCache.inFlight = null;
-      quotaCache.inFlightForce = false;
+    const myPromise = refreshUserStatus(shouldForceRpc, rpcFn, reqSeq).finally(() => {
+      if (quotaCache.inFlight === myPromise) {
+        quotaCache.inFlight = null;
+        quotaCache.inFlightForce = false;
+      }
     });
+    quotaCache.inFlight = myPromise;
   }
   if (force || waitIfCold || !quotaCache.fetchedAtMs) {
     await Promise.race([

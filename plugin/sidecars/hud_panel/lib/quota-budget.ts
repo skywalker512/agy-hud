@@ -2,9 +2,9 @@
  * Quota budget estimation, legacy calibration store, window runway forecasting,
  * and per-conversation / per-call quota usage decoration.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { resolveQuotaCalibrationPath, resolveQuotaFitPath } from './constants.ts';
+import { resolveQuotaCalibrationPath, resolveQuotaFitPath, writeJsonAtomic } from './constants.ts';
 import { poolKeyForGroupLabel } from './pricing.ts';
 import {
   buildAccountTierKey,
@@ -105,12 +105,7 @@ function loadQuotaCalibration(calPath: string): CalibrationStore {
 
 function saveQuotaCalibration(calPath, store) {
   if (!calPath) return;
-  try {
-    mkdirSync(dirname(calPath), { recursive: true });
-    writeFileSync(calPath, JSON.stringify(store, null, 2), 'utf-8');
-  } catch {
-    /* ignore non-fatal calibration write errors */
-  }
+  writeJsonAtomic(calPath, store, true);
 }
 
 function blendPriorWithSpend(priorUSD, spentUSD, u, pricedRatio) {

@@ -17,8 +17,27 @@ export interface DailyHeatmapDay {
   cachedTokens: number;
 }
 
+let lastHistorySig = '';
+let lastHistoryResult: any = null;
+
+function buildGraphHistorySig(graph: any, todayKey: string): string {
+  const summaries = Array.isArray(graph?.summaries) ? graph.summaries : [];
+  const sc = graph?.sourceCounts;
+  const scSig = sc ? `${sc.app || 0},${sc.cli || 0},${sc.ide || 0}` : '';
+  let acc = `${todayKey}|${graph?.indexing ? 1 : 0}|${graph?.totalDbFiles || 0}|${scSig}|${summaries.length}`;
+  for (let i = 0; i < summaries.length; i++) {
+    const s = summaries[i];
+    acc += `|${s.id || i}:${s.key || ''}:${s.calls || 0}:${s.costUSD || 0}:${s.outputTokens || 0}`;
+  }
+  return acc;
+}
+
 export function buildAccountHistory(graph, nowMs = Date.now()) {
   const todayKey = localDayKey(nowMs);
+  const sig = buildGraphHistorySig(graph, todayKey);
+  if (lastHistoryResult && lastHistorySig === sig) {
+    return lastHistoryResult;
+  }
   const monthPrefix = todayKey.slice(0, 7);
   let totalCalls = 0;
   let totalOutput = 0;
@@ -139,7 +158,7 @@ export function buildAccountHistory(graph, nowMs = Date.now()) {
     }
   }
 
-  return {
+  const result = {
     dbCount: graph.totalDbFiles || graph.summaries.length,
     dbCountBySource: graph.sourceCounts || indexedBySource,
     indexedCount: graph.summaries.length,
@@ -172,4 +191,7 @@ export function buildAccountHistory(graph, nowMs = Date.now()) {
       days52: heatmapDays52,
     },
   };
+  lastHistorySig = sig;
+  lastHistoryResult = result;
+  return result;
 }

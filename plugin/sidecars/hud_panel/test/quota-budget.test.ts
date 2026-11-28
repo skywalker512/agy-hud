@@ -10,7 +10,13 @@ import {
   attachTelemetryQuotaPredictions,
   buildAccountHistory,
 } from '../server.ts';
-import { normalizeUserStatus } from '../lib/ls-client.ts';
+import {
+  getUserStatusCached,
+  normalizeUserStatus,
+  probeAccountSwitchIfNeeded,
+  quotaCache,
+  resetAccountProbeStateForTests,
+} from '../lib/ls-client.ts';
 import { resolveAccountTierMeta } from '../lib/quota-budget.ts';
 
 test('attachQuotaBudgetEstimates supports low-sample cold start, Bayesian prior smoothing across resets, and unpriced pollution guard', () => {
@@ -1250,4 +1256,96 @@ test('normalizeUserStatus preserves tierId and resolveAccountTierMeta classifies
   const pro = resolveAccountTierMeta({ tierName: 'Google AI Pro', tierId: 'g1-pro-tier' }, [emp5xPool]);
   assert.equal(pro.multiplier, null);
   assert.equal(pro.displayLabel, 'Google AI Pro');
+});
+
+test('getUserStatusCached probes lightweight GetUserStatus to detect account/tier switches immediately without bypassing 5m TTL for unchanged accounts', async () => {
+  const prevCache = { ...quotaCache };
+  try {
+    quotaCache.data = { available: false, reason: 'init' };
+    quotaCache.fetchedAtMs = 0;
+    quotaCache.updatedSeq = 0;
+    quotaCache.inFlight = null;
+    quotaCache.inFlightForce = false;
+    resetAccountProbeStateForTests();
+
+    let currentEmail = 'ultra5x@example.com';
+    let currentTierId = 'g1-ultra-lite-tier';
+    let currentRem5h = 0.90;
+    let failSummary = false;
+    const rpcCalls: { method: string; payload: any }[] = [];
+
+    const mockRpc = async (method: string, payload: any) => {
+      rpcCalls.push({ method, payload });
+      if (method === 'GetUserStatus') {
+        return {
+          userStatus: {
+            name: 'User',
+            email: currentEmail,
+            planStatus: { planInfo: { planName: 'Pro', teamsTier: 'TEAMS_TIER_PRO' } },
+            userTier: { id: currentTierId, name: 'Google AI Ultra' },
+            cascadeModelConfigData: { clientModelConfigs: [] },
+          },
+        };
+      }
+      if (method === 'RetrieveUserQuotaSummary') {
+        if (failSummary) throw new Error('summary_timeout');
+        return {
+          response: {
+            groups: [{
+              displayName: 'Gemini Models',
+              buckets: [
+                { window: '5h', remainingFraction: currentRem5h, resetTime: new Date(Date.now() + 3_600_000).toISOString() },
+                { window: 'weekly', remainingFraction: 0.95, resetTime: new Date(Date.now() + 86_400_000).toISOString() },
+              ],
+            }],
+          },
+        };
+      }
+      throw new Error(`unexpected method ${method}`);
+    };
+
+    // 1. Cold boot populates 5x account
+    const first = await getUserStatusCached(true, false, { rpcFn: mockRpc as any });
+    assert.equal(first.email, 'ultra5x@example.com');
+    assert.equal(first.tierId, 'g1-ultra-lite-tier');
+    assert.equal(first.pools[0].windows[0].remainingPct, 90);
+    assert.equal(rpcCalls.filter((c) => c.method === 'RetrieveUserQuotaSummary').length, 1);
+
+    // 2. Same account within 5m TTL with cooldown=0: probes GetUserStatus ONLY, does NOT call RetrieveUserQuotaSummary
+    rpcCalls.length = 0;
+    const same = await getUserStatusCached(true, false, { probeAccountSwitch: true, probeCooldownMs: 0, rpcFn: mockRpc as any });
+    assert.equal(same.email, 'ultra5x@example.com');
+    assert.equal(rpcCalls.filter((c) => c.method === 'GetUserStatus').length, 1);
+    assert.equal(rpcCalls.filter((c) => c.method === 'RetrieveUserQuotaSummary').length, 0);
+
+    // 3. Switch to 20x account while still well inside 5m TTL -> detected immediately and force-refreshes summary!
+    rpcCalls.length = 0;
+    currentEmail = 'ultra20x@example.com';
+    currentTierId = 'g1-ultra-tier';
+    currentRem5h = 0.99;
+    const switched = await getUserStatusCached(true, false, { probeAccountSwitch: true, probeCooldownMs: 0, rpcFn: mockRpc as any });
+    assert.equal(switched.email, 'ultra20x@example.com');
+    assert.equal(switched.tierId, 'g1-ultra-tier');
+    assert.equal(switched.pools[0].windows[0].remainingPct, 99);
+    const summaryHits = rpcCalls.filter((c) => c.method === 'RetrieveUserQuotaSummary');
+    assert.equal(summaryHits.length, 1);
+    assert.equal(summaryHits[0].payload?.forceRefresh, true);
+
+    // 4. Cross-account guard: if summary RPC fails right after another account switch, old account pools MUST NOT bleed over!
+    currentEmail = 'third@example.com';
+    currentTierId = 'g1-ultra-lite-tier';
+    failSummary = true;
+    const changed = await probeAccountSwitchIfNeeded({ cooldownMs: 0, waitForRefresh: true, rpcFn: mockRpc as any });
+    assert.equal(changed, true);
+    assert.equal(quotaCache.data.email, 'third@example.com');
+    assert.equal(quotaCache.data.tierId, 'g1-ultra-lite-tier');
+    assert.equal(quotaCache.data.pools.length, 0, 'old account 2-window summary pools must not be preserved across account switch');
+  } finally {
+    quotaCache.data = prevCache.data;
+    quotaCache.fetchedAtMs = prevCache.fetchedAtMs;
+    quotaCache.updatedSeq = prevCache.updatedSeq;
+    quotaCache.inFlight = prevCache.inFlight;
+    quotaCache.inFlightForce = prevCache.inFlightForce;
+    resetAccountProbeStateForTests();
+  }
 });

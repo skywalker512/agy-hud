@@ -55,7 +55,7 @@ export async function buildInspectReport(
         annotationsDir: join(baseAppDataDir, 'annotations'),
         source: inferAppDataSource(baseAppDataDir),
       }]
-    : resolveAllAppDataDirs(baseAppDataDir);
+    : resolveAllAppDataDirs(baseAppDataDir, { syncProcessScan: true });
 
   const conversations = listConversations(appDataRoots, '', 0);
   const explicitConvId =

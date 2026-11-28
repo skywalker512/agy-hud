@@ -6,9 +6,8 @@
  * re-exporting its public symbols for backwards compatibility.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { localDayKey, resolveQuotaFitPath, statSafe } from './constants.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { localDayKey, resolveQuotaFitPath, statSafe, writeJsonAtomic } from './constants.ts';
 import { getCurrentPricingSig, poolKeyForGroupLabel, resolveModelPricing } from './pricing.ts';
 import {
   FAMILY_CLASSIFIER_VERSION,
@@ -456,13 +455,9 @@ function reconcileStoreOnLoad(fitPath: string, store: QuotaFitStore) {
 
 function saveQuotaFitStore(fitPath, store) {
   if (!fitPath) return;
-  try {
-    mkdirSync(dirname(fitPath), { recursive: true });
-    writeFileSync(fitPath, JSON.stringify(store, null, 2), 'utf-8');
+  if (writeJsonAtomic(fitPath, store, true)) {
     const st = statSafe(fitPath);
     fitStoreMemCache.set(fitPath, { store, mtimeMs: st.mtimeMs, size: st.size });
-  } catch {
-    /* ignore non-fatal write errors */
   }
 }
 

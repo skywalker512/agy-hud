@@ -181,10 +181,37 @@ const CTX_BAND_ORDER: readonly GeminiLocalCtxBucket['key'][] = ['<50k', '50k-100
  * Compute the user's own 7-day local baseline per Gemini family from graph summaries,
  * stratified into high-cache-hit vs cold-prefill AND 4 prompt context size bands (<50k..>=200k).
  */
+let lastBaselinesSig = '';
+let lastBaselinesResult: Record<string, GeminiLocalBaseline> | null = null;
+
+function buildBaselinesSig(summaries: any[], nowMs: number): string {
+  const bucket30s = Math.floor(nowMs / 30_000);
+  const len = Array.isArray(summaries) ? summaries.length : 0;
+  let totalCalls = 0;
+  let latestTs = 0;
+  let keyAcc = '';
+  for (let i = 0; i < len; i++) {
+    const s = summaries[i];
+    const rc = Array.isArray(s?.recentCalls) ? s.recentCalls : [];
+    totalCalls += rc.length;
+    if (rc.length > 0) {
+      const last = rc[rc.length - 1];
+      const ts = Number(last?.ts || 0);
+      if (ts > latestTs) latestTs = ts;
+      keyAcc += `|${s.id || i}:${s.key || ''}:${rc.length}:${ts}`;
+    }
+  }
+  return `${bucket30s}|${len}|${totalCalls}|${latestTs}${keyAcc}`;
+}
+
 export function computeLocalGeminiBaselines(
   summaries: any[],
   nowMs = Date.now(),
 ): Record<string, GeminiLocalBaseline> {
+  const sig = buildBaselinesSig(summaries, nowMs);
+  if (lastBaselinesResult && lastBaselinesSig === sig) {
+    return lastBaselinesResult;
+  }
   const cutoff7d = nowMs - LOCAL_BASELINE_DAYS * 86_400_000;
   const cutoff24h = nowMs - 86_400_000;
   const cutoff30m = nowMs - 30 * 60_000;
@@ -417,6 +444,8 @@ export function computeLocalGeminiBaselines(
       daily7dMatched: mapDaily(b.byDayMatched),
     };
   }
+  lastBaselinesSig = sig;
+  lastBaselinesResult = out;
   return out;
 }
 

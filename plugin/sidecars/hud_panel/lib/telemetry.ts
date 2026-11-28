@@ -171,7 +171,7 @@ function refreshGlobalModelCatalog(conversations, force = false) {
   for (const conv of conversations.slice(0, 15)) {
     let db;
     try {
-      db = new DatabaseSync(conv.dbPath, { readOnly: true });
+      db = new DatabaseSync(conv.dbPath, { readOnly: true, timeout: 1000 });
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 12').all();
       for (const row of rows) {
         const parsed = parseGenRow(row.idx, row.data);
@@ -218,7 +218,7 @@ function resolveEnumModel(modelEnum, localEnumMap, conversations) {
 export function readTelemetry(dbPath: string, conversations: any[] = [], fallbackTsMs = 0) {
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
     const gmRows: any[] = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
     const stepRows: any[] = db.prepare(
       'SELECT idx, step_type, status, metadata, CASE WHEN step_type IN (14, 15, 23) OR status IN (1, 2) THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'

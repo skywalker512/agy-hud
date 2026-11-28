@@ -264,12 +264,29 @@ function tryBuildUiIfInSourceRepo(sourceDir, { allowBuild = true, logger = conso
   }
 
   logger.warn?.(`Pre-built UI bundle missing (${missingUi.join(', ')}). Attempting to build from ${webDir}...`);
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const runNpm = (args, timeout) => {
+    if (process.platform === 'win32') {
+      const npmExecPath = process.env.npm_execpath;
+      if (npmExecPath && existsSync(npmExecPath)) {
+        execFileSync(process.execPath, [npmExecPath, ...args], { stdio: 'inherit', timeout });
+        return;
+      }
+      const quoteWin = (s) => (/\s/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s);
+      const cmdLine = `npm.cmd ${args.map(quoteWin).join(' ')}`;
+      execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
+        stdio: 'inherit',
+        timeout,
+        windowsVerbatimArguments: true,
+      });
+      return;
+    }
+    execFileSync('npm', args, { stdio: 'inherit', timeout });
+  };
   try {
     if (!existsSync(join(repoRoot, 'node_modules')) && !existsSync(join(webDir, 'node_modules'))) {
-      execFileSync(npmCmd, ['--prefix', repoRoot, 'install'], { stdio: 'inherit', timeout: 180_000 });
+      runNpm(['--prefix', repoRoot, 'install'], 180_000);
     }
-    execFileSync(npmCmd, ['--prefix', webDir, 'run', 'build'], { stdio: 'inherit', timeout: 120_000 });
+    runNpm(['--prefix', webDir, 'run', 'build'], 120_000);
   } catch (err) {
     return {
       ok: false,

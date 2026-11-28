@@ -145,7 +145,10 @@ export class TraceRecorder {
       lsSummaries,
       prevAutoTargetId: this.prevAutoTargetId,
     });
-    if (!this.explicitConvId && target?.id) {
+    if (!target) {
+      return { written: false, targetId: this.explicitConvId, anomalies: [] };
+    }
+    if (!this.explicitConvId && target.id) {
       this.prevAutoTargetId = target.id;
     }
     this.stats.targetConvIds.add(target.id);

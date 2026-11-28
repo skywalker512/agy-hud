@@ -550,6 +550,9 @@ export default {
     }
 
     if (url.pathname === '/v1/health') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return Response.json({ error: 'Method Not Allowed' }, { status: 405, headers: { ...CORS_HEADERS, Allow: 'GET, HEAD, OPTIONS' } });
+      }
       const cache = caches.default;
       const cacheKey = buildCanonicalCacheKey(url);
       const cached = await cache.match(cacheKey);
@@ -585,10 +588,20 @@ export default {
         return Response.json({ error: 'Unauthorized' }, { status: 401, headers: CORS_HEADERS });
       }
       const snap = await collectAndStore(env);
+      const cache = caches.default;
+      ctx.waitUntil(
+        Promise.all([
+          cache.delete(buildCanonicalCacheKey(new URL('/v1/pulse.json', url.origin))),
+          cache.delete(buildCanonicalCacheKey(new URL('/v1/health', url.origin))),
+        ]),
+      );
       return Response.json({ ok: true, fetchedAtMs: snap.fetchedAtMs }, { headers: CORS_HEADERS });
     }
 
     if (url.pathname === '/v1/pulse.json') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return Response.json({ error: 'Method Not Allowed' }, { status: 405, headers: { ...CORS_HEADERS, Allow: 'GET, HEAD, OPTIONS' } });
+      }
       const cache = caches.default;
       const cacheKey = buildCanonicalCacheKey(url);
       const ifNoneMatch = request.headers.get('If-None-Match');
