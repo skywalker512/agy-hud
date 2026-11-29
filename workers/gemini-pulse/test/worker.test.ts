@@ -206,6 +206,22 @@ test('h.512.pub short-link serves install.sh to curl, install.ps1 to PowerShell,
     { kind: 'doc', doc: 'agents' },
   );
 
+  assert.deepEqual(
+    classifyInstallerRoute(new URL('https://h.512.pub/u'), 'curl/8.7.1'),
+    { kind: 'script', script: 'uninstall-sh', uaDependent: true },
+  );
+  assert.deepEqual(
+    classifyInstallerRoute(
+      new URL('https://h.512.pub/u'),
+      'Mozilla/5.0 (Windows NT; Windows NT 10.0) WindowsPowerShell/5.1.22621',
+    ),
+    { kind: 'script', script: 'uninstall-ps1', uaDependent: true },
+  );
+  assert.deepEqual(
+    classifyInstallerRoute(new URL('https://agy-hud.512.pub/uninstall.ps1'), 'Mozilla/5.0 Chrome/131.0'),
+    { kind: 'script', script: 'uninstall-ps1', uaDependent: false },
+  );
+
   const fakeEnv = {
     GEMINI_PULSE_KV: {} as any,
     ASSETS: {
@@ -213,6 +229,8 @@ test('h.512.pub short-link serves install.sh to curl, install.ps1 to PowerShell,
         const p = new URL(req.url).pathname;
         if (p === '/install.sh') return new Response('#!/bin/sh\necho ok\n', { status: 200 });
         if (p === '/install.ps1') return new Response('Write-Host "ok"\n', { status: 200 });
+        if (p === '/uninstall.sh') return new Response('#!/bin/sh\necho uninstall\n', { status: 200 });
+        if (p === '/uninstall.ps1') return new Response('Write-Host "uninstall"\n', { status: 200 });
         if (p === '/AGENTS.md') return new Response('# AGY-HUD — AI Agent Guide\n', { status: 200 });
         return new Response('<html>site</html>', { status: 200 });
       },
@@ -278,4 +296,26 @@ test('h.512.pub short-link serves install.sh to curl, install.ps1 to PowerShell,
   assert.equal(agentRes.status, 200);
   assert.equal(agentRes.headers.get('Content-Type'), 'text/markdown; charset=utf-8');
   assert.match(await agentRes.text(), /^# AGY-HUD — AI Agent Guide/);
+
+  // /u serves uninstall.sh to curl and uninstall.ps1 to PowerShell
+  const uninstallShRes = await worker.fetch(
+    new Request('https://h.512.pub/u', { headers: { 'User-Agent': 'curl/8.7.1' } }),
+    fakeEnv,
+    fakeCtx,
+  );
+  assert.equal(uninstallShRes.status, 200);
+  assert.equal(uninstallShRes.headers.get('Vary'), 'User-Agent');
+  assert.equal(uninstallShRes.headers.get('Cache-Control'), 'no-store');
+  assert.match(await uninstallShRes.text(), /echo uninstall/);
+
+  const uninstallPsRes = await worker.fetch(
+    new Request('https://h.512.pub/u', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0) PowerShell/7.4.6' },
+    }),
+    fakeEnv,
+    fakeCtx,
+  );
+  assert.equal(uninstallPsRes.status, 200);
+  assert.equal(uninstallPsRes.headers.get('Vary'), 'User-Agent');
+  assert.match(await uninstallPsRes.text(), /Write-Host "uninstall"/);
 });

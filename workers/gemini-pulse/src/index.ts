@@ -41,8 +41,10 @@ const GITHUB_RAW_SCRIPT_BASE = `${GITHUB_RAW_BASE}/scripts`;
 const POWERSHELL_UA_RE = /\b(?:WindowsPowerShell|PowerShell)\//i;
 const UNIX_CLI_UA_RE = /^(?:curl|wget|fetch|libfetch|httpie|xh|aria2|python-urllib|python-requests|go-http-client)\b/i;
 
+export type InstallerScriptKind = 'sh' | 'ps1' | 'uninstall-sh' | 'uninstall-ps1';
+
 export type ShortLinkAction =
-  | { kind: 'script'; script: 'sh' | 'ps1'; uaDependent: boolean }
+  | { kind: 'script'; script: InstallerScriptKind; uaDependent: boolean }
   | { kind: 'doc'; doc: 'agents' }
   | { kind: 'redirect'; location: string; uaDependent: boolean }
   | { kind: 'passthrough' };
@@ -56,6 +58,26 @@ export function classifyInstallerRoute(url: URL, userAgent: string): ShortLinkAc
   }
   if (path === '/install.ps1' || path === '/ps1' || path === '/win') {
     return { kind: 'script', script: 'ps1', uaDependent: false };
+  }
+  if (path === '/uninstall.sh' || path === '/u.sh') {
+    return { kind: 'script', script: 'uninstall-sh', uaDependent: false };
+  }
+  if (path === '/uninstall.ps1' || path === '/u.ps1') {
+    return { kind: 'script', script: 'uninstall-ps1', uaDependent: false };
+  }
+  if (path === '/u' || path === '/u/' || path === '/uninstall' || path === '/uninstall/') {
+    const osParam = (url.searchParams.get('os') || '').toLowerCase();
+    if (osParam === 'win' || osParam === 'ps1' || osParam === 'powershell') {
+      return { kind: 'script', script: 'uninstall-ps1', uaDependent: false };
+    }
+    if (osParam === 'sh' || osParam === 'unix' || osParam === 'mac' || osParam === 'linux') {
+      return { kind: 'script', script: 'uninstall-sh', uaDependent: false };
+    }
+    const ua = String(userAgent || '').trim();
+    if (POWERSHELL_UA_RE.test(ua)) {
+      return { kind: 'script', script: 'uninstall-ps1', uaDependent: true };
+    }
+    return { kind: 'script', script: 'uninstall-sh', uaDependent: true };
   }
   if (path === '/agent' || path === '/agents' || path === '/agents.md' || path === '/llms.txt') {
     return { kind: 'doc', doc: 'agents' };
@@ -95,14 +117,21 @@ export function classifyInstallerRoute(url: URL, userAgent: string): ShortLinkAc
   };
 }
 
+const SCRIPT_FILENAMES: Record<InstallerScriptKind, string> = {
+  sh: 'install.sh',
+  ps1: 'install.ps1',
+  'uninstall-sh': 'uninstall.sh',
+  'uninstall-ps1': 'uninstall.ps1',
+};
+
 async function serveInstallerScript(
-  script: 'sh' | 'ps1',
+  script: InstallerScriptKind,
   method: string,
   uaDependent: boolean,
   env: Env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
-  const filename = script === 'ps1' ? 'install.ps1' : 'install.sh';
+  const filename = SCRIPT_FILENAMES[script];
   let bodyText: string | null = null;
 
   if (env.ASSETS) {

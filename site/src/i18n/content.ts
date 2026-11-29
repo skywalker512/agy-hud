@@ -51,6 +51,9 @@ export interface SiteCopy {
     };
     doctorTip: string;
     agentHint: string;
+    uninstallToggle: string;
+    backToInstall: string;
+    uninstallHint: string;
     licenseTip: string;
   };
   highlights: {
@@ -134,6 +137,9 @@ export const COPY: Record<Locale, SiteCopy> = {
       },
       doctorTip: 'Installs strictly into ~/.gemini/config/plugins/agy-hud · Node.js 22.18+ · zero deps',
       agentHint: 'Paste into Antigravity, Claude Code, or Codex — installs and runs --doctor via AGENTS.md',
+      uninstallToggle: 'Uninstall',
+      backToInstall: '← Install',
+      uninstallHint: 'Removes plugin & CLI /statusline cleanly (keeps conversations) · or uninstall in Antigravity Plugins Manager',
       licenseTip: 'MIT License',
     },
     highlights: {
@@ -264,7 +270,7 @@ export const COPY: Record<Locale, SiteCopy> = {
           },
           {
             q: 'How do I update or uninstall?',
-            a: 'Update in one click inside AGY-HUD, or re-run the one-line installer. Uninstall cleanly by deleting ~/.gemini/config/plugins/agy-hud or running node plugin/install.mjs --uninstall.',
+            a: 'Update in one click inside AGY-HUD, or re-run the one-line installer. Uninstall anytime in Antigravity Plugins Manager, or run curl -fsSL https://h.512.pub/u | sh (PowerShell: irm https://h.512.pub/u | iex) to cleanly remove both the plugin and any CLI /statusline entry.',
           },
         ],
       },
@@ -338,6 +344,9 @@ export const COPY: Record<Locale, SiteCopy> = {
       },
       doctorTip: '仅安装至 ~/.gemini/config/plugins/agy-hud · Node.js 22.18+ · 零运行时依赖',
       agentHint: '直接发给 Antigravity / Claude Code / Codex，按仓库 AGENTS.md 自动安装并执行 --doctor 验收',
+      uninstallToggle: '卸载',
+      backToInstall: '← 返回安装',
+      uninstallHint: '自动移除插件与 CLI /statusline 配置（不动对话数据）· 也可在 Antigravity 插件管理器直接卸载',
       licenseTip: 'MIT 开源',
     },
     highlights: {
@@ -468,7 +477,7 @@ export const COPY: Record<Locale, SiteCopy> = {
           },
           {
             q: '如何更新或彻底卸载？',
-            a: '可在插件内点击「立即更新」或重新执行一行安装命令；卸载只需删除 ~/.gemini/config/plugins/agy-hud 目录或运行 node plugin/install.mjs --uninstall。',
+            a: '可在插件内点击「立即更新」或重新执行一行安装命令。随时可在 Antigravity 插件管理器卸载，或执行一行卸载命令 curl -fsSL https://h.512.pub/u | sh（Windows PowerShell：irm https://h.512.pub/u | iex），会自动移除插件并清理 CLI /statusline 配置。',
           },
         ],
       },

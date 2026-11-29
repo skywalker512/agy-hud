@@ -34,8 +34,8 @@ function syncRealHudPlugin(): Plugin {
       syncRealHudBundle();
     },
     async closeBundle() {
-      // Copy canonical installer scripts & AGENTS.md into dist/ so Workers Static Assets can serve h.512.pub at edge
-      for (const scriptFile of ['install.sh', 'install.ps1']) {
+      // Copy canonical installer/uninstaller scripts & AGENTS.md into dist/ so Workers Static Assets can serve h.512.pub at edge
+      for (const scriptFile of ['install.sh', 'install.ps1', 'uninstall.sh', 'uninstall.ps1']) {
         const src = path.join(SCRIPTS_DIR, scriptFile);
         const dst = path.join(DIST_DIR, scriptFile);
         if (fs.existsSync(src)) {
