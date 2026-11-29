@@ -37,12 +37,13 @@ jobs:
       - name: Run sidecar, web, worker, and tools unit tests
         run: npm test
 
-      - name: Build UI bundle and verify committed bundle & demo parity
+      - name: Build UI bundle and verify committed bundle parity
         run: |
           npm run build:ui
           test -z "$(git status --porcelain -- plugin/sidecars/hud_panel/ui/)"
+
+      - name: Build static launch site and verify demo bundle parity
+        run: |
+          npm run build:site
           cmp -s plugin/sidecars/hud_panel/ui/app.js site/public/hud-demo/app.js
           cmp -s plugin/sidecars/hud_panel/ui/styles.css site/public/hud-demo/styles.css
-
-      - name: Build static launch site
-        run: npm run build:site
