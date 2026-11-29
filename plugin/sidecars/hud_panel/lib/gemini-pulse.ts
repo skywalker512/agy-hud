@@ -133,7 +133,7 @@ function readPluginVersion(): string {
   } catch {
     /* fallback below */
   }
-  return '1.2.0';
+  return '1.3.0';
 }
 
 const PLUGIN_VERSION = readPluginVersion();

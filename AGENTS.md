@@ -108,5 +108,6 @@ Once verification passes, report the installed version and path, and let the use
 
 - **Update** (in-app): Open **Quota → Plugin & Updates → Update Now**.
 - **Update** (CLI from repo): `node plugin/install.mjs --update` (or re-run the remote one-liner).
+- **Uninstall** (one-liner, macOS / Linux): `curl -fsSL https://h.512.pub/u | sh` (cleans plugin + CLI `/statusline`; pass `--purge` to also wipe local cache)
+- **Uninstall** (one-liner, Windows PowerShell): `irm https://h.512.pub/u | iex`
 - **Uninstall** (from repo): `node plugin/install.mjs --uninstall-statusline && node plugin/install.mjs --uninstall`
-- **Uninstall** (without repo): remove `~/.gemini/config/plugins/agy-hud` (or `%USERPROFILE%\.gemini\config\plugins\agy-hud` on Windows).

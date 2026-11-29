@@ -46,7 +46,7 @@
   <text x="212" y="88" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="40" font-weight="800" fill="#f8fafc" letter-spacing="1.5">AGY-HUD</text>
 
   <rect x="418" y="61" width="66" height="24" rx="12" fill="#172554" stroke="#3b82f6" stroke-width="1"/>
-  <text x="451" y="77" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="700" fill="#93c5fd">v1.2.0</text>
+  <text x="451" y="77" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="700" fill="#93c5fd">v1.3.0</text>
 
   <text x="214" y="122" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="16" font-weight="500" fill="#94a3b8">
     Native Telemetry Cockpit for Google Antigravity — Speed, Global Pulse, Cache TTL &amp; Swarm

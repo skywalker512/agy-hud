@@ -2,6 +2,36 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.3.0 — Flight Advisor, Context Tax Audit, CLI `/statusline`, Dual-Source Pulse & One-Line Uninstaller
+
+### Added
+
+- **Flight Advisor Bar & Pre-Flight Next-Turn Quote (`lib/advisories.ts`, `lib/cache-ttl.ts`, `FlightAdvisorBar.tsx`, `ContextWindowCard.tsx`, `PulseBar.tsx`)**:
+  - Unified backend + live client advisory engine surfacing 3 high-signal alerts (`quota_wall` with alternative-model runway math, `ttft_attribution`, and `cold_compact` sweet-spot detection with one-click `/compact` command copy).
+  - Pre-flight next-turn cost & 5h quota quote showing warm vs cold prefill pricing and live cold-start multipliers directly in `ContextWindowCard`, `PulseBar`, CLI `--inspect`, and `/statusline`.
+- **Context Tax & Tool Schema Audit (`lib/context-tax.ts`, `ContextWindowCard.tsx`, `SKILL.md`)**:
+  - Audits loaded MCP server and tool schemas across 14-day local sessions, flagging 0-call unused tools with honest cached + cold-start cost estimates inside a collapsible inline drawer and `/agy-hud --context-tax`.
+- **Antigravity CLI `/statusline` & `/agy-hud` Skill (`statusline.ts`, `lib/statusline/*`, `plugin/skills/agy-hud/SKILL.md`)**:
+  - Zero-dependency terminal `/statusline` integration (`node plugin/install.mjs --statusline`) with atomic `0600` `settings.json` management, `--inspect` diagnostics, and a built-in `/agy-hud` agent skill.
+- **Account-Wide Quota Ledger, Ultra 5x/20x Tier Detection & Token Capacity (`lib/quota-budget.ts`, `lib/quota-fitter.ts`, `QuotaPoolsList.tsx`, `SpendGrid.tsx`, `LiveQuotaCard.tsx`)**:
+  - Tracks account-wide multi-device quota usage, mid-window quota resets/rewinds, estimated remaining/full token capacity at empirical cache hit rates, and Ultra 5x/20x tier multipliers.
+- **Side-Q Fork Cold-Start Isolation, Revert Cache Retention & `run_workflow` Child Linking (`lib/telemetry.ts`, `lib/graph.ts`, `CallLogCard.tsx`, `SubagentsCard.tsx`, `SessionRelBar.tsx`)**:
+  - Isolates Side-Q fork cold-starts and tracks revert cache retention across sessions; links `run_workflow` child sessions and surfaces parent tree totals in child/worker breadcrumb views.
+- **Unified 4-Tab IA, Dual-Source Pulse Charts & Short-Link Uninstaller (`TabNav.tsx`, `GlobalTrendView.tsx`, `GeminiPulseCard.tsx`, `scripts/uninstall.{sh,ps1}`, `workers/gemini-pulse/`, `site/`)**:
+  - Promoted `Pulse` to a dedicated 4th tab (`Live · Calls · Quota · Pulse`) with unified OpenRouter + Vercel AI Gateway + local benchmark overlays across both HUD and `/pulse/`.
+  - Added `https://h.512.pub/u` (and `/uninstall`) one-line cross-platform uninstaller (`uninstall.sh` / `uninstall.ps1`) with manifest/symlink guards, automatic CLI `/statusline` cleanup, optional `--purge`, and a website `InstallSwitcher` uninstall toggle alongside `https://h.512.pub/agent`.
+
+### Fixed & Polished
+
+- **Restrained Hover & Tooltip Governance (`FlightAdvisorBar.tsx`, `QuotaPoolsList.tsx`, `QuotaRulesCard.tsx`, `InvocationRow.tsx`, `TrendToolbar.tsx`, `AccountTab.tsx`, `layout.css`)**:
+  - Eliminated overlapping `data-tip` + native `title` double popups, nested parent-child tooltip jumping, and adjacent duplicate tips; added `max-height` clamping on `.hud-tooltip` to prevent long prompts from overflowing the viewport.
+- **Sparkline Endpoint & Narrow-Pane Craft (`HeroSpeedCards.tsx`, `site/`)**:
+  - Moved the Hero GEN TPS sparkline endpoint dot outside the `preserveAspectRatio="none"` SVG so it stays a crisp 1:1 circle at any sidebar width.
+- **Reliability, Security & Concurrency Hardening**:
+  - Hardened quota concurrency, SQLite read resilience, PII stripping, empty-pane/TTFT states, and CI bundle-parity checks.
+
+---
+
 ## v1.2.0 — Gemini Global Pulse, Visual Craft Overhaul, Prompt Cache TTL & Iceberg Insights
 
 ### Added
