@@ -235,10 +235,7 @@ export function AccountTab({
 
           <div className="flex items-center gap-1.5 min-w-0">
             {creditsStr && (
-              <span
-                className="font-hud-mono text-[10.5px] text-hud-muted tabular-nums cursor-help"
-                data-tip={t.creditsRealTip(creditsStr)}
-              >
+              <span className="font-hud-mono text-[10.5px] text-hud-muted tabular-nums">
                 {t.creditsRealMini(creditsStr)}
               </span>
             )}

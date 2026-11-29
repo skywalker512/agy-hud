@@ -69,6 +69,7 @@ function GlobalTrendViewImpl({
   const [showVercel, setShowVercel] = useState<boolean>(true);
   const [splitProviders, setSplitProviders] = useState<boolean>(false);
   const [showLocalOverlay, setShowLocalOverlay] = useState<boolean>(true);
+  const [showLocalInMulti, setShowLocalInMulti] = useState<boolean>(false);
   const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
     focusReq?.family ? [focusReq.family] : null,
   );
@@ -138,17 +139,27 @@ function GlobalTrendViewImpl({
 
   const isRequestedIntraday = range !== '7d';
 
-  const hasAnyLocalCurve = useMemo(() => {
-    if (metric === 'uptime') return false;
-    if (isRequestedIntraday) {
-      return models.some(
-        (m) =>
-          (m.local?.intraday24h?.length || 0) > 0 ||
-          (m.local?.intraday5m2h?.length || 0) > 0,
-      );
-    }
-    return models.some((m) => (m.local?.daily7d?.length || 0) > 0);
-  }, [metric, isRequestedIntraday, models]);
+  const isSingleModel = activeFamilies.length <= 1;
+
+  // Resolve the exact selected model whose local calls can be plotted (mirrors pulse-chart-core.ts)
+  const localOverlayModel = useMemo<GeminiModelGlobalPulse | null>(() => {
+    if (metric === 'uptime') return null;
+    const hasLocalInRange = (m: GeminiModelGlobalPulse) =>
+      isRequestedIntraday
+        ? (m.local?.calls24h || 0) > 0 &&
+          ((m.local?.intraday24h?.length || 0) > 0 || (m.local?.intraday5m2h?.length || 0) > 0)
+        : (m.local?.daily7d?.length || 0) > 0;
+
+    const selected = models.filter((m) => activeFamilies.includes(m.family));
+    if (selected.length === 1) return hasLocalInRange(selected[0]) ? selected[0] : null;
+    const preferred = focusModel && selected.some((m) => m.family === focusModel.family) ? focusModel : null;
+    if (preferred && hasLocalInRange(preferred)) return preferred;
+    return selected.find(hasLocalInRange) || null;
+  }, [metric, isRequestedIntraday, models, activeFamilies, focusModel]);
+
+  const effectiveShowLocal = Boolean(
+    localOverlayModel && (isSingleModel ? showLocalOverlay : showLocalInMulti),
+  );
 
   const vercelSupported = isRequestedIntraday && (metric === 'ttft' || metric === 'uptime');
 
@@ -176,7 +187,7 @@ function GlobalTrendViewImpl({
 
   const effectiveSplitProviders = splitProviders && canSplitProviders;
 
-  // Always plot all local buckets by default (never silently drop >=100k coding turns into a single dot)
+  // Always plot all local buckets by default in single-model view; default OFF in multi-model comparison to keep curves clean
   const chartData = useMemo(
     () =>
       buildPulseChartData({
@@ -186,9 +197,9 @@ function GlobalTrendViewImpl({
         range,
         showVercel: showVercel && vercelSupported && !effectiveSplitProviders,
         splitProviders: effectiveSplitProviders,
-        showLocal: showLocalOverlay && hasAnyLocalCurve,
+        showLocal: effectiveShowLocal,
         matchLocalCtx: false,
-        localFocusFamily: focusModel?.family,
+        localFocusFamily: localOverlayModel?.family || focusModel?.family,
         colorMode: 'token',
         isZh,
       }),
@@ -200,8 +211,8 @@ function GlobalTrendViewImpl({
       showVercel,
       vercelSupported,
       effectiveSplitProviders,
-      showLocalOverlay,
-      hasAnyLocalCurve,
+      effectiveShowLocal,
+      localOverlayModel?.family,
       focusModel?.family,
       isZh,
     ],
@@ -274,7 +285,6 @@ function GlobalTrendViewImpl({
   const hoverX = hoverInfo ? toX(hoverInfo.anchorMs) : 0;
 
   // Fixed readout below chart: displays hovered point or latest values without ever obscuring the SVG
-  const isSingleModel = activeFamilies.length <= 1;
   const readoutItems = useMemo(() => {
     const fmtRowLabel = (id: string, source: string, isLocal: boolean | undefined, fullLabel: string) => {
       if (id.startsWith('or-prov:')) return fullLabel;
@@ -426,8 +436,8 @@ function GlobalTrendViewImpl({
                 }
                 data-tip={
                   isZh
-                    ? '按 OpenRouter 后端节点拆分（如 Vertex vs AI Studio），开启时自动隐藏 Vercel 虚线'
-                    : 'Split OpenRouter by provider (Vertex vs AI Studio); hides Vercel overlay to keep lines clear'
+                    ? '拆开 OpenRouter 上游线路对比（如 Google Vertex vs AI Studio），开启时隐藏 Vercel 虚线'
+                    : 'Split OpenRouter by upstream provider (Vertex vs AI Studio); hides Vercel dashed line'
                 }
                 className={`inline-flex items-center gap-1 px-1.5 py-[1.5px] rounded-full border font-hud text-[9.5px] cursor-pointer transition-colors ${
                   effectiveSplitProviders
@@ -435,7 +445,7 @@ function GlobalTrendViewImpl({
                     : 'bg-hud-fill border-transparent text-hud-muted hover:text-hud-fg'
                 }`}
               >
-                <span>{isZh ? '节点' : 'Routes'}</span>
+                <span>{isZh ? '分线路' : 'Providers'}</span>
               </button>
             )}
 
@@ -465,26 +475,40 @@ function GlobalTrendViewImpl({
               <span>Vercel</span>
             </button>
 
-            {hasAnyLocalCurve && (
+            {localOverlayModel && (
               <button
                 type="button"
-                onClick={() => setShowLocalOverlay((v) => !v)}
+                onClick={() =>
+                  isSingleModel
+                    ? setShowLocalOverlay((v) => !v)
+                    : setShowLocalInMulti((v) => !v)
+                }
                 className={`inline-flex items-center gap-1 px-1.5 py-[1.5px] rounded-full border font-hud text-[9.5px] cursor-pointer transition-colors ${
-                  showLocalOverlay
+                  effectiveShowLocal
                     ? 'bg-hud-card border-hud-fg/45 text-hud-fg font-semibold'
                     : 'bg-hud-fill border-transparent text-hud-muted hover:text-hud-fg'
                 }`}
                 data-tip={
-                  isZh
-                    ? '叠加/隐藏你的本机实测点（含全部上下文长度的本地调用）'
-                    : 'Toggle your local overlay (all local calls across context sizes)'
+                  isSingleModel
+                    ? isZh
+                      ? `叠加/隐藏你这台电脑上的「${localOverlayModel.label}」本地实测曲线`
+                      : `Toggle your local ${localOverlayModel.label} calls on this machine`
+                    : isZh
+                      ? `叠加/隐藏你本机的「${localOverlayModel.label}」实测曲线（多模型横向对比默认关闭，点击可手动叠加）`
+                      : `Toggle your local ${localOverlayModel.label} curve (off by default when comparing multiple models)`
                 }
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full border border-hud-fg shrink-0"
-                  style={{ background: showLocalOverlay ? 'var(--hud-card)' : 'transparent' }}
+                  style={{ background: effectiveShowLocal ? 'var(--hud-card)' : 'transparent' }}
                 />
-                <span>{isZh ? '本机' : 'Mine'}</span>
+                <span>
+                  {isSingleModel
+                    ? isZh ? '本机' : 'Mine'
+                    : isZh
+                      ? `本机·${shortGlobalModelName(localOverlayModel.label)}`
+                      : `Mine·${shortGlobalModelName(localOverlayModel.label)}`}
+                </span>
               </button>
             )}
           </div>

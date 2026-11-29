@@ -174,7 +174,7 @@ export function PulseApp() {
   const vercelDisabledReason = !effectiveIsIntraday
     ? isZh ? 'Vercel AI Gateway 不提供 7 天历史，仅在 ≤24h 实时窗口提供旁证曲线' : 'Vercel AI Gateway has no 7d history; available on 2h/6h/24h'
     : splitProviders
-      ? isZh ? '单模型节点拆解模式下不叠加 Vercel 曲线' : 'Disabled while splitting OpenRouter providers'
+      ? isZh ? '按线路拆解模式下不叠加 Vercel 曲线' : 'Disabled while splitting OpenRouter providers'
       : metric === 'tps'
         ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
         : metric === 'cache'
@@ -494,7 +494,7 @@ export function PulseApp() {
                       : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--fg)]'
                   }`}
                 >
-                  {isZh ? '节点拆解' : 'Split Providers'}
+                  {isZh ? '按线路拆解' : 'Split Providers'}
                 </button>
               )}
 

@@ -454,8 +454,10 @@ export const en: Translations = {
     ctxTokStr,
     missUsdStr,
     missQuotaStr,
+    quoteLine,
   }) => {
     const lines = [
+      ...(quoteLine ? [quoteLine] : []),
       `Idle ${ageStr} since last call (${lastClock}) · Est. cache survival ~${probPct}%`,
       `${familyName} · Safe (P80) ~${p80Str} · Half-life (P50) ~${p50Str} (${sourceLabel})`,
     ];
@@ -510,6 +512,8 @@ export const en: Translations = {
   ctxMicroHeadroom: 'Headroom',
   ctxMicroCacheHit: 'Cache Hit',
   ctxMicroCacheTtl: 'Cache TTL',
+  ctxMicroNextQuote: 'Next Call',
+  ctxCacheColdMult: (mult, probPct) => `cold ×${mult} · ~${probPct}%`,
   ctxMicroSpendQuota: 'Spend / 5h',
   heroCachePill: (pct) => `Cache ${pct}`,
   heroCacheTip: (pct, cached, newIn) =>

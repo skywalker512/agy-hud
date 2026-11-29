@@ -147,7 +147,7 @@ export function TrendHeader({
                       type="button"
                       disabled={!available}
                       className={`trend-seg-btn border-0 bg-transparent text-hud-muted hover:enabled:text-hud-fg font-hud-mono tabular-nums font-semibold leading-tight px-[5px] py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors${active ? ' is-active' : ''}`}
-                      title={isAll ? tt.rangeAll : tt.rangePresetTip(p, available)}
+                      data-tip={isAll || !available ? undefined : tt.rangePresetTip(p, available)}
                       onClick={() => onSelectPreset(p)}
                     >
                       {label}
@@ -165,7 +165,7 @@ export function TrendHeader({
                     type="button"
                     className="trend-seg-btn trend-icon-btn w-[20px] h-[18px] inline-flex items-center justify-center border-0 bg-transparent text-hud-muted hover:enabled:text-hud-fg rounded cursor-pointer transition-colors"
                     disabled={!canZoomOut}
-                    title={tt.zoomOutTip}
+                    data-tip={canZoomOut ? tt.zoomOutTip : undefined}
                     aria-label={tt.zoomOutTip}
                     onClick={() => onZoomButton('out')}
                   >
@@ -175,7 +175,7 @@ export function TrendHeader({
                     type="button"
                     className="trend-seg-btn trend-icon-btn w-[20px] h-[18px] inline-flex items-center justify-center border-0 bg-transparent text-hud-muted hover:enabled:text-hud-fg rounded cursor-pointer transition-colors"
                     disabled={!canZoomIn}
-                    title={tt.zoomInTip}
+                    data-tip={canZoomIn ? tt.zoomInTip : undefined}
                     aria-label={tt.zoomInTip}
                     onClick={() => onZoomButton('in')}
                   >
@@ -191,7 +191,7 @@ export function TrendHeader({
                 <button
                   type="button"
                   className={`trend-seg-btn border-0 bg-transparent text-hud-muted hover:text-hud-fg font-hud-mono tabular-nums font-semibold leading-tight px-[5px] py-0.5 rounded cursor-pointer whitespace-nowrap transition-colors${axisMode === 'seq' ? ' is-active' : ''}`}
-                  title={tt.axisSeqTip}
+                  data-tip={tt.axisSeqTip}
                   onClick={() => onSelectAxisMode('seq')}
                 >
                   {isNarrow ? tt.axisSeqShort : tt.axisSeq}
@@ -199,7 +199,7 @@ export function TrendHeader({
                 <button
                   type="button"
                   className={`trend-seg-btn border-0 bg-transparent text-hud-muted hover:text-hud-fg font-hud tabular-nums font-semibold leading-tight px-[5px] py-0.5 rounded cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition-colors${axisMode === 'time' ? ' is-active' : ''}`}
-                  title={tt.axisTimeTip}
+                  data-tip={tt.axisTimeTip}
                   onClick={() => onSelectAxisMode('time')}
                 >
                   {isNarrow ? <IconClock size={10} /> : tt.axisTime}
@@ -267,7 +267,6 @@ export function TrendSessionStrips({
           <button
             type="button"
             className="trend-follow-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border font-hud font-semibold text-hud-accent-ink cursor-pointer whitespace-nowrap transition-colors"
-            title={tt.followLiveTip}
             onClick={onFollowLive}
           >
             <span>{tt.followLiveBtn}</span>
@@ -344,7 +343,7 @@ export function TrendSessionStrips({
               type="button"
               onClick={onClearArenaFamilies}
               className="px-1 py-[1px] rounded font-hud text-[9px] text-hud-muted hover:text-hud-fg cursor-pointer transition-colors"
-              title={tt.globalRefHide}
+              data-tip={tt.globalRefHide}
               aria-label={tt.globalRefHide}
             >
               ×

@@ -3,12 +3,17 @@ import type { Translations } from '../../i18n';
 import type { StatsSnapshot } from '../../types/telemetry';
 import {
   computeHeadroomTurns,
+  computeNextCallQuote,
   fmtClock,
   fmtDurationShort,
+  fmtNum,
+  fmtQuotaPct,
   fmtTps,
+  fmtTtlDuration,
   fmtUsd,
   formatSessionQuotaTiny,
   formatSessionQuotaTip,
+  friendlyFamilyName,
   getEffectiveContextState,
 } from '../../utils/format';
 
@@ -58,18 +63,74 @@ export function PulseBar({ snap, t, visible = true }: PulseBarProps) {
     ctxCls = `pulse-chip${pct >= 88 ? ' is-bad' : pct >= 70 ? ' is-warn' : ''}`;
   }
 
-  const latestMs = s?.latestCallMs || latest?.timestampMs || 0;
+  const cachePred = found ? snap?.cacheTtl?.currentSession || null : null;
+  const latestMs = cachePred?.lastCallMs || s?.latestCallMs || latest?.timestampMs || 0;
   let ageChip: { text: string; cls: string; tip: string } | null = null;
   if (found && latestMs > 0) {
     const ageSec = Math.max(0, Math.floor((nowMs - latestMs) / 1000));
     const ageStr = fmtDurationShort(ageSec);
-    // Restrained chrome: fresh cache stays calm neutral; warm/stale get warning colors
-    const cls = ageSec >= 300 ? 'pulse-chip is-bad' : ageSec >= 120 ? 'pulse-chip is-warn' : 'pulse-chip text-hud-muted';
-    ageChip = {
-      text: t.cacheAgeLabel(ageStr),
-      cls,
-      tip: t.cacheAgeTip(ageStr, fmtClock(latestMs)),
-    };
+    if (cachePred) {
+      const quote = computeNextCallQuote(cachePred, ageSec);
+      const prob = quote.survivalProb;
+      const probPct = Math.round(prob * 100);
+      const cls =
+        prob < 0.4 ? 'pulse-chip is-bad' : prob < 0.75 ? 'pulse-chip is-warn' : 'pulse-chip text-hud-muted';
+      const remSafeSec = Math.max(0, cachePred.p80Sec - ageSec);
+      const remHalfSec = Math.max(0, cachePred.p50Sec - ageSec);
+      const sourceLabel =
+        cachePred.confidence === 'fitted'
+          ? t.cacheTtlConfFitted(cachePred.longGapCount)
+          : cachePred.confidence === 'provisional'
+            ? t.cacheTtlConfProv(cachePred.longGapCount)
+            : t.cacheTtlConfPrior;
+      const missUsdStr = cachePred.missPenaltyUSD >= 0.001 ? fmtUsd(cachePred.missPenaltyUSD) : '';
+      const missQuotaStr =
+        cachePred.missPenaltyQuota5hPct && cachePred.missPenaltyQuota5hPct >= 0.01
+          ? fmtQuotaPct(cachePred.missPenaltyQuota5hPct)
+          : '';
+      const hasQuotaQuote = quote.expectedQuota5hPct !== null && quote.expectedQuota5hPct >= 0.01;
+      const hasUsdQuote = quote.expectedUSD >= 0.001;
+      const multStr = quote.coldMultiplier >= 10 ? quote.coldMultiplier.toFixed(0) : quote.coldMultiplier.toFixed(1);
+      const coldTag = quote.isCold && quote.coldMultiplier >= 1.6 ? (t.lang === 'zh' ? '冷 ' : 'COLD ') : '';
+      const text = hasQuotaQuote
+        ? `${coldTag}~${fmtQuotaPct(quote.expectedQuota5hPct)}`
+        : hasUsdQuote
+          ? `${coldTag}~${fmtUsd(quote.expectedUSD)}`
+          : `TTL ~${probPct}%`;
+      const quoteLine =
+        hasQuotaQuote || hasUsdQuote
+          ? t.lang === 'zh'
+            ? `下一轮起步期望：~${fmtUsd(quote.expectedUSD)}${hasQuotaQuote ? ` (~${fmtQuotaPct(quote.expectedQuota5hPct)} 5h)` : ''} · 热 ${fmtUsd(quote.warmStartUSD)} → 冷 ${fmtUsd(quote.coldStartUSD)}${quote.coldMultiplier >= 1.2 ? ` (当前 ×${multStr})` : ''}`
+            : `Expected next-turn prefill: ~${fmtUsd(quote.expectedUSD)}${hasQuotaQuote ? ` (~${fmtQuotaPct(quote.expectedQuota5hPct)} 5h)` : ''} · warm ${fmtUsd(quote.warmStartUSD)} → cold ${fmtUsd(quote.coldStartUSD)}${quote.coldMultiplier >= 1.2 ? ` (now ×${multStr})` : ''}`
+          : undefined;
+      ageChip = {
+        text,
+        cls,
+        tip: t.cacheSurvTip({
+          ageStr,
+          lastClock: fmtClock(latestMs),
+          probPct,
+          familyName: friendlyFamilyName(cachePred.family),
+          p80Str: fmtTtlDuration(cachePred.p80Sec),
+          p50Str: fmtTtlDuration(cachePred.p50Sec),
+          remSafeStr: remSafeSec >= 15 ? fmtTtlDuration(remSafeSec) : '',
+          remHalfStr: remHalfSec >= 15 ? fmtTtlDuration(remHalfSec) : '',
+          pastHalf: ageSec >= cachePred.p50Sec,
+          sourceLabel,
+          ctxTokStr: fmtNum(cachePred.cachedContextTokens),
+          missUsdStr,
+          missQuotaStr,
+          quoteLine,
+        }),
+      };
+    } else {
+      const cls = ageSec >= 300 ? 'pulse-chip is-bad' : ageSec >= 120 ? 'pulse-chip is-warn' : 'pulse-chip text-hud-muted';
+      ageChip = {
+        text: t.cacheAgeLabel(ageStr),
+        cls,
+        tip: t.cacheAgeTip(ageStr, fmtClock(latestMs)),
+      };
+    }
   }
 
   const tree = found ? snap?.sessionInfo?.treeTotals : null;

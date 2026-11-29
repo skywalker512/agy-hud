@@ -107,8 +107,57 @@ export interface CurrentSessionCachePrediction extends CacheSurvivalParams {
   p20Sec: number;
   lastCallMs: number;
   cachedContextTokens: number;
+  warmStartUSD: number;
+  warmStartQuota5hPct: number | null;
   missPenaltyUSD: number;
   missPenaltyQuota5hPct: number | null;
+}
+
+export interface PreFlightNextCallQuote {
+  survivalProb: number;
+  warmStartUSD: number;
+  coldStartUSD: number;
+  expectedUSD: number;
+  warmStartQuota5hPct: number | null;
+  coldStartQuota5hPct: number | null;
+  expectedQuota5hPct: number | null;
+  coldMultiplier: number;
+  isCold: boolean;
+}
+
+export function computePreFlightQuote(
+  pred: Pick<
+    CurrentSessionCachePrediction,
+    'bgMissRate' | 't50Sec' | 'shapeK' | 'warmStartUSD' | 'warmStartQuota5hPct' | 'missPenaltyUSD' | 'missPenaltyQuota5hPct'
+  >,
+  ageSec: number,
+): PreFlightNextCallQuote {
+  const survivalProb = evalCacheSurvival(pred, ageSec);
+  const missProb = Math.max(0, Math.min(1, 1 - survivalProb));
+  const warmStartUSD = Math.max(0, Number(pred.warmStartUSD || 0));
+  const missPenaltyUSD = Math.max(0, Number(pred.missPenaltyUSD || 0));
+  const coldStartUSD = warmStartUSD + missPenaltyUSD;
+  const expectedUSD = warmStartUSD + missProb * missPenaltyUSD;
+  const warmQ = typeof pred.warmStartQuota5hPct === 'number' && Number.isFinite(pred.warmStartQuota5hPct)
+    ? Math.max(0, pred.warmStartQuota5hPct)
+    : null;
+  const missQ = typeof pred.missPenaltyQuota5hPct === 'number' && Number.isFinite(pred.missPenaltyQuota5hPct)
+    ? Math.max(0, pred.missPenaltyQuota5hPct)
+    : null;
+  const coldStartQuota5hPct = warmQ !== null && missQ !== null ? warmQ + missQ : null;
+  const expectedQuota5hPct = warmQ !== null && missQ !== null ? warmQ + missProb * missQ : null;
+  const coldMultiplier = warmStartUSD > 1e-6 ? expectedUSD / warmStartUSD : 1;
+  return {
+    survivalProb,
+    warmStartUSD: Number(warmStartUSD.toFixed(4)),
+    coldStartUSD: Number(coldStartUSD.toFixed(4)),
+    expectedUSD: Number(expectedUSD.toFixed(4)),
+    warmStartQuota5hPct: warmQ !== null ? Number(warmQ.toFixed(3)) : null,
+    coldStartQuota5hPct: coldStartQuota5hPct !== null ? Number(coldStartQuota5hPct.toFixed(3)) : null,
+    expectedQuota5hPct: expectedQuota5hPct !== null ? Number(expectedQuota5hPct.toFixed(3)) : null,
+    coldMultiplier: Number(coldMultiplier.toFixed(2)),
+    isCold: survivalProb < 0.5,
+  };
 }
 
 export interface CacheTtlOverview {
@@ -565,16 +614,16 @@ export function buildCacheTtlStats(summaries: any[]): Omit<CacheTtlOverview, 'cu
   return result;
 }
 
-function estimateMissQuotaPenalty5h(
+function estimateQuotaStartCosts5h(
   family: string,
   modelId: string,
   modelDisplay: string,
   model: string,
   cachedContextTokens: number,
   fittedQuota: any,
-): number | null {
+): { warmStartQuota5hPct: number | null; missPenaltyQuota5hPct: number | null } {
   if (!(cachedContextTokens > 0) || !fittedQuota?.available || !Array.isArray(fittedQuota.pools)) {
-    return null;
+    return { warmStartQuota5hPct: null, missPenaltyQuota5hPct: null };
   }
   for (const pool of fittedQuota.pools) {
     const models = pool?.fitSummary?.models;
@@ -582,19 +631,29 @@ function estimateMissQuotaPenalty5h(
     const mf = models.find((m: any) => m?.family === family);
     if (!mf) continue;
     if (Array.isArray(mf.tokenWeights) && mf.tokenWeights.length >= 2) {
-      const diffPerM = Math.max(0, Number(mf.tokenWeights[0] || 0) - Number(mf.tokenWeights[1] || 0));
-      const pct = (diffPerM * cachedContextTokens) / 1e6;
-      return pct > 0 ? Number(pct.toFixed(3)) : null;
+      const inputW = Math.max(0, Number(mf.tokenWeights[0] || 0));
+      const cachedW = Math.max(0, Number(mf.tokenWeights[1] || 0));
+      const diffPerM = Math.max(0, inputW - cachedW);
+      const warmPct = (cachedW * cachedContextTokens) / 1e6;
+      const missPct = (diffPerM * cachedContextTokens) / 1e6;
+      return {
+        warmStartQuota5hPct: warmPct > 0 ? Number(warmPct.toFixed(3)) : null,
+        missPenaltyQuota5hPct: missPct > 0 ? Number(missPct.toFixed(3)) : null,
+      };
     }
     if (Number.isFinite(mf.beta) && mf.beta > 0) {
       const uncached = computeBaseReferenceUSD(modelId, modelDisplay, model, cachedContextTokens, 0, 0).baseUSD;
       const cached = computeBaseReferenceUSD(modelId, modelDisplay, model, 0, cachedContextTokens, 0).baseUSD;
       const deltaBase = Math.max(0, uncached - cached);
-      const pct = mf.beta * deltaBase;
-      return pct > 0 ? Number(pct.toFixed(3)) : null;
+      const warmPct = mf.beta * cached;
+      const missPct = mf.beta * deltaBase;
+      return {
+        warmStartQuota5hPct: warmPct > 0 ? Number(warmPct.toFixed(3)) : null,
+        missPenaltyQuota5hPct: missPct > 0 ? Number(missPct.toFixed(3)) : null,
+      };
     }
   }
-  return null;
+  return { warmStartQuota5hPct: null, missPenaltyQuota5hPct: null };
 }
 
 export function buildCacheTtlOverview(
@@ -620,10 +679,13 @@ export function buildCacheTtlOverview(
         Number(latest?.totalPromptTokens || latest?.totalContext || 0),
       );
       const rates = resolveModelPricing(modelId, modelDisplay, modelName, lastCallMs);
+      const warmStartUSD = rates && cachedContextTokens > 0
+        ? Number(((cachedContextTokens * Math.max(0, rates.cached)) / 1e6).toFixed(4))
+        : 0;
       const missPenaltyUSD = rates && cachedContextTokens > 0
         ? Number(((cachedContextTokens * Math.max(0, rates.input - rates.cached)) / 1e6).toFixed(4))
         : 0;
-      const missPenaltyQuota5hPct = estimateMissQuotaPenalty5h(
+      const { warmStartQuota5hPct, missPenaltyQuota5hPct } = estimateQuotaStartCosts5h(
         family,
         modelId,
         modelDisplay,
@@ -646,6 +708,8 @@ export function buildCacheTtlOverview(
         p20Sec: fitted.p20Sec,
         lastCallMs,
         cachedContextTokens,
+        warmStartUSD,
+        warmStartQuota5hPct,
         missPenaltyUSD,
         missPenaltyQuota5hPct,
       };

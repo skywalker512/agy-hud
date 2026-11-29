@@ -454,8 +454,10 @@ export const zh: Translations = {
     ctxTokStr,
     missUsdStr,
     missQuotaStr,
+    quoteLine,
   }) => {
     const lines = [
+      ...(quoteLine ? [quoteLine] : []),
       `距上次调用 ${ageStr}（${lastClock}）· 预计缓存存活概率 ~${probPct}%`,
       `${familyName} · 安全窗(P80) ~${p80Str} · 半衰期(P50) ~${p50Str}（${sourceLabel}）`,
     ];
@@ -510,6 +512,8 @@ export const zh: Translations = {
   ctxMicroHeadroom: '余量估算',
   ctxMicroCacheHit: '缓存命中',
   ctxMicroCacheTtl: '缓存存活',
+  ctxMicroNextQuote: '下轮起步',
+  ctxCacheColdMult: (mult, probPct) => `冷 ×${mult} · ~${probPct}%`,
   ctxMicroSpendQuota: '消耗 / 5h',
   heroCachePill: (pct) => `缓存 ${pct}`,
   heroCacheTip: (pct, cached, newIn) =>

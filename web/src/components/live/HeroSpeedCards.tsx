@@ -278,13 +278,13 @@ export function HeroSpeedCards({
     return { w, h, bars, avgY, tip };
   }, [found, invocations, avgTtftSec, baselineTtft, latest, liveBarSec, isWaitingTtft, isActivelyGenerating, liveLockedTtftSec, liveGenElapsedSec, t]);
 
-  const { calmGlobal, attributionBanner } = useMemo(() => {
+  const calmGlobal = useMemo(() => {
     const attr = geminiPulse?.attribution;
-    if (!found || !attr) return { calmGlobal: null, attributionBanner: null };
-    const isZh = t.lang === 'zh';
+    if (!found || !attr) return null;
     const gP50 = attr.globalP50TtftSec !== null ? fmtSec(attr.globalP50TtftSec) : '';
     const gP90 = attr.globalP90TtftSec !== null ? fmtSec(attr.globalP90TtftSec) : '--';
     const vP50 = attr.vercelP50TtftSec !== null && attr.vercelP50TtftSec !== undefined ? fmtSec(attr.vercelP50TtftSec) : '';
+    if (!gP50) return null;
     const baseTip = t.ttftAttributionTip({
       headline: t.ttftVerdictHeadline(attr.verdict),
       model: attr.label,
@@ -309,92 +309,17 @@ export function HeroSpeedCards({
       ? `${baseTip}\nVercel AI (1h Vertex): P50 ${vP50}`
       : baseTip;
 
-    const calm = gP50
-      ? {
-          dotCls:
-            attr.globalStatus === 'outage'
-              ? 'bg-hud-bad'
-              : attr.globalStatus === 'degraded'
-                ? 'bg-hud-warn'
-                : 'bg-hud-ok',
-          text: t.ttftGlobalInline(gP50),
-          tip,
-        }
-      : null;
-
-    if (isWaitingTtft || attr.verdict === 'normal') {
-      return { calmGlobal: calm, attributionBanner: null };
-    }
-
-    const evBits: string[] = [];
-    if (attr.localP50TtftSec !== null) {
-      evBits.push(`${isZh ? '本机' : 'Mine'} ${fmtSec(attr.localP50TtftSec)}`);
-    }
-    if (gP50) evBits.push(`OR ${gP50}`);
-    if (vP50) evBits.push(`Vercel ${vP50}`);
-    const evidence = evBits.join(' · ');
-
-    if (attr.verdict === 'upstream_degraded') {
-      return {
-        calmGlobal: calm,
-        attributionBanner: {
-          dotCls: 'bg-hud-bad',
-          boxCls: 'border-hud-bad/30 bg-tint-bad text-hud-bad',
-          title: t.ttftVerdictUpstream(gP50),
-          evidence,
-          tip,
-        },
-      };
-    }
-    if (attr.verdict === 'cache_miss') {
-      return {
-        calmGlobal: calm,
-        attributionBanner: {
-          dotCls: 'bg-seg-out',
-          boxCls: 'border-seg-out/30 bg-tint-out text-seg-out',
-          title: t.ttftVerdictCacheMiss(fmtNum(attr.currentNewInput)),
-          evidence,
-          tip,
-        },
-      };
-    }
-    if (attr.verdict === 'large_context') {
-      return {
-        calmGlobal: calm,
-        attributionBanner: {
-          dotCls: 'bg-seg-think',
-          boxCls: 'border-seg-think/30 bg-tint-think text-seg-think',
-          title: t.ttftVerdictLargeCtx(fmtNum(attr.currentCtxTokens || attr.currentNewInput)),
-          evidence: attr.globalAvgCtxTokens
-            ? `${isZh ? '均' : 'avg'} ${fmtNum(attr.globalAvgCtxTokens)}${evidence ? ` · ${evidence}` : ''}`
-            : evidence,
-          tip,
-        },
-      };
-    }
-    if (attr.verdict === 'local_concurrency') {
-      return {
-        calmGlobal: calm,
-        attributionBanner: {
-          dotCls: 'bg-hud-warn',
-          boxCls: 'border-hud-warn/30 bg-tint-warn text-hud-warn',
-          title: t.ttftVerdictConcurrency(attr.inFlightCount),
-          evidence,
-          tip,
-        },
-      };
-    }
     return {
-      calmGlobal: calm,
-      attributionBanner: {
-        dotCls: 'bg-seg-input',
-        boxCls: 'border-seg-input/30 bg-tint-accent text-seg-input',
-        title: t.ttftVerdictLocalSlow(gP50),
-        evidence,
-        tip,
-      },
+      dotCls:
+        attr.globalStatus === 'outage'
+          ? 'bg-hud-bad'
+          : attr.globalStatus === 'degraded'
+            ? 'bg-hud-warn'
+            : 'bg-hud-ok',
+      text: t.ttftGlobalInline(gP50),
+      tip,
     };
-  }, [found, geminiPulse?.attribution, isWaitingTtft, t]);
+  }, [found, geminiPulse?.attribution, t]);
 
   return (
     <div className="flex flex-col gap-1.5 min-w-0">
@@ -424,7 +349,7 @@ export function HeroSpeedCards({
         </div>
 
         {sparkline && (
-          <div className="mt-1.5 -mx-1 -mb-1 cursor-help" data-tip={t.heroSparkTip(sparkline.count)}>
+          <div className="relative mt-1.5 -mx-1 -mb-1 cursor-help" data-tip={t.heroSparkTip(sparkline.count)}>
             <svg
               viewBox={`0 0 ${sparkline.w} ${sparkline.h}`}
               preserveAspectRatio="none"
@@ -447,22 +372,31 @@ export function HeroSpeedCards({
                 stroke-linejoin="round"
                 vector-effect="non-scaling-stroke"
               />
-              <circle
-                cx={sparkline.lastPt.x}
-                cy={sparkline.lastPt.y}
-                r="4.2"
-                fill="var(--seg-cache)"
-                opacity="0.2"
-              />
-              <circle
-                cx={sparkline.lastPt.x}
-                cy={sparkline.lastPt.y}
-                r="2.1"
-                fill="var(--seg-cache)"
-                stroke="var(--hud-card)"
-                stroke-width="0.9"
-              />
             </svg>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute rounded-full -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${((sparkline.lastPt.x / sparkline.w) * 100).toFixed(3)}%`,
+                top: `${((sparkline.lastPt.y / sparkline.h) * 100).toFixed(3)}%`,
+                width: '9px',
+                height: '9px',
+                background: 'var(--seg-cache)',
+                opacity: 0.2,
+              }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute rounded-full -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${((sparkline.lastPt.x / sparkline.w) * 100).toFixed(3)}%`,
+                top: `${((sparkline.lastPt.y / sparkline.h) * 100).toFixed(3)}%`,
+                width: '4.5px',
+                height: '4.5px',
+                background: 'var(--seg-cache)',
+                boxShadow: '0 0 0 1px var(--hud-card)',
+              }}
+            />
           </div>
         )}
       </div>
@@ -594,24 +528,6 @@ export function HeroSpeedCards({
         )}
       </div>
     </div>
-
-    {/* Full-width inline TTFT attribution bar when a slow-call verdict triggers (no hover required) */}
-    {attributionBanner && (
-      <div
-        className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg border px-2.5 py-1.5 cursor-help ${attributionBanner.boxCls}`}
-        data-tip={attributionBanner.tip}
-      >
-        <span className="inline-flex items-center gap-1.5 min-w-0 font-hud text-[10.5px] font-semibold">
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${attributionBanner.dotCls}`} />
-          <span className="truncate">{attributionBanner.title}</span>
-        </span>
-        {attributionBanner.evidence && (
-          <span className="font-hud-mono text-[9.5px] opacity-85 tabular-nums truncate">
-            {attributionBanner.evidence}
-          </span>
-        )}
-      </div>
-    )}
     </div>
   );
 }

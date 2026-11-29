@@ -1,7 +1,7 @@
 import { usePersistedOpen } from '../../hooks/usePersistedOpen';
 import type { Translations } from '../../i18n';
 import type { AccountQuota, QuotaPool } from '../../types/telemetry';
-import { buildWinTokCapTip, fmtNum, fmtUsd, friendlyFamilyName } from '../../utils/format';
+import { fmtNum, fmtUsd, friendlyFamilyName } from '../../utils/format';
 import { IconAlert, IconCheck, IconChevronDown, IconChevronRight } from '../common/Icons';
 
 interface QuotaRulesCardProps {
@@ -81,8 +81,6 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
             const rem7UsdStr = full7d > 0 && rem7Pct !== null ? fmtUsd((rem7Pct / 100) * full7d) : '';
             const tc5 = w5?.estTokenCapacity || null;
             const tc7 = w7?.estTokenCapacity || null;
-            const buildTokTip = (spanLabel: string, tc: NonNullable<typeof tc5>) =>
-              buildWinTokCapTip(spanLabel, tc, t);
 
             const errNum = fs.oosRelErrPct !== null && fs.holdoutCount > 0 ? fs.oosRelErrPct : fs.relErrPct;
             const errStr = formatErrPct(errNum);
@@ -138,10 +136,7 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
                         </span>
                       )}
                       {tc5 && (
-                        <span
-                          className="font-hud-mono text-[9px] text-hud-fg-2/85 tabular-nums truncate cursor-help"
-                          data-tip={buildTokTip('5h', tc5)}
-                        >
+                        <span className="font-hud-mono text-[9px] text-hud-fg-2/85 tabular-nums truncate">
                           {t.rulesTankTokSub(
                             fmtNum(tc5.remainingTotalTokens, t.lang),
                             fmtNum(tc5.fullTotalTokens, t.lang),
@@ -167,10 +162,7 @@ export function QuotaRulesCard({ quota, t }: QuotaRulesCardProps) {
                           </span>
                         )}
                         {tc7 && (
-                          <span
-                            className="font-hud-mono text-[9px] text-hud-fg-2/85 tabular-nums truncate cursor-help"
-                            data-tip={buildTokTip('7d', tc7)}
-                          >
+                          <span className="font-hud-mono text-[9px] text-hud-fg-2/85 tabular-nums truncate">
                             {t.rulesTankTokSub(
                               fmtNum(tc7.remainingTotalTokens, t.lang),
                               fmtNum(tc7.fullTotalTokens, t.lang),

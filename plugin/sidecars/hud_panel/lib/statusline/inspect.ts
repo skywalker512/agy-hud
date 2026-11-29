@@ -5,9 +5,10 @@
 import { join, resolve } from 'node:path';
 
 import {
-  evalCacheSurvival,
+  computePreFlightQuote,
   buildCacheTtlOverview,
 } from '../cache-ttl.ts';
+import { evaluateHudAdvisories } from '../advisories.ts';
 import {
   inferAppDataSource,
   resolveAllAppDataDirs,
@@ -212,16 +213,21 @@ export async function buildInspectReport(
   let ttlBlock: InspectTelemetryReport['cache']['ttl'] = null;
   if (cs && cs.lastCallMs > 0) {
     const idleSec = Math.max(0, Math.floor((nowMs - cs.lastCallMs) / 1000));
-    const prob = evalCacheSurvival(cs, idleSec);
+    const quote = computePreFlightQuote(cs, idleSec);
     ttlBlock = {
       family: cs.family,
       confidence: cs.confidence,
       idleSec,
-      survivalProbPct: Math.round(prob * 100),
+      survivalProbPct: Math.round(quote.survivalProb * 100),
       p80Sec: cs.p80Sec,
       p50Sec: cs.p50Sec,
       remSafeSec: Math.max(0, Math.round(cs.p80Sec - idleSec)),
+      warmStartUSD: quote.warmStartUSD,
+      expectedNextUSD: quote.expectedUSD,
+      coldMultiplier: quote.coldMultiplier,
       missPenaltyUSD: cs.missPenaltyUSD || 0,
+      warmStartQuota5hPct: quote.warmStartQuota5hPct,
+      expectedNextQuota5hPct: quote.expectedQuota5hPct,
       missPenaltyQuota5hPct: cs.missPenaltyQuota5hPct ?? null,
     };
   }
@@ -305,19 +311,41 @@ export async function buildInspectReport(
       }
     : null;
 
-  // Actionable 1-line diagnostic hints
+  const rawAdvisories = evaluateHudAdvisories({
+    nowMs,
+    telemetry: decoratedTelemetry,
+    accountQuota: fittedQuota,
+    cacheTtl,
+    headroomTurns: headroom ? headroom.turns : null,
+  });
+  const advisories = rawAdvisories.map((a) => ({
+    id: a.id,
+    severity: a.severity,
+    title: a.titleEn,
+    evidence: a.evidenceEn,
+    ...(a.action?.text ? { copyCommand: a.action.text } : {}),
+  }));
+
+  // Actionable 1-line diagnostic hints (unified advisories first, plus baseline notes)
   const hints: string[] = [];
-  if (ctxPct >= 85) {
+  for (const adv of advisories) {
     hints.push(
-      `Context window is at ${ctxPct.toFixed(1)}%${headroom ? ` (~${headroom.turns} turns remaining)` : ''}; consider running /compact soon.`,
+      `${adv.title}${adv.evidence ? ` (${adv.evidence})` : ''}${adv.copyCommand ? ` → \`${adv.copyCommand}\`` : ''}`,
     );
-  } else if (headroom && headroom.turns <= 4) {
-    hints.push(`Estimated context headroom is low (~${headroom.turns} turns before compaction).`);
+  }
+  if (!advisories.some((a) => a.id === 'cold_compact')) {
+    if (ctxPct >= 85) {
+      hints.push(
+        `Context window is at ${ctxPct.toFixed(1)}%${headroom ? ` (~${headroom.turns} turns remaining)` : ''}; consider running /compact soon.`,
+      );
+    } else if (headroom && headroom.turns <= 4) {
+      hints.push(`Estimated context headroom is low (~${headroom.turns} turns before compaction).`);
+    }
   }
   if (ttlBlock) {
-    if (ttlBlock.survivalProbPct < 50 && ttlBlock.missPenaltyUSD >= 0.01) {
+    if (ttlBlock.survivalProbPct < 50 && ttlBlock.missPenaltyUSD >= 0.01 && !advisories.some((a) => a.id === 'cold_compact')) {
       hints.push(
-        `Prompt cache survival has dropped to ~${ttlBlock.survivalProbPct}% (estimated cold-miss penalty ${fmtUsd(ttlBlock.missPenaltyUSD)}).`,
+        `Prompt cache survival has dropped to ~${ttlBlock.survivalProbPct}% (next-turn est. ${fmtUsd(ttlBlock.expectedNextUSD ?? ttlBlock.missPenaltyUSD)}, cold-miss penalty ${fmtUsd(ttlBlock.missPenaltyUSD)}).`,
       );
     } else if (ttlBlock.remSafeSec > 0 && ttlBlock.remSafeSec <= 180 && ttlBlock.missPenaltyUSD >= 0.01) {
       hints.push(
@@ -398,6 +426,7 @@ export async function buildInspectReport(
       pools,
     },
     recentCalls,
+    advisories,
     hints,
   };
 }
@@ -446,8 +475,12 @@ export function formatInspectMarkdown(r: InspectTelemetryReport): string {
   );
   if (r.cache.ttl) {
     const t = r.cache.ttl;
+    const nextQuoteStr =
+      typeof t.expectedNextUSD === 'number' && t.expectedNextUSD >= 0.001
+        ? ` · Next turn ~\`${fmtUsd(t.expectedNextUSD)}\`${t.expectedNextQuota5hPct !== null && t.expectedNextQuota5hPct !== undefined ? ` (${t.expectedNextQuota5hPct.toFixed(2)}% 5h)` : ''}`
+        : '';
     lines.push(
-      `- **Cache TTL (${t.family}, ${t.confidence})**: Survival \`~${t.survivalProbPct}%\` (idle ${fmtDurationCompact(t.idleSec)}) · P80/P50 \`${fmtDurationCompact(t.p80Sec)} / ${fmtDurationCompact(t.p50Sec)}\`${t.remSafeSec > 0 ? ` · Safe window left \`${fmtDurationCompact(t.remSafeSec)}\`` : ''} · Miss penalty \`${fmtUsd(t.missPenaltyUSD)}\`${t.missPenaltyQuota5hPct !== null ? ` (${t.missPenaltyQuota5hPct.toFixed(2)}% 5h)` : ''}`,
+      `- **Cache TTL (${t.family}, ${t.confidence})**: Survival \`~${t.survivalProbPct}%\` (idle ${fmtDurationCompact(t.idleSec)}) · P80/P50 \`${fmtDurationCompact(t.p80Sec)} / ${fmtDurationCompact(t.p50Sec)}\`${t.remSafeSec > 0 ? ` · Safe window left \`${fmtDurationCompact(t.remSafeSec)}\`` : ''}${nextQuoteStr} · Miss penalty \`${fmtUsd(t.missPenaltyUSD)}\`${t.missPenaltyQuota5hPct !== null ? ` (${t.missPenaltyQuota5hPct.toFixed(2)}% 5h)` : ''}`,
     );
   }
   lines.push('');

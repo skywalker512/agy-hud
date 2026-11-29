@@ -122,9 +122,11 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
             className={`${
               idx === 0 ? 'pt-0.5 pb-1' : 'pt-2.5 pb-1 border-t border-hud-hairline'
             } flex flex-col gap-1.5 min-w-0`}
-            data-tip={t.poolTip(p.label, winsTextLines.join('\n'), p.heldByWeekly, fitNotes, Boolean(p.fitSummary?.driftWarning))}
           >
-            <div className="flex items-center justify-between gap-2 text-[11.5px] font-hud tabular-nums">
+            <div
+              className="flex items-center justify-between gap-2 text-[11.5px] font-hud tabular-nums cursor-help"
+              data-tip={t.poolTip(p.label, winsTextLines.join('\n'), p.heldByWeekly, fitNotes, Boolean(p.fitSummary?.driftWarning))}
+            >
               <div className="inline-flex items-center gap-1.5 min-w-0">
                 <span className="text-hud-fg font-semibold truncate">{p.label}</span>
                 {p.heldByWeekly && (
@@ -202,10 +204,7 @@ export function QuotaPoolsList({ quota, t }: QuotaPoolsListProps) {
                     </span>
 
                     {/* Hatched Runway Progress Bar */}
-                    <div
-                      className={`h-2 rounded-full bg-hud-fill overflow-hidden flex${runwayCaption?.tip ? ' cursor-help' : ''}`}
-                      data-tip={runwayCaption?.tip}
-                    >
+                    <div className="h-2 rounded-full bg-hud-fill overflow-hidden flex">
                       {solidPct > 0 && (
                         <div
                           className={`h-full transition-[width] duration-250 ${solidBg} ${

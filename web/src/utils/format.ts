@@ -2,6 +2,7 @@ import type { Translations } from '../i18n';
 import type {
   ActiveStep,
   Compaction,
+  CurrentSessionCachePrediction,
   Lang,
   PoolQuotaUsageItem,
   QuotaPool,
@@ -427,6 +428,60 @@ export function evalCacheSurvival(
   const t = Math.max(0, Number.isFinite(ageSec) ? ageSec : 0);
   if (t <= 0) return 1 - p0;
   return Math.min(1, Math.max(0, (1 - p0) / (1 + Math.pow(t / t50, k))));
+}
+
+export interface NextCallQuote {
+  survivalProb: number;
+  warmStartUSD: number;
+  coldStartUSD: number;
+  expectedUSD: number;
+  warmStartQuota5hPct: number | null;
+  coldStartQuota5hPct: number | null;
+  expectedQuota5hPct: number | null;
+  coldMultiplier: number;
+  isCold: boolean;
+}
+
+export function computeNextCallQuote(
+  pred: CurrentSessionCachePrediction,
+  ageSec: number,
+): NextCallQuote {
+  const survivalProb = evalCacheSurvival(pred, ageSec);
+  const missProb = Math.max(0, Math.min(1, 1 - survivalProb));
+  const missPenaltyUSD = Math.max(0, Number(pred.missPenaltyUSD || 0));
+  // Fallback warmStartUSD when reading legacy fixtures/snapshots without warmStartUSD
+  const warmStartUSD =
+    typeof pred.warmStartUSD === 'number' && Number.isFinite(pred.warmStartUSD) && pred.warmStartUSD >= 0
+      ? pred.warmStartUSD
+      : missPenaltyUSD > 0
+        ? missPenaltyUSD / 9
+        : 0;
+  const coldStartUSD = warmStartUSD + missPenaltyUSD;
+  const expectedUSD = warmStartUSD + missProb * missPenaltyUSD;
+
+  const warmQ =
+    typeof pred.warmStartQuota5hPct === 'number' && Number.isFinite(pred.warmStartQuota5hPct)
+      ? Math.max(0, pred.warmStartQuota5hPct)
+      : null;
+  const missQ =
+    typeof pred.missPenaltyQuota5hPct === 'number' && Number.isFinite(pred.missPenaltyQuota5hPct)
+      ? Math.max(0, pred.missPenaltyQuota5hPct)
+      : null;
+  const coldStartQuota5hPct = warmQ !== null && missQ !== null ? warmQ + missQ : null;
+  const expectedQuota5hPct = warmQ !== null && missQ !== null ? warmQ + missProb * missQ : null;
+  const coldMultiplier = warmStartUSD > 1e-6 ? expectedUSD / warmStartUSD : 1;
+
+  return {
+    survivalProb,
+    warmStartUSD,
+    coldStartUSD,
+    expectedUSD,
+    warmStartQuota5hPct: warmQ,
+    coldStartQuota5hPct,
+    expectedQuota5hPct,
+    coldMultiplier,
+    isCold: survivalProb < 0.5,
+  };
 }
 
 export function fmtTtlDuration(sec: number | null | undefined): string {

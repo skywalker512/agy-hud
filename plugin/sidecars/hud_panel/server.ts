@@ -53,6 +53,9 @@ import {
   resolveLsGeneratorModel,
   schedulePostCallQuotaSample,
 } from './lib/ls-client.ts';
+import { evaluateHudAdvisories } from './lib/advisories.ts';
+import { buildContextTaxAudit } from './lib/context-tax.ts';
+import { computeHeadroomFromInvocations } from './lib/statusline/format.ts';
 import {
   createEmptyTelemetry,
   getTelemetryCached,
@@ -475,6 +478,33 @@ async function startServer() {
         graph,
         accountQuota: fittedQuota,
       });
+      const respNowMs = Date.now();
+      const latestCtxUsed = Number(
+        decoratedTelemetry?.latest?.totalPromptTokens || decoratedTelemetry?.latest?.totalContext || 0,
+      );
+      const latestCtxLimit = Number(
+        decoratedTelemetry?.latest?.contextLimit || decoratedTelemetry?.summary?.contextLimit || 0,
+      );
+      const headroom = computeHeadroomFromInvocations(
+        decoratedTelemetry?.invocations || [],
+        latestCtxUsed,
+        latestCtxLimit,
+      );
+      const advisories = evaluateHudAdvisories({
+        nowMs: respNowMs,
+        telemetry: decoratedTelemetry,
+        accountQuota: fittedQuota,
+        cacheTtl,
+        geminiPulse,
+        headroomTurns: headroom ? headroom.turns : null,
+      });
+      const contextTax = buildContextTaxAudit({
+        conversations,
+        targetConvId: targetId,
+        telemetry: decoratedTelemetry,
+        graph,
+        nowMs: respNowMs,
+      });
       return {
         found: true,
         pendingSession: isPendingSession,
@@ -485,13 +515,15 @@ async function startServer() {
         conversationId: targetId,
         dbPath: target?.dbPath || '',
         ...paths,
-        serverTimeMs: Date.now(),
+        serverTimeMs: respNowMs,
         conversations: enrichedGraph.conversations,
         sessionInfo: enrichedGraph.sessionInfo,
         accountHistory,
         accountQuota: sanitizePublicAccountQuota(fittedQuota),
         cacheTtl,
         geminiPulse,
+        advisories,
+        contextTax,
         ...decoratedTelemetry,
       };
     } catch (err: any) {

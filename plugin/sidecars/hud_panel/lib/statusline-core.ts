@@ -68,6 +68,12 @@ export {
 };
 export { buildInspectReport, formatInspectMarkdown } from './statusline/inspect.ts';
 export {
+  buildContextTaxAudit,
+  buildContextTaxReport,
+  formatContextTaxMarkdown,
+  type ContextTaxAudit,
+} from './context-tax.ts';
+export {
   buildStatuslineCommand,
   configureCliStatusline,
   getDefaultCliSettingsPath,
@@ -163,6 +169,7 @@ export function readFastConversationSnapshot(options: {
     const latestCallMs = summary.latestCallMs || latest?.timestampMs || 0;
     let cacheSurvivalProb: number | null = null;
     let cacheP80RemSec: number | null = null;
+    let cacheWarmStartUSD: number | null = null;
     let cacheMissPenaltyUSD: number | null = null;
 
     if (latestCallMs > 0 && contextUsed >= 2_000) {
@@ -175,6 +182,7 @@ export function readFastConversationSnapshot(options: {
       const pricing = resolveModelPricing(modelId, modelDisplay, modelRaw, latestCallMs);
       if (pricing) {
         const cachedTok = latest?.cachedInput || contextUsed;
+        cacheWarmStartUSD = Math.max(0, (cachedTok / 1_000_000) * Math.max(0, pricing.cached));
         cacheMissPenaltyUSD = Math.max(0, (cachedTok / 1_000_000) * Math.max(0, pricing.input - pricing.cached));
       }
     }
@@ -203,6 +211,7 @@ export function readFastConversationSnapshot(options: {
       latestCallMs,
       cacheSurvivalProb,
       cacheP80RemSec,
+      cacheWarmStartUSD,
       cacheMissPenaltyUSD,
     };
   } catch {
@@ -364,13 +373,21 @@ export function renderStatusline(options: RenderStatuslineOptions): string {
       parts.push(paint(`C ${Math.round(cacheHitPct)}%`, cTone, color));
     }
     if (dbSnap?.cacheSurvivalProb !== null && dbSnap?.cacheSurvivalProb !== undefined) {
-      const pPct = Math.round(dbSnap.cacheSurvivalProb * 100);
+      const prob = dbSnap.cacheSurvivalProb;
+      const pPct = Math.round(prob * 100);
       const tTone = pPct < 40 ? '31' : pPct < 75 ? '33' : '32';
       const remTag =
         dbSnap.cacheP80RemSec !== null && dbSnap.cacheP80RemSec >= 15 && width >= 105
           ? ` ${fmtDurationCompact(dbSnap.cacheP80RemSec)}`
           : '';
       parts.push(paint(`TTL ~${pPct}%${remTag}`, tTone, color));
+      const missUsd = typeof dbSnap.cacheMissPenaltyUSD === 'number' ? dbSnap.cacheMissPenaltyUSD : 0;
+      const warmUsd = typeof dbSnap.cacheWarmStartUSD === 'number' ? dbSnap.cacheWarmStartUSD : missUsd > 0 ? missUsd / 9 : 0;
+      const expUsd = warmUsd + (1 - prob) * missUsd;
+      if (expUsd >= 0.005 && (width >= 130 || (pPct < 50 && width >= 105))) {
+        const qLabel = pPct < 50 ? `COLD ~${fmtUsd(expUsd)}` : `next ~${fmtUsd(expUsd)}`;
+        parts.push(paint(qLabel, pPct < 50 ? '31' : '90', color));
+      }
     }
     if (parts.length) {
       segCache = parts.join(paint(' · ', '90', color));

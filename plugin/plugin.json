@@ -25,6 +25,7 @@
   "suggestedPrompts": [
     "Inspect the current turn's GEN/E2E TPS, TTFT, and context window breakdown",
     "Check my 5h/7d quota runway, spend, and Prompt Cache TTL survival",
+    "Audit my MCP, skill, and rule Context Tax and suggest unused tools to trim",
     "Set up the AGY-HUD terminal /statusline for Antigravity CLI"
   ]
 }

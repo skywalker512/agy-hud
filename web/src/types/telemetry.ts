@@ -714,6 +714,8 @@ export interface CurrentSessionCachePrediction {
   p20Sec: number;
   lastCallMs: number;
   cachedContextTokens: number;
+  warmStartUSD?: number;
+  warmStartQuota5hPct?: number | null;
   missPenaltyUSD: number;
   missPenaltyQuota5hPct: number | null;
 }
@@ -1011,6 +1013,92 @@ export interface GeminiPulseSnapshot {
   error?: string;
 }
 
+export type AdvisoryKind = 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisorySeverity = 'info' | 'warn' | 'bad';
+
+export interface AdvisoryAction {
+  kind: 'copy';
+  labelEn: string;
+  labelZh: string;
+  text: string;
+}
+
+export interface HudAdvisory {
+  id: AdvisoryKind;
+  severity: AdvisorySeverity;
+  sig: string;
+  titleEn: string;
+  titleZh: string;
+  evidenceEn: string;
+  evidenceZh: string;
+  tipEn: string;
+  tipZh: string;
+  action?: AdvisoryAction;
+  meta?: Record<string, string | number | boolean | null>;
+}
+
+export interface ContextTaxToolItem {
+  name: string;
+  group: string;
+  tokens: number;
+  pctOfContext: number;
+  loadedSessions: number;
+  sessionCalls: number;
+  recentCalls14d: number;
+  neverCalled: boolean;
+  honestSessionCostUSD: number;
+  honest14dCostUSD: number;
+}
+
+export interface ContextTaxMcpGroup {
+  server: string;
+  toolCount: number;
+  unusedToolCount: number;
+  totalTokens: number;
+  pctOfContext: number;
+  loadedSessions: number;
+  sessionCalls: number;
+  recentCalls14d: number;
+  honestSessionCostUSD: number;
+  honest14dCostUSD: number;
+}
+
+export interface ContextTaxOverheadSummary {
+  systemPromptTokens: number;
+  skillsTokens: number;
+  rulesTokens: number;
+  toolsSchemaTokens: number;
+  mcpToolsTokens: number;
+  totalFixedTokens: number;
+  contextLimit: number;
+  reportedTotal: number;
+  pctOfLimit: number;
+  pctOfUsed: number;
+  systemPromptItems: TokenBreakdownItem[];
+}
+
+export interface ContextTaxAudit {
+  available: boolean;
+  generatedAtMs: number;
+  windowDays: number;
+  auditedSessions: number;
+  auditedSessionsWithSchema: number;
+  conversationId: string;
+  modelDisplay: string;
+  pricingInputPerM: number;
+  pricingCachedPerM: number;
+  sessionCalls: number;
+  sessionColdStarts: number;
+  recent14dCalls: number;
+  recent14dColdStarts: number;
+  overhead: ContextTaxOverheadSummary;
+  unusedToolCount: number;
+  unusedToolsTokens: number;
+  unusedTools14dCostUSD: number;
+  mcpGroups: ContextTaxMcpGroup[];
+  tools: ContextTaxToolItem[];
+}
+
 export interface StatsSnapshot {
   unchanged?: boolean;
   found?: boolean;
@@ -1033,6 +1121,8 @@ export interface StatsSnapshot {
   accountQuota?: AccountQuota;
   cacheTtl?: CacheTtlOverview;
   geminiPulse?: GeminiPulseSnapshot;
+  advisories?: HudAdvisory[];
+  contextTax?: ContextTaxAudit | null;
   invocations?: Invocation[];
   latest?: Invocation | null;
   latestSustained?: Invocation | null;

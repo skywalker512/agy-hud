@@ -5,7 +5,7 @@ import type { Translations } from '../../i18n';
 import type { StatsSnapshot, TokenBreakdownItem } from '../../types/telemetry';
 import {
   computeHeadroomTurns,
-  evalCacheSurvival,
+  computeNextCallQuote,
   fmtClock,
   fmtDurationShort,
   fmtNum,
@@ -43,11 +43,13 @@ function fmtItemTipList(title: string, items: TokenBreakdownItem[] | undefined, 
 export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
   const nowMs = useNowMs();
   const [hoveredSegIdx, setHoveredSegIdx] = useState<number | null>(null);
+  const [taxOpen, setTaxOpen] = useState(false);
   const [cardWidth, cardRef] = useElementWidth(380);
 
   const found = Boolean(snap?.found);
   const latest = found ? snap?.latest || null : null;
   const breakdown = found ? snap?.contextBreakdown || null : null;
+  const contextTax = found && snap?.contextTax?.available && snap.contextTax.tools.length > 0 ? snap.contextTax : null;
   const s = found ? snap?.summary : undefined;
 
   const effCtx = getEffectiveContextState(snap);
@@ -61,12 +63,13 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
 
   const cachePred = found ? snap?.cacheTtl?.currentSession || null : null;
   const latestMs = cachePred?.lastCallMs || s?.latestCallMs || latest?.timestampMs || 0;
-  let ageBadge: { text: string; sub?: string; tier: 'fresh' | 'warm' | 'stale'; tip: string } | null = null;
+  let ageBadge: { label: string; text: string; sub?: string; tier: 'fresh' | 'warm' | 'stale'; tip: string } | null = null;
   if (found && latestMs > 0) {
     const ageSec = Math.max(0, Math.floor((nowMs - latestMs) / 1000));
     const ageStr = fmtDurationShort(ageSec);
     if (cachePred) {
-      const prob = evalCacheSurvival(cachePred, ageSec);
+      const quote = computeNextCallQuote(cachePred, ageSec);
+      const prob = quote.survivalProb;
       const probPct = Math.round(prob * 100);
       const tier: 'fresh' | 'warm' | 'stale' = prob >= 0.75 ? 'fresh' : prob >= 0.4 ? 'warm' : 'stale';
       const remSafeSec = Math.max(0, cachePred.p80Sec - ageSec);
@@ -90,9 +93,37 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
             : remHalfSec >= 15
               ? t.ctxCacheHalfRem(fmtTtlDuration(remHalfSec))
               : ageStr;
+
+      const hasQuotaQuote = quote.expectedQuota5hPct !== null && quote.expectedQuota5hPct >= 0.01;
+      const hasUsdQuote = quote.expectedUSD >= 0.001;
+      const hasPriceQuote = hasQuotaQuote || hasUsdQuote;
+      const multStr = quote.coldMultiplier >= 10 ? quote.coldMultiplier.toFixed(0) : quote.coldMultiplier.toFixed(1);
+      const isColdAlert = quote.isCold && quote.coldMultiplier >= 1.5;
+
+      const mainText = hasQuotaQuote
+        ? `~${fmtQuotaPct(quote.expectedQuota5hPct)} 5h`
+        : hasUsdQuote
+          ? `~${fmtUsd(quote.expectedUSD)}`
+          : `~${probPct}%`;
+
+      const subText = isColdAlert
+        ? t.ctxCacheColdMult(multStr, probPct)
+        : hasQuotaQuote && hasUsdQuote
+          ? `${fmtUsd(quote.expectedUSD)} · ~${probPct}%`
+          : hasUsdQuote
+            ? `${remSub} · ~${probPct}%`
+            : remSub;
+
+      const quoteLine = hasPriceQuote
+        ? t.lang === 'zh'
+          ? `下一轮起步期望：~${fmtUsd(quote.expectedUSD)}${hasQuotaQuote ? ` (~${fmtQuotaPct(quote.expectedQuota5hPct)} 5h)` : ''} · 热 ${fmtUsd(quote.warmStartUSD)} → 冷 ${fmtUsd(quote.coldStartUSD)}${quote.coldMultiplier >= 1.2 ? ` (当前 ×${multStr})` : ''}`
+          : `Expected next-turn prefill: ~${fmtUsd(quote.expectedUSD)}${hasQuotaQuote ? ` (~${fmtQuotaPct(quote.expectedQuota5hPct)} 5h)` : ''} · warm ${fmtUsd(quote.warmStartUSD)} → cold ${fmtUsd(quote.coldStartUSD)}${quote.coldMultiplier >= 1.2 ? ` (now ×${multStr})` : ''}`
+        : undefined;
+
       ageBadge = {
-        text: `~${probPct}%`,
-        sub: remSub,
+        label: hasPriceQuote ? t.ctxMicroNextQuote : t.ctxMicroCacheTtl,
+        text: mainText,
+        sub: subText,
         tier,
         tip: t.cacheSurvTip({
           ageStr,
@@ -108,11 +139,13 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
           ctxTokStr: fmtNum(cachePred.cachedContextTokens),
           missUsdStr,
           missQuotaStr,
+          quoteLine,
         }),
       };
     } else {
       const tier = ageSec >= 300 ? 'stale' : ageSec >= 120 ? 'warm' : 'fresh';
       ageBadge = {
+        label: t.ctxMicroCacheTtl,
         text: ageStr,
         tier,
         tip: t.cacheAgeTip(ageStr, fmtClock(latestMs)),
@@ -332,9 +365,43 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
           const isDimmed = hoveredSegIdx !== null && !isHighlighted;
           const winPct = limit > 0 ? (seg.tok / limit) * 100 : 0;
           const usedPct = (seg.tok / denomUsed) * 100;
+          const isToolsDefRow = seg.cls === 'seg-tdef' && Boolean(contextTax);
           const tip = hasContext
-            ? `${t.segTip(seg.name, seg.tok, winPct, usedPct)}${seg.detail || ''}`
+            ? `${t.segTip(seg.name, seg.tok, winPct, usedPct)}${seg.detail || ''}${
+                isToolsDefRow
+                  ? t.lang === 'zh'
+                    ? '\n点击展开工具定义审计（含 14 天调用频次与真实成本）'
+                    : '\nClick to expand Tool Schema Audit (14d call ratio & honest cost)'
+                  : ''
+              }`
             : undefined;
+
+          if (isToolsDefRow) {
+            return (
+              <button
+                key={`${seg.name}:${idx}`}
+                type="button"
+                data-tip={tip}
+                aria-expanded={taxOpen}
+                onMouseEnter={() => setHoveredSegIdx(idx)}
+                onClick={() => setTaxOpen((v) => !v)}
+                className={`flex items-center justify-between gap-2 px-1 py-[1px] -mx-1 rounded transition-colors cursor-pointer min-w-0 text-left hover:bg-hud-surface-2 ${
+                  isHighlighted || taxOpen ? 'bg-hud-surface-2' : ''
+                } ${isDimmed ? 'opacity-45' : 'opacity-100'}`}
+              >
+                <span className="inline-flex items-center gap-1 min-w-0 text-[11px] font-hud text-hud-muted">
+                  <span className={`inline-block w-[7px] h-[7px] rounded-[2px] shrink-0 ${seg.cls}`} />
+                  <span className="truncate">{seg.name}</span>
+                  <span className="text-[9px] opacity-65 shrink-0" aria-hidden="true">
+                    {taxOpen ? '▾' : '▸'}
+                  </span>
+                </span>
+                <span className="font-hud-mono text-[11px] font-semibold text-hud-fg tabular-nums shrink-0">
+                  {valStr}
+                </span>
+              </button>
+            );
+          }
 
           return (
             <div
@@ -372,6 +439,95 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
         </div>
       </div>
 
+      {/* Inline Collapsible Tool Schema Audit (0px when collapsed) */}
+      {taxOpen && contextTax && (
+        <div id="context-tax-drawer" className="l2-well px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+            <span className="font-hud text-[10px] font-semibold text-hud-fg-2 truncate">
+              {t.lang === 'zh'
+                ? `工具定义审计 · 近 ${contextTax.windowDays} 天 (${contextTax.auditedSessionsWithSchema} 会话)`
+                : `Tool Schema Audit · ${contextTax.windowDays}d (${contextTax.auditedSessionsWithSchema} sessions)`}
+            </span>
+            {contextTax.unusedToolCount > 0 && (
+              <span
+                className="px-1.5 py-[1px] rounded bg-hud-surface-2 font-hud-mono text-[9.5px] text-hud-muted tabular-nums shrink-0"
+                data-tip={
+                  t.lang === 'zh'
+                    ? `${contextTax.unusedToolCount} 个工具已加载 ≥2 个会话但近 ${contextTax.windowDays} 天 0 次调用（占 ${fmtNum(contextTax.unusedToolsTokens)} tok，按缓存+冷启动折算 ${fmtUsd(contextTax.unusedTools14dCostUSD)}）`
+                    : `${contextTax.unusedToolCount} tools loaded in ≥2 sessions with 0 calls over ${contextTax.windowDays}d (${fmtNum(contextTax.unusedToolsTokens)} tok · ${fmtUsd(contextTax.unusedTools14dCostUSD)} cached+cold)`
+                }
+              >
+                {t.lang === 'zh'
+                  ? `0 调用 ${contextTax.unusedToolCount} 项 · ${fmtNum(contextTax.unusedToolsTokens)}`
+                  : `${contextTax.unusedToolCount} unused · ${fmtNum(contextTax.unusedToolsTokens)}`}
+              </span>
+            )}
+          </div>
+
+          {contextTax.mcpGroups.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {contextTax.mcpGroups.slice(0, 4).map((g) => (
+                <span
+                  key={g.server}
+                  className="ctx-tool-chip"
+                  data-tip={
+                    t.lang === 'zh'
+                      ? `MCP 服务 ${g.server}：${g.toolCount} 个工具（${g.unusedToolCount} 项 0 调用），共 ${g.totalTokens.toLocaleString()} tok（占 ${g.pctOfContext.toFixed(1)}%），近 ${contextTax.windowDays} 天调用 ${g.recentCalls14d} 次 / 加载 ${g.loadedSessions} 会话，折算 ${fmtUsd(g.honest14dCostUSD)}`
+                      : `MCP ${g.server}: ${g.toolCount} tools (${g.unusedToolCount} unused), ${g.totalTokens.toLocaleString()} tok (${g.pctOfContext.toFixed(1)}%), ${g.recentCalls14d} calls / ${g.loadedSessions} sessions, honest ${fmtUsd(g.honest14dCostUSD)}`
+                  }
+                >
+                  <span>mcp:{g.server}</span>
+                  <span className="text-hud-muted">
+                    {fmtNum(g.totalTokens)} · {g.recentCalls14d}c
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-[3px] min-w-0">
+            {contextTax.tools.slice(0, 8).map((tool) => (
+              <div
+                key={tool.name}
+                className="flex items-center justify-between gap-2 text-[10px] min-w-0"
+                data-tip={
+                  t.lang === 'zh'
+                    ? `${tool.name} (${tool.group})\n定义体积：${tool.tokens.toLocaleString()} tok（占当前上下文 ${tool.pctOfContext.toFixed(1)}%）\n调用频次：本会话 ${tool.sessionCalls} 次 · 近 ${contextTax.windowDays} 天 ${tool.recentCalls14d} 次 / 加载 ${tool.loadedSessions} 会话\n真实成本（缓存读取 + 冷启动）：本会话 ${fmtUsd(tool.honestSessionCostUSD)} · 近 ${contextTax.windowDays} 天 ${fmtUsd(tool.honest14dCostUSD)}`
+                    : `${tool.name} (${tool.group})\nSchema size: ${tool.tokens.toLocaleString()} tok (${tool.pctOfContext.toFixed(1)}% of ctx)\nUsage: ${tool.sessionCalls} this session · ${tool.recentCalls14d} calls / ${tool.loadedSessions} sessions (${contextTax.windowDays}d)\nHonest cost (cached + cold): ${fmtUsd(tool.honestSessionCostUSD)} session · ${fmtUsd(tool.honest14dCostUSD)} (${contextTax.windowDays}d)`
+                }
+              >
+                <span
+                  className={`font-hud-mono truncate min-w-0 flex-1 ${
+                    tool.neverCalled ? 'text-hud-muted' : 'text-hud-fg'
+                  }`}
+                >
+                  {tool.name}
+                </span>
+                <span className="font-hud-mono text-hud-muted tabular-nums shrink-0">
+                  {fmtNum(tool.tokens)}
+                </span>
+                <span
+                  className={`font-hud-mono tabular-nums shrink-0 w-[46px] text-right ${
+                    tool.neverCalled ? 'text-hud-muted opacity-70' : 'text-hud-fg-2'
+                  }`}
+                >
+                  {tool.recentCalls14d}/{tool.loadedSessions}s
+                </span>
+                <span className="font-hud-mono text-hud-muted tabular-nums shrink-0 w-[44px] text-right">
+                  {fmtUsd(tool.honest14dCostUSD)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="font-hud text-[9px] text-hud-muted opacity-80 leading-snug">
+            {t.lang === 'zh'
+              ? `成本按缓存读取 ($${contextTax.pricingCachedPerM}/M) + 冷启动差价 ($${contextTax.pricingInputPerM}/M) 折算；完整报告可运行 /agy-hud --context-tax`
+              : `Cost uses cached ($${contextTax.pricingCachedPerM}/M) + cold-start ($${contextTax.pricingInputPerM}/M) pricing; ask /agy-hud to trim unused MCPs.`}
+          </div>
+        </div>
+      )}
+
       {/* Clean 2-Column Context Health Strip: Headroom · Cache TTL Countdown */}
       <div className="ctx-micro-strip grid grid-cols-2 gap-1.5 min-w-0">
         <div
@@ -388,7 +544,9 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
           className={`l2-well px-2.5 py-1.5 flex flex-col gap-[1px] min-w-0${ageBadge ? ' cursor-help' : ''}`}
           data-tip={ageBadge?.tip}
         >
-          <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">{t.ctxMicroCacheTtl}</span>
+          <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">
+            {ageBadge?.label || t.ctxMicroCacheTtl}
+          </span>
           <span className={`font-hud-mono text-[12px] font-bold tabular-nums truncate ${survColor}`}>
             {ageBadge ? ageBadge.text : '--'}
           </span>

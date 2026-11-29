@@ -43,7 +43,6 @@ interface BarSegment {
   widthPct: number;
   colorClass: string;
   extraClass?: string;
-  tip: string;
 }
 
 function normSlug(s: string | undefined): string {
@@ -177,7 +176,6 @@ function InvocationRowImpl({
         ...item,
         pct,
         widthPct: widths[idx],
-        tip: `${item.label}: ${fmtSec(item.value)} (${pct.toFixed(0)}%)`,
       };
     });
   }, [ttftSec, thinkSec, toolSec, streamSec, genSec, r.isToolStall, t]);
@@ -282,7 +280,7 @@ function InvocationRowImpl({
             <span className="row-micro-pill is-turn">T#{r.turnIndex}</span>
           )}
           <span className="history-model">{modelTag}</span>
-          <span className={`cache-pill ${cTier}${diagTip ? ' cursor-help' : ''}`} data-tip={diagTip}>{cPct}</span>
+          <span className={`cache-pill ${cTier}`}>{cPct}</span>
           {diagTag && (
             <span className={`row-micro-pill ${diagClass} cursor-help`} data-tip={diagTip}>
               {diagTag}
@@ -306,10 +304,7 @@ function InvocationRowImpl({
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <span
-            className={`ttft-pill ${tTier} cursor-help`}
-            data-tip={`${t.inspPhaseTtft}: ${fmtSec(r.ttftSec)} (${ttftTierLabel})`}
-          >
+          <span className={`ttft-pill ${tTier}`}>
             TTFT {fmtSec(r.ttftSec)}
           </span>
           <span className="font-hud-mono text-[12px] font-semibold tabular-nums whitespace-nowrap">
@@ -498,9 +493,8 @@ function InvocationRowImpl({
                   {waterfallSegments.map((seg) => (
                     <span
                       key={seg.key}
-                      className={`insp-wf-seg h-full first:rounded-l-full last:rounded-r-full transition-opacity hover:opacity-85 ${seg.colorClass}${seg.extraClass ? ` ${seg.extraClass}` : ''}`}
+                      className={`insp-wf-seg h-full first:rounded-l-full last:rounded-r-full ${seg.colorClass}${seg.extraClass ? ` ${seg.extraClass}` : ''}`}
                       style={{ width: `${seg.widthPct.toFixed(2)}%` }}
-                      data-tip={seg.tip}
                     />
                   ))}
                 </div>

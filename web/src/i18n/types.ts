@@ -442,6 +442,7 @@ export interface Translations {
     ctxTokStr: string;
     missUsdStr: string;
     missQuotaStr: string;
+    quoteLine?: string;
   }) => string;
   cacheTtlCardTitle: string;
   cacheTtlHeaderSummary: (pairs: number, missUsdStr: string) => string;
@@ -475,6 +476,8 @@ export interface Translations {
   ctxMicroHeadroom: string;
   ctxMicroCacheHit: string;
   ctxMicroCacheTtl: string;
+  ctxMicroNextQuote: string;
+  ctxCacheColdMult: (mult: string, probPct: number) => string;
   ctxMicroSpendQuota: string;
   heroCachePill: (pct: string) => string;
   heroCacheTip: (pct: string, cached: string, newIn: string) => string;

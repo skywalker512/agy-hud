@@ -100,6 +100,7 @@ export interface FastDbSnapshot {
   latestCallMs: number;
   cacheSurvivalProb: number | null;
   cacheP80RemSec: number | null;
+  cacheWarmStartUSD?: number | null;
   cacheMissPenaltyUSD: number | null;
 }
 
@@ -188,7 +189,12 @@ export interface InspectTelemetryReport {
       p80Sec: number;
       p50Sec: number;
       remSafeSec: number;
+      warmStartUSD?: number;
+      expectedNextUSD?: number;
+      coldMultiplier?: number;
       missPenaltyUSD: number;
+      warmStartQuota5hPct?: number | null;
+      expectedNextQuota5hPct?: number | null;
       missPenaltyQuota5hPct: number | null;
     } | null;
   };
@@ -234,6 +240,13 @@ export interface InspectTelemetryReport {
     }[];
   };
   recentCalls: InspectCallRow[];
+  advisories?: {
+    id: string;
+    severity: string;
+    title: string;
+    evidence: string;
+    copyCommand?: string;
+  }[];
   hints: string[];
 }
 

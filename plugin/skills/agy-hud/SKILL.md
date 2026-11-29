@@ -29,15 +29,20 @@ node scripts/inspect.mjs --inspect --json
 # Inspect more recent calls or target a specific conversation UUID
 node scripts/inspect.mjs --inspect --calls 15
 node scripts/inspect.mjs --inspect --conversation <conversation-uuid>
+
+# Audit MCP, skill, rule & tool schema Context Tax (honest cached + cold-start cost)
+node scripts/inspect.mjs --context-tax
+node scripts/inspect.mjs --context-tax --json
 ```
 
 ### How to Present Results
 
 - **Speed & Latency**: Distinguish post-TTFT streaming speed (`GEN TPS`) from end-to-end speed (`E2E TPS`), highlight `TTFT` (flagging turns `> 3s`), and note single-packet `BUF` responses separately so averages are clear.
 - **Context Window & Headroom**: Report current token usage vs. cap, `%` used, estimated headroom turns (`~Nt`), and top context consumers (especially `Tool Results` / `Tool Defs` bloat if present).
-- **Prompt Cache & TTL**: Report latest & session cache hit rate, estimated `P80` / `P50` survival window, live survival probability, and the dollar/quota penalty if the cache expires.
+- **Prompt Cache, Pre-Flight Quote & TTL**: Report latest & session cache hit rate, estimated `P80` / `P50` survival window, live survival probability, **expected next-turn prefill quote** (warm vs. cold multiplier), and any active Flight Advisories (quota wall switch math or cold-cache `/compact` sweet spot).
+- **Context Tax Audit (`--context-tax`)**: Report total fixed prefix (`System Prompt + Skills + Rules + Tool Defs`), group MCP tools by server, show `14d calls / loaded sessions` alongside honest **cached + cold-start** cost (never exaggerate by multiplying schemas by full uncached rate), and suggest concrete unused MCP servers or heavy rules to trim.
 - **Quota & Spend**: Report session spend (and recursive subagent/Swarm tree rollup when present), local history totals, and live 5h/7d quota pools + runway if available from the Language Server.
-- **Actionable Recommendation**: End with 1–2 concise takeaways (e.g., whether to `/compact`, continue before cache TTL expires, or inspect a slow tool call).
+- **Actionable Recommendation**: End with 1–2 concise takeaways (e.g., whether to `/compact`, continue before cache TTL expires, switch to a lighter model before a quota wall, or disable an unused MCP server).
 
 ## 2. Configure Antigravity CLI `/statusline`
 

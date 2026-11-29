@@ -301,8 +301,9 @@
   }
 
   .hud-tooltip {
-    @apply fixed z-[9999] pointer-events-none rounded-lg bg-hud-card text-hud-fg font-hud-mono leading-[1.45] whitespace-pre-line break-words;
+    @apply fixed z-[9999] pointer-events-none rounded-lg bg-hud-card text-hud-fg font-hud-mono leading-[1.45] whitespace-pre-line break-words overflow-hidden;
     max-width: min(340px, calc(100vw - 16px));
+    max-height: min(360px, calc(100vh - 24px));
     padding: 8px 10px;
     border: 1px solid color-mix(in srgb, var(--hud-fg) 14%, transparent);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);

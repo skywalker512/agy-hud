@@ -16,8 +16,10 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildContextTaxReport,
   buildInspectReport,
   configureCliStatusline,
+  formatContextTaxMarkdown,
   formatInspectMarkdown,
   inspectCliStatusline,
   parseStatuslineStdin,
@@ -29,7 +31,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 
 interface ParsedArgs {
-  mode: 'statusline' | 'inspect' | 'setup' | 'remove' | 'status';
+  mode: 'statusline' | 'inspect' | 'context-tax' | 'setup' | 'remove' | 'status';
   json: boolean;
   twoLine: boolean;
   noColor: boolean;
@@ -48,6 +50,7 @@ const HELP_TEXT = `AGY-HUD CLI Statusline & Read-Only Telemetry Inspector
 Usage:
   node statusline.ts [options]                      Render /statusline (reads CLI JSON from stdin)
   node statusline.ts --inspect [--json] [--calls N] Print full read-only telemetry report
+  node statusline.ts --context-tax [--json]         Audit MCP, skill, rule & tool schema Context Tax
   node statusline.ts --setup-statusline             Configure ~/.gemini/antigravity-cli/settings.json
   node statusline.ts --remove-statusline            Remove AGY-HUD from CLI settings.json
   node statusline.ts --status                       Show current CLI statusLine configuration
@@ -82,6 +85,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       out.help = true;
     } else if (arg === '--inspect') {
       out.mode = 'inspect';
+    } else if (arg === '--context-tax') {
+      out.mode = 'context-tax';
     } else if (arg === '--setup-statusline') {
       out.mode = 'setup';
     } else if (arg === '--remove-statusline') {
@@ -232,6 +237,19 @@ async function runCli(argv = process.argv.slice(2)): Promise<number> {
       process.stdout.write(`${res.message}\n`);
     }
     return res.ok ? 0 : 1;
+  }
+
+  if (args.mode === 'context-tax') {
+    const report = await buildContextTaxReport({
+      appDataDir: args.appDataDir,
+      conversationId: args.conversationId,
+    });
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatContextTaxMarkdown(report)}\n`);
+    }
+    return 0;
   }
 
   if (args.mode === 'inspect') {

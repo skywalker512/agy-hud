@@ -6,6 +6,7 @@ import type { CallDetailPayload, ChildSessionItem, Compaction, Invocation, Lang,
 import { fmtCachePct, fmtQuotaPct, fmtSec, fmtTps, fmtUsd, formatModelTag } from '../../utils/format';
 import { IconChevronDown, IconChevronRight } from '../common/Icons';
 import { ContextWindowCard } from './ContextWindowCard';
+import { FlightAdvisorBar } from './FlightAdvisorBar';
 import { HeroSpeedCards } from './HeroSpeedCards';
 import { KpiGrid } from './KpiGrid';
 import { LiveQuotaCard } from './LiveQuotaCard';
@@ -170,6 +171,9 @@ export function LiveTab({
         geminiPulse={snap?.geminiPulse}
         t={t}
       />
+
+      {/* Single-slot unified Flight Advisory bar (0px when calm; max 1 item; never stacks) */}
+      <FlightAdvisorBar snap={snap} t={t} />
 
       {/* Sentinel right below HeroSpeedCards for smart scroll-aware PulseBar */}
       <div ref={heroSentinelRef} className="h-0 -my-[5px] pointer-events-none" aria-hidden="true" />
