@@ -15,17 +15,17 @@ Zero-cost (**$0/month, no credit card required**) 5-minute telemetry collector &
 ## Deploy in 3 Minutes ($0 Free Tier)
 
 ```bash
-cd workers/gemini-pulse
+# Install workspace dependencies from the repository root
 npm ci
 
 # 1. Sign in to Cloudflare (opens browser, no credit card required for Workers Free + KV)
-npx wrangler login
+npx -w workers/gemini-pulse wrangler login
 
-# 2. Create the KV namespace and copy the returned `id` into wrangler.jsonc
-npx wrangler kv namespace create GEMINI_PULSE_KV
+# 2. Create the KV namespace and copy the returned `id` into workers/gemini-pulse/wrangler.jsonc
+npx -w workers/gemini-pulse wrangler kv namespace create GEMINI_PULSE_KV
 
 # 3. Build static site & deploy the Worker + 5m Cron Trigger
-npm run deploy
+npm -w workers/gemini-pulse run deploy
 ```
 
 ### Trigger the First Snapshot Immediately (Optional)

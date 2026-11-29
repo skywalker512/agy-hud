@@ -48,11 +48,13 @@ export function PulseApp() {
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [metric, setMetric] = useState<PulseChartMetric>('ttft');
   const [range, setRange] = useState<PulseRange>('24h');
-  const [showVercel, setShowVercel] = useState<boolean>(true);
+  const [showVercel, setShowVercel] = useState<boolean>(false);
   const [splitProviders, setSplitProviders] = useState<boolean>(false);
-  const [selectedFamilies, setSelectedFamilies] = useState<string[]>(() =>
-    GEMINI_SPECS.slice(0, 4).map((s) => s.family),
-  );
+  const [selectedFamilies, setSelectedFamilies] = useState<string[]>([
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+  ]);
   const [expandedFamily, setExpandedFamily] = useState<string | null>('gemini-4-neon');
 
   const activeTheme = getThemeById(themeId);
@@ -167,13 +169,17 @@ export function PulseApp() {
   }, [singleModel, effectiveIsIntraday, metric]);
 
   const canShowVercelOnChart =
-    effectiveIsIntraday && (metric === 'ttft' || metric === 'tps' || metric === 'uptime');
+    effectiveIsIntraday && !splitProviders && (metric === 'ttft' || metric === 'uptime');
 
   const vercelDisabledReason = !effectiveIsIntraday
     ? isZh ? 'Vercel AI Gateway 不提供 7 天历史，仅在 ≤24h 实时窗口提供旁证曲线' : 'Vercel AI Gateway has no 7d history; available on 2h/6h/24h'
-    : metric === 'cache'
-      ? isZh ? 'Vercel AI Gateway 不提供缓存命中率指标' : 'Vercel AI Gateway does not expose cache hit %'
-      : isZh ? 'Vercel AI Gateway 不提供 E2E 延迟指标' : 'Vercel AI Gateway does not expose E2E latency';
+    : splitProviders
+      ? isZh ? '单模型节点拆解模式下不叠加 Vercel 曲线' : 'Disabled while splitting OpenRouter providers'
+      : metric === 'tps'
+        ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
+        : metric === 'cache'
+          ? isZh ? 'Vercel AI Gateway 不提供缓存命中率指标' : 'Vercel AI Gateway does not expose cache hit %'
+          : isZh ? 'Vercel AI Gateway 不提供 E2E 延迟指标' : 'Vercel AI Gateway does not expose E2E latency';
 
   const overallStatus = useMemo<'ok' | 'degraded' | 'outage' | 'loading'>(() => {
     if (!models.length && loading) return 'loading';
@@ -260,7 +266,21 @@ export function PulseApp() {
               class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 font-mono text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)] disabled:opacity-50"
               title={isZh ? '立即刷新大盘数据' : 'Refresh Pulse now'}
             >
-              <span class={loading ? 'animate-spin' : ''}>↻</span>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                class={loading ? 'animate-spin' : ''}
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <path d="M21 3v6h-6" />
+              </svg>
               <span class="hidden sm:inline">
                 {loading ? (isZh ? '同步中' : 'Sync') : formatAgeText(data?.fetchedAtMs || 0, isZh, nowTick)}
               </span>
@@ -287,7 +307,7 @@ export function PulseApp() {
 
             <a
               href="../#install"
-              class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-white no-underline transition-opacity hover:opacity-90 sm:inline-flex"
+              class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-fg)] no-underline transition-opacity hover:opacity-90 sm:inline-flex"
             >
               {isZh ? '安装插件' : 'Install'}
             </a>
@@ -338,7 +358,7 @@ export function PulseApp() {
             </span>
             <span class="text-[var(--faint)]">·</span>
             <span class="font-mono text-[11px] text-[var(--muted)]">
-              OR{hasVercel ? ' + VC' : ''} · {formatAgeText(data?.fetchedAtMs || 0, isZh, nowTick)}
+              OpenRouter{hasVercel ? ' + Vercel' : ''} · {formatAgeText(data?.fetchedAtMs || 0, isZh, nowTick)}
             </span>
             {stale && (
               <span
@@ -474,7 +494,7 @@ export function PulseApp() {
                       : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--fg)]'
                   }`}
                 >
-                  {isZh ? 'OR 节点拆解' : 'Split OR Providers'}
+                  {isZh ? '节点拆解' : 'Split Providers'}
                 </button>
               )}
 
@@ -507,7 +527,11 @@ export function PulseApp() {
                 <span class="flex flex-wrap items-center gap-3">
                   <span class="inline-flex items-center gap-1.5">
                     <span class="inline-block w-3 border-t-2 border-solid border-[var(--muted)]" />
-                    <span>{effectiveIsIntraday ? 'OpenRouter (30m · 5m采样)' : 'OpenRouter (7d 日均)'}</span>
+                    <span>
+                      {effectiveIsIntraday
+                        ? isZh ? 'OpenRouter (30m · 5m采样)' : 'OpenRouter (30m · 5m samples)'
+                        : isZh ? 'OpenRouter (7d 日均)' : 'OpenRouter (7d daily)'}
+                    </span>
                   </span>
                   {showVercel && canShowVercelOnChart && (
                     <span class="inline-flex items-center gap-1.5">
@@ -525,6 +549,7 @@ export function PulseApp() {
             <PulseModelSelector
               models={models}
               selectedFamilies={selectedFamilies}
+              mode={data?.mode || 'worker'}
               isZh={isZh}
               onToggleModel={(fam) => {
                 toggleFamily(fam);
@@ -532,6 +557,7 @@ export function PulseApp() {
               }}
               onSoloModel={(fam) => {
                 setSelectedFamilies([fam]);
+                setShowVercel(true);
                 setExpandedFamily(fam);
               }}
             />
@@ -557,8 +583,8 @@ export function PulseApp() {
             </h2>
             <p class="mt-1.5 text-[12.5px] leading-relaxed text-[var(--muted)]">
               {isZh
-                ? 'OpenRouter 统计为近 30 分钟滚动窗口（每 5 分钟采样记录至 24 小时环形缓存），Vercel AI Gateway 为近 1 小时 Vertex TTFT / 吞吐 / 可用率。两源口径不混算平均，图中用「实线 = OpenRouter、同色虚线 = Vercel 1h」并列展示；当 OpenRouter 偏慢但 Vercel Vertex ≤3.5s 且可用率 ≥99% 时，标记为「OR 路由偏慢 · Vercel 正常」以减少误报。'
-                : 'OpenRouter reports a 30m rolling window (sampled every 5m into a 24h ring buffer), while Vercel AI Gateway reports a 1h Vertex TTFT, throughput, and uptime window. Both sources are never blindly averaged: solid lines show OpenRouter and matching dashed lines show Vercel 1h.'}
+                ? 'OpenRouter 统计为近 30 分钟滚动窗口（每 5 分钟采样写入 24 小时环形缓存），Vercel AI Gateway 为近 1 小时 Vertex TTFT 与可用率旁证（因吞吐口径不同，TPS 不跨源叠加）。两源永不混算平均：实线为 OpenRouter、同色虚线为 Vercel 1h；当 OpenRouter 偏慢但 Vercel Vertex 仍在 7 天基线正常区间且可用率 ≥99% 时，标记为「OpenRouter 路由偏慢 · Vercel 正常」以消除误报。'
+                : 'OpenRouter reports a 30m rolling window (sampled every 5m into a 24h ring buffer), while Vercel AI Gateway provides a 1h Vertex TTFT & uptime cross-check (TPS is omitted on Vercel due to differing throughput definitions). Sources are never averaged: solid lines show OpenRouter and matching dashed lines show Vercel 1h, using each model’s 7d baseline for dual-source consensus.'}
             </p>
           </div>
 
@@ -575,7 +601,7 @@ export function PulseApp() {
             </div>
             <a
               href="../#install"
-              class="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-white no-underline transition-opacity hover:opacity-90"
+              class="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-[var(--accent-fg)] no-underline transition-opacity hover:opacity-90"
             >
               <span>{isZh ? '一行命令安装 AGY-HUD' : 'Install AGY-HUD'}</span>
               <IconArrowUpRight size={14} />
@@ -648,7 +674,7 @@ export function PulseApp() {
                 />
                 <button
                   type="submit"
-                  class="h-8 cursor-pointer rounded-lg bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-white hover:opacity-90"
+                  class="h-8 cursor-pointer rounded-lg bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-[var(--accent-fg)] hover:opacity-90"
                 >
                   {isZh ? '保存' : 'Save'}
                 </button>

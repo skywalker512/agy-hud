@@ -982,6 +982,8 @@ export function schedulePostCallQuotaSample(
   const sigChanged = callSig !== lastEventCallSig;
 
   if (!sigChanged && (!firstPendingCallAtMs || !isIdle)) return;
+  // Do not reset an already-armed idle sample timer on unchanged /api/stats polls (prevents starvation livelock)
+  if (!sigChanged && pendingEventSampleTimer) return;
 
   const isFirstInit = lastEventCallSig === '';
   lastEventCallSig = callSig;
@@ -1001,15 +1003,21 @@ export function schedulePostCallQuotaSample(
   }
 
   if (pendingEventSampleTimer) clearTimeout(pendingEventSampleTimer);
-  const waitMs = isIdle ? delayMs : 1500;
-  pendingEventSampleTimer = setTimeout(() => {
-    pendingEventSampleTimer = null;
-    const fireNow = Date.now();
-    const sinceLast = fireNow - Math.max(quotaCache.fetchedAtMs || 0, lastEventSampleAtMs);
-    if (sinceLast < minCooldownMs || quotaCache.inFlight) return;
-    lastEventSampleAtMs = fireNow;
-    firstPendingCallAtMs = 0;
-    void getUserStatusCached(false, true).catch(() => {});
-  }, waitMs);
-  pendingEventSampleTimer?.unref?.();
+  const armTimer = (ms: number) => {
+    pendingEventSampleTimer = setTimeout(() => {
+      pendingEventSampleTimer = null;
+      const fireNow = Date.now();
+      const sinceLast = fireNow - Math.max(quotaCache.fetchedAtMs || 0, lastEventSampleAtMs);
+      if (sinceLast < minCooldownMs || quotaCache.inFlight) {
+        const retryMs = quotaCache.inFlight ? 2000 : Math.max(1000, minCooldownMs - sinceLast + 250);
+        armTimer(retryMs);
+        return;
+      }
+      lastEventSampleAtMs = fireNow;
+      firstPendingCallAtMs = 0;
+      void getUserStatusCached(false, true).catch(() => {});
+    }, ms);
+    pendingEventSampleTimer?.unref?.();
+  };
+  armTimer(isIdle ? delayMs : 1500);
 }

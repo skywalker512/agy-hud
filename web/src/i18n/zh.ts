@@ -9,7 +9,7 @@ export const zh: Translations = {
   optLatest: '自动最新活跃',
   tabLive: '实时',
   tabCalls: '调用',
-  tabInsights: '洞察',
+  tabPulse: '大盘',
   tabAccount: '配额',
   genLabel: '生成速度',
   livePill: '生成中',
@@ -51,7 +51,7 @@ export const zh: Translations = {
   tabOut: '输出',
   tabCache: '缓存率',
   tabCtx: '上下文',
-  tabQuota: '配额%',
+  tabQuota: '配额',
   noCalls: '暂无调用记录',
   histTitle: '逐次调用明细',
   histHint: '点击行展开详情',
@@ -567,10 +567,6 @@ export const zh: Translations = {
   pulseStatusOff: '离线',
   pulseStatusUnknown: '检测中',
   pulseLoading: '正在同步 OpenRouter + Vercel 双源 Gemini 大盘…',
-  pulseToggleOn: '在线',
-  pulseToggleOff: '关闭',
-  pulseDisableTip: '切换为纯离线模式（不发起任何外部大盘 GET 请求）',
-  pulseEnableTip: '开启只读 OpenRouter (30m) + Vercel AI Gateway (1h) + Google Cloud 状态大盘对比',
   pulseDisabledNote: '已关闭外网大盘同步，首字归因仅参考本机 7 天历史基线。',
   pulseRefreshTip: (clock) => `刷新 Gemini 双源大盘${clock ? `（上次 ${clock}）` : ''}`,
   pulseErrorNote: (err) => `暂时无法获取外部 Gemini 大盘（${err}），当前已回退至本机 7 天基线。`,
@@ -578,8 +574,6 @@ export const zh: Translations = {
   pulseColCache: '缓存',
   pulseColUp: '可用',
   pulseFootnote: (clock) => `经 agy-hud Worker 聚合（OpenRouter 30m · Vercel 1h · GCP）· 只读 GET · 不上传本机数据${clock ? ` · ${clock}` : ''}`,
-  pulseRowLocalTip: (p50Ttft, p90Ttft, p50Tps, cachePct, calls) =>
-    `你的 7 天本机（${calls} 次）：首字 P50 ${p50Ttft}（P90 ${p90Ttft}）· 速度 ${p50Tps} · 缓存 ${cachePct}`,
   pulseRowNoLocal: '你的 7 天本机：暂无该模型记录',
   pulseRowTip: (i) =>
     `${i.label} · 全球 30 分钟大盘（${i.provider}，${i.req30m} 次请求）\n` +

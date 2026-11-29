@@ -10,13 +10,17 @@ on:
       - 'AGENTS.md'
       - 'plugin/sidecars/hud_panel/ui/**'
       - 'plugin/sidecars/hud_panel/lib/pulse-core.ts'
+      - 'plugin/sidecars/hud_panel/lib/pulse-chart-core.ts'
       - 'workers/gemini-pulse/**'
       - '.github/workflows/deploy-cloudflare.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: cloudflare-agy-hud
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -40,6 +44,10 @@ jobs:
           npm run build:site
 
       - name: Deploy Worker + Static Assets to agy-hud.512.pub
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
         working-directory: workers/gemini-pulse
-        run: npx wrangler deploy
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN secret is not configured."
+            exit 1
+          fi
+          npx wrangler deploy

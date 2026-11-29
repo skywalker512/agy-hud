@@ -36,6 +36,8 @@
           var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = theme;
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc && theme === 'light') tc.setAttribute('content', '#fafafa');
         } catch (e) {}
         window.addEventListener('DOMContentLoaded', function () {
           setTimeout(function () {

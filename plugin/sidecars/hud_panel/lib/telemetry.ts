@@ -196,7 +196,7 @@ function resolveEnumModel(modelEnum, localEnumMap, conversations) {
   const known = KNOWN_MODEL_ENUMS.get(modelEnum);
   let found = localEnumMap.get(modelEnum) || globalModelEnumCache.get(modelEnum) || null;
   if (!found || (!found.modelId && !known?.modelId)) {
-    refreshGlobalModelCatalog(conversations, !found);
+    refreshGlobalModelCatalog(conversations, false);
     found = localEnumMap.get(modelEnum) || globalModelEnumCache.get(modelEnum) || found;
   }
   if (found && known) {
@@ -992,10 +992,11 @@ const TELEMETRY_CACHE_MAX = 8;
 
 export function getTelemetryCached(target, conversations) {
   const cacheKey = `${target.id}|${target.dbPath || ''}|${target.key}|${getLsModelCatalogVersion()}`;
-  const hit = telemetryCache.get(cacheKey);
-  if (hit) {
-    telemetryCache.delete(cacheKey);
-    telemetryCache.set(cacheKey, hit);
+  const slotKey = target.id || cacheKey;
+  const hit = telemetryCache.get(slotKey);
+  if (hit && hit.cacheKey === cacheKey) {
+    telemetryCache.delete(slotKey);
+    telemetryCache.set(slotKey, hit);
     return hit;
   }
   const fallbackTsMs = target.dbMtimeMs || target.updatedMs || 0;
@@ -1024,8 +1025,9 @@ export function getTelemetryCached(target, conversations) {
       promptFull: t.promptFull || t.promptPreview || '',
     });
   }
-  const entry = { telemetry, detailIndex };
-  telemetryCache.set(cacheKey, entry);
+  const entry = { cacheKey, telemetry, detailIndex };
+  telemetryCache.delete(slotKey);
+  telemetryCache.set(slotKey, entry);
   if (telemetryCache.size > TELEMETRY_CACHE_MAX) {
     const oldestKey = telemetryCache.keys().next().value;
     if (oldestKey) telemetryCache.delete(oldestKey);

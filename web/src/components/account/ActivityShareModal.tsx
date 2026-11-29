@@ -1,3 +1,4 @@
+import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AccountHistory, DailyHeatmapDay } from '../../types/telemetry';
 import { computeActivityInsights } from '../../utils/activityStats';
@@ -152,7 +153,7 @@ export function ActivityShareModal({
     };
   }, [open, theme, activeSpan, activeChart, hideSpend, isZh, days, weeks, insights, effectiveTierLabel]);
 
-  if (!open || !hm) return null;
+  if (!open || !hm || days.length === 0) return null;
 
   const flashStatus = (msg: string) => {
     setStatusMsg(msg);
@@ -223,7 +224,7 @@ export function ActivityShareModal({
     { id: 'light', label: isZh ? '极简白' : 'Light', dot: '#E2E8F0' },
   ];
 
-  return (
+  const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-2.5 bg-black/60 backdrop-blur-[3px]"
       role="dialog"
@@ -250,7 +251,7 @@ export function ActivityShareModal({
           <button
             type="button"
             className="collapse-btn"
-            aria-label="Close"
+            aria-label={isZh ? '关闭' : 'Close'}
             onClick={onClose}
           >
             <IconX size={12} />
@@ -375,4 +376,6 @@ export function ActivityShareModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }

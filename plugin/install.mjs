@@ -267,18 +267,17 @@ function tryBuildUiIfInSourceRepo(sourceDir, { allowBuild = true, logger = conso
   const runNpm = (args, timeout) => {
     if (process.platform === 'win32') {
       const npmExecPath = process.env.npm_execpath;
-      if (npmExecPath && existsSync(npmExecPath)) {
-        execFileSync(process.execPath, [npmExecPath, ...args], { stdio: 'inherit', timeout });
+      const bundledNpmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      const npmScript = (npmExecPath && existsSync(npmExecPath))
+        ? npmExecPath
+        : existsSync(bundledNpmCli)
+          ? bundledNpmCli
+          : '';
+      if (npmScript) {
+        execFileSync(process.execPath, [npmScript, ...args], { stdio: 'inherit', timeout });
         return;
       }
-      const quoteWin = (s) => (/\s/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s);
-      const cmdLine = `npm.cmd ${args.map(quoteWin).join(' ')}`;
-      execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
-        stdio: 'inherit',
-        timeout,
-        windowsVerbatimArguments: true,
-      });
-      return;
+      throw new Error('Could not locate npm-cli.js alongside Node.js executable on Windows.');
     }
     execFileSync('npm', args, { stdio: 'inherit', timeout });
   };
@@ -419,10 +418,22 @@ export function runInstall({
   };
 }
 
-export function runUninstall({ targetDir = getDefaultTargetDir() } = {}) {
+export function runUninstall({ targetDir = getDefaultTargetDir(), force = false } = {}) {
   const resolvedTarget = resolve(targetDir);
   if (pathExists(resolvedTarget)) {
     const wasLink = isSymlinkPath(resolvedTarget);
+    if (!wasLink && !force) {
+      const manifest = readPluginManifest(resolvedTarget);
+      if (!manifest || manifest.name !== PLUGIN_NAME) {
+        return {
+          ok: false,
+          removed: false,
+          wasLink: false,
+          targetDir: resolvedTarget,
+          message: `Refused to remove ${resolvedTarget}: not an ${PLUGIN_NAME} plugin directory (pass --force to override).`,
+        };
+      }
+    }
     removeWithRetry(resolvedTarget);
     return {
       ok: true,
@@ -1183,10 +1194,24 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (opts.command === 'uninstall') {
-    const res = runUninstall({ targetDir });
+    const res = runUninstall({ targetDir, force: opts.force });
+    if (res.ok && (resolve(targetDir) === resolve(getDefaultTargetDir()) || opts.settingsPath)) {
+      try {
+        runRemoveStatusline({
+          targetDir,
+          sourceDir,
+          settingsPath: opts.settingsPath || '',
+          force: false,
+        });
+      } catch {
+        /* non-fatal if CLI settings do not exist */
+      }
+    }
     if (opts.json) console.log(JSON.stringify(res, null, 2));
-    else console.log(res.message);
-    return 0;
+    else if (res.ok) console.log(res.message);
+    else console.error(res.message);
+    if (!res.ok) process.exitCode = 1;
+    return res.ok ? 0 : 1;
   }
 
   if (opts.command === 'statusline') {

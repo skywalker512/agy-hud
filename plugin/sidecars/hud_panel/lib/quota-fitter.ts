@@ -688,9 +688,14 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
   const aggOpts = { store, activeAccountId };
 
   const allCalls: any[] = [];
+  const seenBotIds = new Set<string>();
   let earliestCallTs = Infinity;
   for (const s of graph?.summaries || []) {
     for (const c of s.recentCalls || []) {
+      if (c.botId) {
+        if (seenBotIds.has(c.botId)) continue;
+        seenBotIds.add(c.botId);
+      }
       allCalls.push(c);
       if (c.ts > 0 && c.ts < earliestCallTs) earliestCallTs = c.ts;
     }

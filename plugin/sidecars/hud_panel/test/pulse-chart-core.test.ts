@@ -80,9 +80,10 @@ test('buildPulseChartData aligns OpenRouter, Vercel 1h dashed same-color, and lo
   const localSeries = data.series.find((s) => s.source === 'local');
 
   assert.ok(orSeries && vcSeries && localSeries);
-  // Orthogonal visual encoding: same color for OR & VC, dashed for VC, foreground token for Local
+  // Orthogonal visual encoding: same color for OpenRouter & Vercel, dashed for Vercel, foreground token for Local
   assert.equal(vcSeries.color, orSeries.color);
   assert.equal(vcSeries.dashed, true);
+  assert.equal(vcSeries.sourceTag, 'Vercel 1h');
   assert.equal(localSeries.color, 'var(--hud-fg)');
   // Low sample local bucket (calls = 2) flagged lowSample and outlier (18s) does not crush global Y-axis
   assert.equal(localSeries.points[1]?.lowSample, true);
@@ -154,4 +155,86 @@ test('buildSegmentedSvgPaths splits on idle gaps and keeps lowSample dots unlink
   // First segment [a,b], c is isolated by gap + lowSample d, second segment [e,f]
   assert.equal(segs.length, 2);
   assert.ok(DAY > 0);
+});
+
+test('buildPulseChartData preserves 0% uptime outages, excludes Vercel on TPS, and skips Vercel during provider split', () => {
+  const m = makeModel({
+    series: {
+      ...makeModel().series!,
+      intraday30m: [
+        { bucketMs: NOW - 15 * MIN, x: '11:45', p50TtftSec: 2.0, p50Tps: 110, cacheHitPct: 70, uptime30mPct: 0, vercelTtftSec: 2.2, vercelTps: 190, vercelUptime1hPct: 0, byProvider: { Vertex: { ttft: 2.0, tps: 110 }, 'AI Studio': { ttft: 2.4, tps: 90 } } },
+        { bucketMs: NOW, x: '12:00', p50TtftSec: 2.1, p50Tps: 112, cacheHitPct: 72, uptime30mPct: 100, vercelTtftSec: 2.3, vercelTps: 195, vercelUptime1hPct: 100, byProvider: { Vertex: { ttft: 2.1, tps: 112 }, 'AI Studio': { ttft: 2.5, tps: 95 } } },
+      ],
+    },
+  });
+
+  // 0% uptime point must be retained
+  const up = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'uptime',
+    range: '6h',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  const orUp = up.series.find((s) => s.source === 'openrouter');
+  const vcUp = up.series.find((s) => s.source === 'vercel');
+  assert.equal(orUp?.points[0]?.val, 0);
+  assert.equal(vcUp?.points[0]?.val, 0);
+
+  // TPS must NOT overlay Vercel (incompatible throughput definition)
+  const tps = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'tps',
+    range: '6h',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  assert.equal(tps.series.some((s) => s.source === 'vercel'), false);
+
+  // Provider split must suppress Vercel overlay even if showVercel is true
+  const split = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'ttft',
+    range: '6h',
+    showVercel: true,
+    splitProviders: true,
+    isZh: true,
+  });
+  assert.equal(split.series.some((s) => s.source === 'vercel'), false);
+});
+
+test('buildPulseChartData falls back to 5m local buckets on 6h when 30m only has 1 bucket in window', () => {
+  const m = makeModel({
+    local: {
+      calls7d: 10,
+      calls24h: 10,
+      intraday24h: [
+        { bucketMs: NOW, x: '12:00', calls: 7, p50TtftSec: 2.4, p50Tps: 105, cacheHitPct: 80 },
+      ],
+      intraday5m2h: [
+        { bucketMs: NOW - 15 * MIN, x: '11:45', calls: 4, p50TtftSec: 2.3, p50Tps: 109, cacheHitPct: 83 },
+        { bucketMs: NOW, x: '12:00', calls: 3, p50TtftSec: 2.2, p50Tps: 110, cacheHitPct: 84 },
+      ],
+    },
+  });
+  const res = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'ttft',
+    range: '6h',
+    showVercel: false,
+    splitProviders: false,
+    showLocal: true,
+    localFocusFamily: 'gemini-4-neon',
+    isZh: true,
+  });
+  const local = res.series.find((s) => s.source === 'local');
+  assert.ok(local);
+  assert.equal(local.sourceTag, '本机·5m');
+  assert.equal(local.points.length, 2);
 });

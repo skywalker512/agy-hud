@@ -64,10 +64,12 @@ function fmtTtftNum(sec: number): { num: string; unit: string } {
   return { num: sec.toFixed(1), unit: 's' };
 }
 
-function ttftBarColor(sec: number): string {
-  if (sec < 4.0) return 'var(--seg-cache)';
-  if (sec < 8.0) return 'var(--hud-warn)';
-  return 'var(--hud-bad)';
+function ttftBarColor(sec: number, baselineSec: number): string {
+  const badCut = baselineSec > 0 ? Math.min(6.0, Math.max(3.5, baselineSec * 2.5)) : 6.0;
+  const warnCut = baselineSec > 0 ? Math.min(2.2, Math.max(1.8, baselineSec * 1.5)) : 2.2;
+  if (sec >= badCut) return 'var(--hud-bad)';
+  if (sec >= warnCut) return 'var(--hud-warn)';
+  return 'var(--seg-cache)';
 }
 
 export function HeroSpeedCards({
@@ -251,7 +253,7 @@ export function HeroSpeedCards({
         y,
         w: Math.max(3, slotW),
         h: barH,
-        color: ttftBarColor(v),
+        color: ttftBarColor(v, baselineTtft),
         isLast,
         isLive: isLast && liveBarSec !== null,
       };
@@ -274,7 +276,7 @@ export function HeroSpeedCards({
     const tip = t.ttftBarsTip(vals.length, fmtSec(latestSec), sharePct, fmtSec(avgTtftSec || latestSec));
 
     return { w, h, bars, avgY, tip };
-  }, [found, invocations, avgTtftSec, latest, liveBarSec, isWaitingTtft, isActivelyGenerating, liveLockedTtftSec, liveGenElapsedSec, t]);
+  }, [found, invocations, avgTtftSec, baselineTtft, latest, liveBarSec, isWaitingTtft, isActivelyGenerating, liveLockedTtftSec, liveGenElapsedSec, t]);
 
   const { calmGlobal, attributionBanner } = useMemo(() => {
     const attr = geminiPulse?.attribution;
@@ -304,7 +306,7 @@ export function HeroSpeedCards({
       inFlight: attr.inFlightCount,
     });
     const tip = vP50
-      ? `${baseTip}\nVercel AI (1h Vertex): P50 ${vP50}${attr.vercelP50Tps ? ` · ${fmtTps(attr.vercelP50Tps)} t/s` : ''}`
+      ? `${baseTip}\nVercel AI (1h Vertex): P50 ${vP50}`
       : baseTip;
 
     const calm = gP50
@@ -539,7 +541,7 @@ export function HeroSpeedCards({
                   : 'var(--seg-cache)'
               : isActivelyGenerating && liveLockedTtftSec !== null
                 ? 'var(--hud-ok)'
-                : ttftBarColor(activeSec);
+                : ttftBarColor(activeSec, baselineTtft);
             return (
               <div className={`ttft-wait-track${!isLiveTrack ? ' is-idle' : ''}`} aria-hidden="true">
                 <div

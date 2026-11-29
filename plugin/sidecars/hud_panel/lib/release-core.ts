@@ -307,6 +307,7 @@ export async function downloadVerifiedArchive(
       });
 
       if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel?.().catch(() => {});
         const location = res.headers?.get?.('location');
         if (!location) {
           throw new Error(`Redirect response (${res.status}) missing Location header`);
@@ -320,24 +321,51 @@ export async function downloadVerifiedArchive(
       }
 
       if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
         throw new Error(`Archive download failed with HTTP ${res.status}`);
       }
 
       const declaredLen = Number(res.headers?.get?.('content-length') || 0);
       if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        await res.body?.cancel?.().catch(() => {});
         throw new Error(`Archive exceeds maximum allowed size (${declaredLen} > ${maxBytes} bytes)`);
       }
 
-      const arrayBuf = await res.arrayBuffer();
-      if (arrayBuf.byteLength === 0) {
-        throw new Error('Downloaded archive is empty');
+      let buffer: Buffer;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            totalBytes += value.byteLength;
+            if (totalBytes > maxBytes) {
+              await reader.cancel().catch(() => {});
+              throw new Error(`Archive exceeds maximum allowed size (${totalBytes} > ${maxBytes} bytes)`);
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        buffer = Buffer.concat(chunks, totalBytes);
+      } else {
+        const arrayBuf = await res.arrayBuffer();
+        if (arrayBuf.byteLength > maxBytes) {
+          throw new Error(`Archive exceeds maximum allowed size (${arrayBuf.byteLength} > ${maxBytes} bytes)`);
+        }
+        buffer = Buffer.from(arrayBuf);
       }
-      if (arrayBuf.byteLength > maxBytes) {
-        throw new Error(`Archive exceeds maximum allowed size (${arrayBuf.byteLength} > ${maxBytes} bytes)`);
+
+      if (buffer.byteLength === 0) {
+        throw new Error('Downloaded archive is empty');
       }
 
       return {
-        buffer: Buffer.from(arrayBuf),
+        buffer,
         finalUrl: currentUrl,
         contentType: res.headers?.get?.('content-type') || '',
       };
@@ -407,14 +435,14 @@ function readTarOctal(buf: Buffer, offset: number, length: number): number {
 
 function parsePaxRecords(data: Buffer): Record<string, string> {
   const out: Record<string, string> = {};
-  const text = data.toString('utf8');
   let pos = 0;
-  while (pos < text.length) {
-    const spaceIdx = text.indexOf(' ', pos);
+  // PAX record lengths are defined in UTF-8 bytes, not UTF-16 code units
+  while (pos < data.length) {
+    const spaceIdx = data.indexOf(0x20, pos);
     if (spaceIdx === -1) break;
-    const len = parseInt(text.slice(pos, spaceIdx), 10);
-    if (!Number.isFinite(len) || len <= 0) break;
-    const record = text.slice(spaceIdx + 1, pos + len);
+    const len = parseInt(data.subarray(pos, spaceIdx).toString('ascii'), 10);
+    if (!Number.isFinite(len) || len <= 0 || pos + len > data.length) break;
+    const record = data.subarray(spaceIdx + 1, pos + len).toString('utf8');
     const eqIdx = record.indexOf('=');
     if (eqIdx !== -1) {
       out[record.slice(0, eqIdx)] = record.slice(eqIdx + 1).replace(/\n$/, '');

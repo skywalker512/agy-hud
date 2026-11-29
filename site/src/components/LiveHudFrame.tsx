@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Locale } from '../i18n/content';
 import {
+  AGY_THEMES,
   buildHostThemePayload,
   type AgyTheme,
   type ContrastMode,
@@ -9,8 +10,8 @@ import { IconActivity, IconClock, IconSpark, IconSwarm } from './Icons';
 
 export interface DemoJumpRequest {
   id: string;
-  tab: 'live' | 'calls' | 'account' | 'quota' | 'insights';
-  action?: 'live-top' | 'simulate-ttft' | 'swarm' | 'calls-top' | 'global-trend' | 'quota' | 'cache-ttl' | 'arena' | 'wrapped';
+  tab: 'live' | 'calls' | 'quota' | 'pulse';
+  action?: 'live-top' | 'context' | 'simulate-ttft' | 'swarm' | 'calls-top' | 'global-trend' | 'quota' | 'cache-ttl' | 'wrapped';
 }
 
 export interface DemoJumpCmd extends DemoJumpRequest {
@@ -20,28 +21,33 @@ export interface DemoJumpCmd extends DemoJumpRequest {
 interface LiveHudFrameProps {
   locale: Locale;
   theme: AgyTheme;
+  activeThemeId: string;
   contrast: ContrastMode;
   jumpCmd?: DemoJumpCmd | null;
-  canReturnToFeature?: boolean;
-  onReturnToFeature?: () => void;
   onCycleTheme: () => void;
+  onSelectTheme: (themeId: string) => void;
+  onPreviewTheme: (themeId: string | null) => void;
   onJumpDemo: (req: DemoJumpRequest) => void;
 }
 
 export function LiveHudFrame({
   locale,
   theme,
+  activeThemeId,
   contrast,
   jumpCmd,
-  canReturnToFeature,
-  onReturnToFeature,
   onCycleTheme,
+  onSelectTheme,
+  onPreviewTheme,
   onJumpDemo,
 }: LiveHudFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initialLangRef = useRef<Locale>(locale);
   const initialModeRef = useRef<'dark' | 'light'>(theme.mode);
-  const [activeStop, setActiveStop] = useState<string>('live');
+  const iframeReadyRef = useRef<boolean>(false);
+  const pendingJumpRef = useRef<DemoJumpCmd | null>(null);
+  const didAutoSimRef = useRef<boolean>(false);
+  const [activeStop, setActiveStop] = useState<string>('simulate-ttft');
   const isZh = locale === 'zh';
 
   const syncFrame = useCallback(() => {
@@ -64,8 +70,12 @@ export function LiveHudFrame({
   useEffect(() => {
     if (!jumpCmd) return;
     setActiveStop(jumpCmd.id);
+    didAutoSimRef.current = true;
     const win = iframeRef.current?.contentWindow;
-    if (!win) return;
+    if (!iframeReadyRef.current || !win) {
+      pendingJumpRef.current = jumpCmd;
+      return;
+    }
     win.postMessage(
       {
         type: 'agy-demo-navigate',
@@ -77,24 +87,48 @@ export function LiveHudFrame({
   }, [jumpCmd]);
 
   useEffect(() => {
+    let autoTimer: number | null = null;
     const onMessage = (event: MessageEvent) => {
       if (
         event.source === iframeRef.current?.contentWindow &&
         event.data &&
         event.data.type === 'agy-demo-ready'
       ) {
+        iframeReadyRef.current = true;
         syncFrame();
+        const queued = pendingJumpRef.current;
+        if (queued) {
+          pendingJumpRef.current = null;
+          const win = iframeRef.current?.contentWindow;
+          win?.postMessage(
+            { type: 'agy-demo-navigate', tab: queued.tab, action: queued.action || '' },
+            '*',
+          );
+          return;
+        }
+        // Auto-play one gentle live TTFT stopwatch cycle on initial arrival so visitors see live motion immediately
+        if (!didAutoSimRef.current) {
+          didAutoSimRef.current = true;
+          autoTimer = window.setTimeout(() => {
+            const win = iframeRef.current?.contentWindow;
+            if (!win) return;
+            win.postMessage({ type: 'agy-demo-navigate', tab: 'live', action: 'simulate-ttft' }, '*');
+          }, 900);
+        }
       }
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (autoTimer !== null) window.clearTimeout(autoTimer);
+    };
   }, [syncFrame]);
 
   const tourStops: Array<DemoJumpRequest & { label: string; icon: 'clock' | 'activity' | 'swarm' | 'spark' }> = [
     { id: 'simulate-ttft', tab: 'live', action: 'simulate-ttft', label: isZh ? '模拟等首字' : 'Sim TTFT', icon: 'clock' },
-    { id: 'global-trend', tab: 'insights', action: 'global-trend', label: isZh ? '大盘趋势' : 'Pulse Trends', icon: 'activity' },
+    { id: 'global-trend', tab: 'pulse', action: 'global-trend', label: isZh ? '双源大盘' : 'Pulse Chart', icon: 'activity' },
     { id: 'swarm', tab: 'live', action: 'swarm', label: isZh ? 'Swarm 树' : 'Swarm Tree', icon: 'swarm' },
-    { id: 'wrapped', tab: 'insights', action: 'wrapped', label: isZh ? '战报海报' : '2x Poster', icon: 'spark' },
+    { id: 'wrapped', tab: 'quota', action: 'wrapped', label: isZh ? '战报海报' : '2× Poster', icon: 'spark' },
   ];
 
   const renderIcon = (kind: 'clock' | 'activity' | 'swarm' | 'spark') => {
@@ -107,7 +141,7 @@ export function LiveHudFrame({
   return (
     <div
       id="live-demo"
-      class="w-full scroll-mt-20 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]"
+      class="flex w-full scroll-mt-20 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] lg:max-h-[calc(100vh-88px)]"
       style={{ boxShadow: 'var(--hud-frame-shadow)' }}
     >
       {/* Antigravity Auxiliary Side-Pane Chrome */}
@@ -124,32 +158,21 @@ export function LiveHudFrame({
           </span>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5">
-          {canReturnToFeature && onReturnToFeature && (
-            <button
-              type="button"
-              onClick={onReturnToFeature}
-              class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--tint-accent-border)] bg-[var(--tint-accent)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-85"
-            >
-              <span>↩ {isZh ? '返回' : 'Back'}</span>
-            </button>
+        <button
+          type="button"
+          onClick={onCycleTheme}
+          title={isZh ? '点击切换下一套 Antigravity 主题' : 'Click to cycle Antigravity theme'}
+          class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--fg-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+        >
+          <span
+            class="h-2 w-2 rounded-full"
+            style={{ backgroundColor: theme.swatches[2] }}
+          />
+          <span class="max-w-[116px] truncate">{theme.name}</span>
+          {contrast === 'strong' && (
+            <span class="text-[9px] text-[var(--muted)]">HC</span>
           )}
-          <button
-            type="button"
-            onClick={onCycleTheme}
-            title={isZh ? '点击切换下一套 Antigravity 主题' : 'Click to cycle Antigravity theme'}
-            class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--fg-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
-          >
-            <span
-              class="h-2 w-2 rounded-full"
-              style={{ backgroundColor: theme.swatches[2] }}
-            />
-            <span class="max-w-[116px] truncate">{theme.name}</span>
-            {contrast === 'strong' && (
-              <span class="text-[9px] text-[var(--muted)]">HC</span>
-            )}
-          </button>
-        </div>
+        </button>
       </div>
 
       {/* Real compiled `web/` HUD iframe driven by shared fixture + live host theme sync */}
@@ -158,29 +181,66 @@ export function LiveHudFrame({
         src={`./hud-demo/index.html?lang=${initialLangRef.current}&mode=${initialModeRef.current}`}
         title={isZh ? 'AGY-HUD 真实交互面板预览' : 'AGY-HUD Real Interactive Panel Preview'}
         onLoad={syncFrame}
-        class="block h-[640px] w-full border-0 bg-[var(--bg)]"
+        class="block h-[540px] w-full border-0 bg-[var(--bg)] sm:h-[580px] lg:h-[600px] lg:min-h-[420px] lg:flex-1"
       />
 
-      {/* Interactive Feature Jump Tour Bar */}
-      <div class="grid grid-cols-4 gap-1 border-t border-[var(--border)] bg-[var(--bg-subtle)] p-1.5">
+      {/* Interactive Feature Tour Chips */}
+      <div class="flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-2">
+        <span class="shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-wide text-[var(--faint)]">
+          {isZh ? '直达' : 'Try'}
+        </span>
         {tourStops.map((stop) => {
-          const active = activeStop === stop.id;
+          const isActive = activeStop === stop.id;
           return (
             <button
               key={stop.id}
               type="button"
               onClick={() => onJumpDemo(stop)}
-              class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[10.5px] font-semibold transition-all ${
-                active
-                  ? 'border border-[var(--tint-accent-border)] bg-[var(--tint-accent)] text-[var(--accent-ink)]'
-                  : 'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]'
+              class={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                isActive
+                  ? 'border-[var(--tint-accent-border)] bg-[var(--tint-accent)] text-[var(--accent-ink)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]'
               }`}
             >
               {renderIcon(stop.icon)}
-              <span class="truncate">{stop.label}</span>
+              <span>{stop.label}</span>
             </button>
           );
         })}
+      </div>
+
+      {/* Tactile 16-theme quick swatch bar right under the live HUD bezel */}
+      <div
+        class="flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg-subtle)]/75 px-3 py-1.5"
+        onMouseLeave={() => onPreviewTheme(null)}
+      >
+        <span class="shrink-0 font-mono text-[9.5px] font-medium text-[var(--faint)]">
+          {isZh ? '16 套官方主题' : '16 Themes'}
+        </span>
+        <div class="flex flex-wrap items-center justify-end gap-1" role="group" aria-label={isZh ? '快速切换主题' : 'Quick theme switch'}>
+          {AGY_THEMES.map((item) => {
+            const isSelected = item.id === activeThemeId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={item.name}
+                aria-label={item.name}
+                aria-pressed={isSelected}
+                onMouseEnter={() => onPreviewTheme(item.id)}
+                onClick={() => onSelectTheme(item.id)}
+                class={`h-3 w-3 cursor-pointer rounded-full border transition-transform hover:scale-125 ${
+                  isSelected
+                    ? 'scale-110 border-[var(--fg)] ring-1 ring-[var(--fg)]/45'
+                    : 'border-[var(--border-strong)]/80 opacity-85 hover:opacity-100'
+                }`}
+                style={{
+                  background: `linear-gradient(135deg, ${item.swatches[0]} 48%, ${item.swatches[2]} 52%)`,
+                }}
+              />
+            );
+          })}
+        </div>
       </div>
     </div>
   );

@@ -128,11 +128,15 @@
   }
 }
 
-/* Stack 2 hero speed cards & icon-only 4-tab bar below 268px to guarantee zero collision */
-@media (max-width: 268px) {
+/* Stack 2 hero speed cards below 300px so KPI + global P50 badge never collide */
+@media (max-width: 300px) {
   .hero-speed-grid {
     grid-template-columns: 1fr !important;
   }
+}
+
+/* Stack context breakdown & icon-only 4-tab bar below 268px to guarantee zero collision */
+@media (max-width: 268px) {
   .ctx-breakdown-grid {
     grid-template-columns: 1fr !important;
   }

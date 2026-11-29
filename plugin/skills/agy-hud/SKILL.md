@@ -66,4 +66,4 @@ Remind the user that inside an active `agy` CLI session they can also toggle or 
 ## 3. Opening the Visual Side Pane
 
 If the user asks to open the visual **AGY-HUD** side pane in the Antigravity App:
-- Surface the AGY-HUD side-pane toggle if UI plugin navigation is available, or guide them to click the **AGY-HUD** icon in the Auxiliary Side Pane (`Live` · `Calls` · `Account`).
+- Surface the AGY-HUD side-pane toggle if UI plugin navigation is available, or guide them to click the **AGY-HUD** icon in the Auxiliary Side Pane (`Live` · `Calls` · `Quota` · `Pulse`).

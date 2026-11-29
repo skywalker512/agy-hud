@@ -43,7 +43,7 @@ function selectActivePools(
   const curName = `${currentModel?.modelDisplay || ''} ${currentModel?.modelId || ''} ${currentModel?.model || ''}`.toLowerCase();
   if (curName.trim()) {
     const wantsClaude = /\b(?:claude|opus|sonnet|haiku|gpt|o1|o3|o4)\b/.test(curName);
-    const wantsGemini = /\b(?:gemini|neon|hydrogen)\b/.test(curName);
+    const wantsGemini = /\b(?:gemini|carbon|neon|hydrogen|argon)\b/.test(curName);
     const matched = pools.filter((p) => {
       const lbl = (p.label || '').toLowerCase();
       if (wantsClaude && (lbl.includes('claude') || lbl.includes('gpt'))) return true;
@@ -63,7 +63,7 @@ export function LiveQuotaCard({ quota, summary, sessionInfo, currentModel, t, on
   if (!activePools.length) return null;
 
   return (
-    <section className="hud-card flex flex-col gap-2 min-w-0">
+    <section id="live-quota-card" className="hud-card flex flex-col gap-2 min-w-0">
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="card-k">{t.liveQuotaTitle}</span>

@@ -152,6 +152,7 @@ export async function buildInspectReport(
     nowMs,
     calibrationPath: quotaCalPath,
     fitPath: quotaFitPath,
+    readOnly: true,
   });
   const decoratedTelemetry = attachTelemetryQuotaPredictions(rawTelemetry, fittedQuota, {
     fitPath: quotaFitPath,
@@ -168,7 +169,9 @@ export async function buildInspectReport(
   });
   const accountHistory = buildAccountHistory(graph, nowMs);
 
-  const invs: any[] = Array.isArray(decoratedTelemetry.invocations) ? decoratedTelemetry.invocations : [];
+  const rawInvs: any[] = Array.isArray(decoratedTelemetry.invocations) ? decoratedTelemetry.invocations : [];
+  const forkInfo = decoratedTelemetry.forkInfo || null;
+  const invs: any[] = forkInfo && forkInfo.ownCalls > 0 ? rawInvs.filter((x) => !x.isInherited) : rawInvs;
   const latest = decoratedTelemetry.latest || null;
   const s = decoratedTelemetry.summary || {};
 

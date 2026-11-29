@@ -45,9 +45,9 @@
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="docs/assets/screenshots/hud-account-dark-en.png" alt="AGY-HUD 账户页签（深色）" width="100%" />
+      <img src="docs/assets/screenshots/hud-account-dark-en.png" alt="AGY-HUD 配额页签（深色）" width="100%" />
       <br />
-      <sub><strong>账户（Account）</strong> —— 斜纹 5h/7d 续航条、<code>k</code> 倍率规则、缓存 TTL 曲线、16w/52w 冰山热力图与一键升级。</sub>
+      <sub><strong>配额（Quota）</strong> —— 斜纹 5h/7d 续航条、4×2 账单表、<code>k</code> 倍率规则、缓存 TTL 曲线、16w/52w 冰山热力图与一键升级。</sub>
     </td>
     <td width="33%" align="center">
       <img src="docs/assets/screenshots/hud-calls-light-en.png" alt="AGY-HUD 浅色主题同步" width="100%" />
@@ -113,7 +113,7 @@ node plugin/install.mjs --uninstall
 
 ## <a id="interface-tour"></a>界面导览 · 一读就懂
 
-围绕 Antigravity 窄侧边栏精心排布，三个页签各自回答一个核心问题：
+围绕 Antigravity 窄侧边栏精心排布，四个页签各自回答一个核心问题：
 
 ### 1. 实时（Live）—— *这一轮现在跑得怎么样？*
 - **主速度卡片与面积迷你折线**：清晰区分首字后流式速率（`GEN TPS`）与端到端速率（`E2E TPS`），附相对会话均值涨跌徽章与贴底平滑迷你面积图，自动剔除单包毛刺干扰。
@@ -122,13 +122,13 @@ node plugin/install.mjs --uninstall
 - **原生 AGY Swarm 蜂群驾驶舱与递归树汇总**：进入 Swarm 或多级子代理会话时自动浮现，集中呈现 `@rosterName` 实时状态、分配任务、`Board #seq`、主会话+全量后代节点递归费用/输出/配额汇总，以及协调者↔工作节点一键互跳。
 
 ### 2. 调用（Calls）—— *刚才那次为什么变慢或变贵了？*
-- **会话 & 全球双模趋势浏览器**：支持全历史 6 大指标（`速度` / `首字` / `输出` / `缓存` / `上下文` / `配额%`，含缩略图刷选、拖选缩放、`跟随最新`），并可一键切至 **Global 全局趋势**，直接叠加 OpenRouter 7d/5m Gemini 全球大盘曲线（含 Vertex / AI Studio 拆分）与本机曲线同图对比。
+- **会话趋势浏览器**：支持全历史 6 大指标（`速度` / `首字` / `输出` / `缓存率` / `上下文` / `配额`，含缩略图刷选、拖选缩放、`跟随最新`），并可叠加当前模型的 OpenRouter 全球参考基线。
 - **五页签调用详情检视器**：展开任意一行即可切换 `概览`（四格核心条、按比例绘制的 `TTFT / 思考 / 工具生成 & TC-WAIT / 正文流式` **耗时瀑布图**与 **Token 构成条**）、`思考`、`工具`、`回复`、`原始数据`。
 - **检索、筛选与报告导出**：按 `/` 即时搜索模型、提示词与工具名；通过异常胶囊快速过滤 `慢首字 >3s`、`低缓存 <60%`、`卡顿/单包`、`压缩`；支持按最慢/最贵排序，并一键复制 **Markdown / JSON** 诊断报告。
 
-### 3. 配额（Quota）与 4. 洞察（Insights）—— *配额够用吗？大盘稳不稳？*
-- **双源 Gemini 大盘、本机 vs 全球对比与对比 PK**：同时汇聚 **OpenRouter (30m)**、**Vercel AI Gateway (1h)** 与 **Google Cloud Status**（同步提供独立公开大盘 [`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)），实时评估本机首字、吞吐与缓存命中，在主速度卡片下方直接展示内联归因条，并支持本机 / OpenRouter / Vercel 节点同屏指标 PK。
-- **5h / 7d 双窗口斜纹续航条与统一账单对照**：在配额进度条内用斜纹区标出重置前预计消耗，合并呈现**本机 vs 账号（今日 / 近 7 天 / 本月 / 累计）2×4 对照表**，并展示实测拟合的模型 `k` 倍率与 7 分桶提示词缓存 TTL 生存曲线（`P80` / `P50` 安全窗口）。
+### 3. 配额（Quota）与 4. 大盘（Pulse）—— *配额够用吗？大盘稳不稳？*
+- **双源 Gemini 大盘与本机叠图对比**：在独立的 **大盘（Pulse）** 页签汇聚 **OpenRouter (30m)**、**Vercel AI Gateway (1h)** 与 **Google Cloud Status**（同步提供独立公开大盘 [`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)），支持当前模型本机 / OpenRouter / Vercel 三方首字对照与 `2h / 6h / 24h / 7d` 趋势折线，并在主速度卡片下方展示内联慢首字归因条。
+- **5h / 7d 双窗口斜纹续航条与统一账单对照**：在 **配额（Quota）** 页签用斜纹区标出重置前预计消耗，以窄屏友好的 **4 行 × 2 列（本机 vs 账号）** 账单对照呈现今日 / 近 7 天 / 本月 / 累计花费，并集中展示模型 `k` 倍率与 7 分桶 Log-Logistic 提示词缓存 TTL 生存曲线（`P80` / `P50` 安全窗口）。
 - **16w/52w 冰山热力图与 2x 战报海报**：自动合并 App、CLI（`agy`）、ACP 与 IDE 数据，提供 **16 周 / 52 周活跃热力图**、**单色 Token 冰山图**、一键生成 **2x 高清 PNG Wrapped 战报海报**（赛博 / 流金 / 浅色三套主题），以及应用内安全一键升级。
 
 ---
@@ -149,7 +149,7 @@ node plugin/install.mjs --uninstall
 
 | 快捷键 / 手势 | 功能说明 |
 | :--- | :--- |
-| `1` / `2` / `3` | 切换 **实时（Live）** / **调用（Calls）** / **账户（Account）** 页签 |
+| `1` / `2` / `3` / `4` | 切换 **实时（Live）** / **调用（Calls）** / **配额（Quota）** / **大盘（Pulse）** 页签 |
 | `/` | 聚焦调用日志搜索框（自动切换至 **调用** 页签） |
 | `Esc` | 清空搜索词、关闭弹出菜单或取消图表十字准星 |
 | 在趋势图上**横向拖拽**（`≥ 8 px`） | 拉框放大选定的历史区间 |
@@ -171,7 +171,7 @@ node plugin/install.mjs --uninstall
 
 | 文档 | 说明 |
 | :--- | :--- |
-| [产品官网](https://agy-hud.512.pub/) | 交互式三页签 HUD 演示、16 套主题同步与系统自适应安装引导（[`site/`](site/)） |
+| [产品官网](https://agy-hud.512.pub/) | 交互式四页签 HUD 演示、16 套主题同步与系统自适应安装引导（[`site/`](site/)） |
 | [Gemini 实时雷达](https://agy-hud.512.pub/pulse/) | 5 分钟粒度公开 Gemini 全球首字、速度、缓存与 GCP 故障看板（[`workers/gemini-pulse/`](workers/gemini-pulse/)） |
 | [安装与自升级指南](docs/INSTALLATION.zh-CN.md) | 自定义路径、指定版本、`--doctor` 诊断、安全模型与排障（[English](docs/INSTALLATION.md)） |
 | [完整使用与技术指南](docs/GUIDE.zh-CN.md) | Swarm 驾驶舱、Gemini 大盘、缓存 TTL 数学模型、IRLS `k` 拟合、Protobuf 映射与接口文档（[English](docs/GUIDE.md)） |

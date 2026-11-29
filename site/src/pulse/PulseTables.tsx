@@ -51,9 +51,9 @@ export function PulseUnifiedTable({
           <thead>
             <tr class="border-b border-[var(--border)] text-[10.5px] font-semibold uppercase tracking-wide text-[var(--faint)]">
               <th class="py-2 pr-3">{isZh ? '模型' : 'Model'}</th>
-              <th class="py-2 pr-3">OR TTFT P50 / P90 / P99</th>
-              <th class="py-2 pr-3">{isZh ? 'OR 吞吐' : 'OR TPS'}</th>
-              <th class="py-2 pr-3">Vercel 1h (TTFT · TPS)</th>
+              <th class="py-2 pr-3">OpenRouter TTFT P50 / P90 / P99</th>
+              <th class="py-2 pr-3">{isZh ? 'OpenRouter 吞吐' : 'OpenRouter TPS'}</th>
+              <th class="py-2 pr-3">{isZh ? 'Vercel 1h (首字 · 可用)' : 'Vercel 1h (TTFT · Up)'}</th>
               <th class="py-2 pr-3">{isZh ? '均上下文' : 'Avg Ctx'}</th>
               <th class="py-2 pr-3">{isZh ? '思考' : 'Think'}</th>
               <th class="py-2 pr-3">{isZh ? 'Tool 报错' : 'Tool Err'}</th>
@@ -72,17 +72,24 @@ export function PulseUnifiedTable({
                 <Fragment key={m.family}>
                   <tr
                     onClick={() => onToggleExpand(m.family)}
-                    aria-expanded={isOpen}
                     class={`cursor-pointer border-b border-[var(--border)]/60 transition-colors hover:bg-[var(--surface-2)]/60 ${
                       isOpen ? 'bg-[var(--surface-2)]/50' : ''
                     }`}
                   >
                     <td class="py-2.5 pr-3 font-semibold text-[var(--fg)] whitespace-nowrap">
-                      <span class="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleExpand(m.family);
+                        }}
+                        class="inline-flex cursor-pointer items-center gap-2 bg-transparent p-0 text-left font-semibold text-[var(--fg)]"
+                      >
                         <span class="font-mono text-[10px] text-[var(--faint)]">{isOpen ? '▾' : '▸'}</span>
                         <span class="h-2 w-2 shrink-0 rounded-full" style={{ background: m.color }} />
                         <span>{m.shortLabel}</span>
-                      </span>
+                      </button>
                     </td>
                     <td class="py-2.5 pr-3 font-mono whitespace-nowrap">
                       <span class="font-semibold text-[var(--fg)]">
@@ -106,20 +113,20 @@ export function PulseUnifiedTable({
                       </span>
                     </td>
                     <td class="py-2.5 pr-3 font-mono whitespace-nowrap">
-                      {vercel && (vercel.p50TtftSec !== null || vercel.p50Tps !== null) ? (
+                      {vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null) ? (
                         <span class="text-[var(--fg-2)]">
                           <span class="font-semibold text-[var(--fg)]">
                             {vercel.p50TtftSec !== null ? `${vercel.p50TtftSec.toFixed(1)}s` : '--'}
                           </span>
                           <span class="text-[var(--faint)]"> · </span>
-                          <span>{vercel.p50Tps !== null ? `${Math.round(vercel.p50Tps)} t/s` : '--'}</span>
+                          <span>{fmtUptime(vercel.uptime1hPct ?? vercel.uptime15mPct)}</span>
                         </span>
                       ) : (
                         <span class="text-[var(--faint)]">--</span>
                       )}
                     </td>
                     <td class="py-2.5 pr-3 font-mono whitespace-nowrap text-[var(--fg-2)]">
-                      {m.avgPromptTokens !== null ? `${Math.round(m.avgPromptTokens / 1000)}K` : '--'}
+                      {fmtTokens(m.avgPromptTokens)}
                     </td>
                     <td class="py-2.5 pr-3 font-mono whitespace-nowrap">
                       {m.reasoningSharePct !== null ? (
@@ -152,7 +159,7 @@ export function PulseUnifiedTable({
                               style={{ width: `${Math.max(4, reqShare)}%`, background: m.color }}
                             />
                           </div>
-                          <span class="text-[var(--fg-2)]">{Math.round(m.requestCount30m / 1000)}K</span>
+                          <span class="text-[var(--fg-2)]">{fmtTokens(m.requestCount30m)}</span>
                         </div>
                       ) : (
                         <span class="text-[var(--muted)]">--</span>

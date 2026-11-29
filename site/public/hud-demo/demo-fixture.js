@@ -916,6 +916,82 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       cacheHitPct: clamp(round(baseCache + Math.sin(idx * 0.7) * 3.2, 1), 40, 97),
     }));
 
+  const mkIntraday = (baseTtft, vcTtft, baseTps, baseCache, baseUp, vcUp, seedOffset) => {
+    const pts = [];
+    const stepMs = 5 * 60_000;
+    const latestBucket = Math.floor(NOW / stepMs) * stepMs;
+    for (let i = 71; i >= 0; i--) {
+      const bucketMs = latestBucket - i * stepMs;
+      const d = new Date(bucketMs);
+      const x = d.toISOString().slice(0, 16).replace('T', ' ');
+      const wave = Math.sin((71 - i) * 0.22 + seedOffset);
+      const wave2 = Math.cos((71 - i) * 0.16 + seedOffset);
+      const orTtft = clamp(round(baseTtft + wave * baseTtft * 0.14 + (rng() - 0.5) * 0.18, 2), 0.4, 15);
+      const orTps = clamp(round(baseTps + wave2 * 8 + (rng() - 0.5) * 4, 1), 25, 220);
+      const orCache = clamp(round(baseCache + wave * 2.4, 1), 40, 98);
+      pts.push({
+        bucketMs,
+        x,
+        p50TtftSec: orTtft,
+        p50Tps: orTps,
+        cacheHitPct: orCache,
+        uptime30mPct: clamp(round(baseUp - (wave < -0.82 ? 0.6 : 0), 1), 85, 100),
+        vercelTtftSec: clamp(round(vcTtft + wave * vcTtft * 0.11 + (rng() - 0.5) * 0.15, 2), 0.4, 15),
+        vercelTps: clamp(round(baseTps * 1.38 + wave2 * 10, 1), 40, 260),
+        vercelUptime1hPct: clamp(round(vcUp - (wave2 < -0.85 ? 0.3 : 0), 1), 92, 100),
+        byProvider: {
+          'Google Vertex': { ttft: orTtft, tps: orTps, cache: orCache },
+          'AI Studio': {
+            ttft: clamp(round(orTtft * 1.18 + 0.25, 2), 0.4, 16),
+            tps: clamp(round(orTps * 0.91, 1), 20, 220),
+            cache: clamp(round(orCache - 3.5, 1), 30, 98),
+          },
+        },
+      });
+    }
+    return pts;
+  };
+
+  const mkLocalIntraday30m = (baseTtft, baseTps, baseCache, seedOffset) => {
+    const pts = [];
+    const stepMs = 30 * 60_000;
+    const latestBucket = Math.floor(NOW / stepMs) * stepMs;
+    // Realistic coding bursts with idle gaps
+    const activeOffsets = [10, 9, 8, 5, 4, 3, 1, 0];
+    for (const off of activeOffsets) {
+      const bucketMs = latestBucket - off * stepMs;
+      const d = new Date(bucketMs);
+      pts.push({
+        bucketMs,
+        x: d.toISOString().slice(0, 16).replace('T', ' '),
+        calls: off === 5 ? 2 : 5 + ((off * 3) % 7),
+        p50TtftSec: clamp(round(baseTtft + Math.sin(off * 0.9 + seedOffset) * 0.35, 2), 0.5, 9),
+        p50Tps: clamp(round(baseTps + Math.cos(off * 0.7 + seedOffset) * 6, 1), 40, 190),
+        cacheHitPct: clamp(round(baseCache + Math.sin(off * 0.6) * 3, 1), 50, 96),
+      });
+    }
+    return pts;
+  };
+
+  const mkLocalIntraday5m = (baseTtft, baseTps, baseCache, seedOffset) => {
+    const pts = [];
+    const stepMs = 5 * 60_000;
+    const latestBucket = Math.floor(NOW / stepMs) * stepMs;
+    for (const off of [18, 17, 16, 10, 9, 4, 3, 2, 1, 0]) {
+      const bucketMs = latestBucket - off * stepMs;
+      const d = new Date(bucketMs);
+      pts.push({
+        bucketMs,
+        x: d.toISOString().slice(0, 16).replace('T', ' '),
+        calls: 3 + (off % 4),
+        p50TtftSec: clamp(round(baseTtft + Math.sin(off * 0.7 + seedOffset) * 0.28, 2), 0.5, 9),
+        p50Tps: clamp(round(baseTps + Math.cos(off * 0.5 + seedOffset) * 5, 1), 40, 190),
+        cacheHitPct: clamp(round(baseCache + Math.sin(off * 0.5) * 2.5, 1), 50, 96),
+      });
+    }
+    return pts;
+  };
+
   const geminiPulseModels = [
     {
       family: 'gemini-4-neon',
@@ -923,6 +999,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       permaslug: 'google/gemini-4-neon-20261118',
       label: 'Gemini 4 Neon',
       status: 'ok',
+      statusReason: 'ok',
       p50TtftSec: 4.18,
       p75TtftSec: 6.42,
       p90TtftSec: 9.85,
@@ -934,6 +1011,10 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       windowMinutes: 30,
       primaryProvider: 'Google Vertex',
       degradedProviders: [],
+      sources: {
+        openrouter: { p50TtftSec: 4.18, p90TtftSec: 9.85, p50Tps: 84.0, uptime30mPct: 100, cacheHitPct: 83.9, windowMinutes: 30, primaryProvider: 'Google Vertex' },
+        vercel: { p50TtftSec: 3.86, p95TtftSec: 8.9, p50Tps: 124.0, uptime1hPct: 99.9, uptime15mPct: 100, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+      },
       endpoints: [
         { endpointId: 'ep-neon-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 83.2, p50TtftSec: 4.18, p75TtftSec: 6.42, p90TtftSec: 9.85, p50Tps: 84.0, p90Tps: 32.0, requestCount: 31200, windowMinutes: 30 },
         { endpointId: 'ep-neon-s', providerName: 'Google AI Studio', providerSlug: 'google-ai-studio', cacheHitPct: 85.6, p50TtftSec: 5.12, p75TtftSec: 7.4, p90TtftSec: 11.4, p50Tps: 76.5, p90Tps: 27.0, requestCount: 7220, windowMinutes: 30 },
@@ -942,7 +1023,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         ttft7d: mkDailySeries(3.85, 4.75, 0.75, 2, 1.5, 9),
         tps7d: mkDailySeries(84, 77, 8, 1, 45, 130),
         cache7d: mkDailySeries(83.5, 85.2, 4.2, 1, 55, 96),
+        uptime7d: mkDailySeries(99.8, 99.5, 0.3, 1, 96, 100),
         uptime24h: mkUptime24h(99.6, -1, 0),
+        intraday30m: mkIntraday(4.18, 3.86, 84, 83.9, 100, 99.9, 0.4),
       },
       local: {
         calls7d: 142,
@@ -961,6 +1044,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         p50Tps24h: 99.1,
         cacheHit24hPct: 89.8,
         daily7d: mkLocalDaily(1.78, 98.4, 89.2),
+        daily7dMatched: mkLocalDaily(1.62, 101.2, 90.4),
+        intraday24h: mkLocalIntraday30m(1.74, 99.1, 89.8, 0.3),
+        intraday24hMatched: mkLocalIntraday30m(1.58, 101.4, 90.8, 0.3),
+        intraday5m2h: mkLocalIntraday5m(1.56, 102.3, 91.4, 0.3),
+        intraday5m2hMatched: mkLocalIntraday5m(1.48, 103.5, 91.9, 0.3),
       },
     },
     {
@@ -969,6 +1057,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       permaslug: 'google/gemini-4-hydrogen-20261112',
       label: 'Gemini 4 Hydrogen',
       status: 'ok',
+      statusReason: 'ok',
       p50TtftSec: 1.52,
       p75TtftSec: 2.24,
       p90TtftSec: 3.31,
@@ -980,6 +1069,10 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       windowMinutes: 30,
       primaryProvider: 'Google Vertex',
       degradedProviders: [],
+      sources: {
+        openrouter: { p50TtftSec: 1.52, p90TtftSec: 3.31, p50Tps: 142.0, uptime30mPct: 100, cacheHitPct: 79.6, windowMinutes: 30, primaryProvider: 'Google Vertex' },
+        vercel: { p50TtftSec: 1.44, p95TtftSec: 3.1, p50Tps: 184.0, uptime1hPct: 99.8, uptime15mPct: 100, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+      },
       endpoints: [
         { endpointId: 'ep-hydro-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 79.1, p50TtftSec: 1.52, p75TtftSec: 2.24, p90TtftSec: 3.31, p50Tps: 142.0, p90Tps: 74.0, requestCount: 20400, windowMinutes: 30 },
         { endpointId: 'ep-hydro-s', providerName: 'Google AI Studio', providerSlug: 'google-ai-studio', cacheHitPct: 81.0, p50TtftSec: 1.88, p75TtftSec: 2.7, p90TtftSec: 3.9, p50Tps: 131.0, p90Tps: 66.0, requestCount: 5780, windowMinutes: 30 },
@@ -988,7 +1081,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         ttft7d: mkDailySeries(1.48, 1.84, 0.28, 2, 0.7, 4),
         tps7d: mkDailySeries(141, 130, 12, 1, 90, 185),
         cache7d: mkDailySeries(79.4, 81.2, 3.8, 1, 55, 95),
+        uptime7d: mkDailySeries(99.9, 99.8, 0.2, 1, 97, 100),
         uptime24h: mkUptime24h(99.8, -1, 0),
+        intraday30m: mkIntraday(1.52, 1.44, 142, 79.6, 100, 99.8, 1.4),
       },
       local: {
         calls7d: 88,
@@ -1007,6 +1102,8 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         p50Tps24h: 149.4,
         cacheHit24hPct: 85.0,
         daily7d: mkLocalDaily(0.95, 148.6, 84.5),
+        intraday24h: mkLocalIntraday30m(0.95, 149.4, 85.0, 1.1),
+        intraday5m2h: mkLocalIntraday5m(0.92, 151.2, 86.1, 1.1),
       },
     },
     {
@@ -1014,27 +1111,34 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       slug: 'google/gemini-4-carbon',
       permaslug: 'google/gemini-4-carbon-20261110',
       label: 'Gemini 4 Carbon',
-      status: 'degraded',
-      p50TtftSec: 6.45,
-      p75TtftSec: 10.8,
-      p90TtftSec: 17.6,
+      status: 'ok',
+      statusReason: 'openrouter_routing',
+      p50TtftSec: 9.85,
+      p75TtftSec: 13.4,
+      p90TtftSec: 19.6,
       p50Tps: 56.0,
       p90Tps: 21.0,
       cacheHitPct: 81.8,
-      uptime30mPct: 94.2,
+      uptime30mPct: 99.6,
       requestCount30m: 29470,
       windowMinutes: 30,
       primaryProvider: 'Google Vertex',
-      degradedProviders: ['Google Vertex'],
+      degradedProviders: [],
+      sources: {
+        openrouter: { p50TtftSec: 9.85, p90TtftSec: 19.6, p50Tps: 56.0, uptime30mPct: 99.6, cacheHitPct: 81.8, windowMinutes: 30, primaryProvider: 'Google Vertex' },
+        vercel: { p50TtftSec: 6.12, p95TtftSec: 12.4, p50Tps: 84.0, uptime1hPct: 99.7, uptime15mPct: 99.8, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+      },
       endpoints: [
-        { endpointId: 'ep-carb-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 81.4, p50TtftSec: 6.45, p75TtftSec: 10.8, p90TtftSec: 17.6, p50Tps: 56.0, p90Tps: 21.0, requestCount: 23800, windowMinutes: 30 },
-        { endpointId: 'ep-carb-s', providerName: 'Google AI Studio', providerSlug: 'google-ai-studio', cacheHitPct: 83.1, p50TtftSec: 4.92, p75TtftSec: 7.9, p90TtftSec: 12.8, p50Tps: 68.0, p90Tps: 28.0, requestCount: 5670, windowMinutes: 30 },
+        { endpointId: 'ep-carb-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 81.4, p50TtftSec: 9.85, p75TtftSec: 13.4, p90TtftSec: 19.6, p50Tps: 56.0, p90Tps: 21.0, requestCount: 23800, windowMinutes: 30 },
+        { endpointId: 'ep-carb-s', providerName: 'Google AI Studio', providerSlug: 'google-ai-studio', cacheHitPct: 83.1, p50TtftSec: 6.92, p75TtftSec: 9.9, p90TtftSec: 14.8, p50Tps: 68.0, p90Tps: 28.0, requestCount: 5670, windowMinutes: 30 },
       ],
       series: {
-        ttft7d: mkDailySeries(5.9, 4.8, 1.35, 2, 2.5, 13),
+        ttft7d: mkDailySeries(5.9, 4.8, 1.15, 2, 2.5, 13),
         tps7d: mkDailySeries(58, 69, 9, 1, 28, 105),
         cache7d: mkDailySeries(81.5, 83.2, 4.6, 1, 55, 95),
-        uptime24h: mkUptime24h(98.4, 34, 14),
+        uptime7d: mkDailySeries(99.5, 99.4, 0.5, 1, 95, 100),
+        uptime24h: mkUptime24h(99.4, -1, 0),
+        intraday30m: mkIntraday(9.85, 6.12, 56, 81.8, 99.6, 99.7, 2.2),
       },
       local: {
         calls7d: 196,
@@ -1053,7 +1157,44 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         p50Tps24h: 95.1,
         cacheHit24hPct: 89.1,
         daily7d: mkLocalDaily(1.48, 94.2, 88.6),
+        intraday24h: mkLocalIntraday30m(1.46, 95.1, 89.1, 2.0),
+        intraday5m2h: mkLocalIntraday5m(1.44, 96.8, 90.2, 2.0),
       },
+    },
+    {
+      family: 'gemini-4-argon',
+      slug: 'google/gemini-4-argon',
+      permaslug: 'google/gemini-4-argon-20261105',
+      label: 'Gemini 4 Argon',
+      status: 'ok',
+      statusReason: 'ok',
+      p50TtftSec: 5.42,
+      p75TtftSec: 8.1,
+      p90TtftSec: 12.6,
+      p50Tps: 42.0,
+      p90Tps: 19.0,
+      cacheHitPct: 76.4,
+      uptime30mPct: 100,
+      requestCount30m: 14200,
+      windowMinutes: 30,
+      primaryProvider: 'Google Vertex',
+      degradedProviders: [],
+      sources: {
+        openrouter: { p50TtftSec: 5.42, p90TtftSec: 12.6, p50Tps: 42.0, uptime30mPct: 100, cacheHitPct: 76.4, windowMinutes: 30, primaryProvider: 'Google Vertex' },
+        vercel: { p50TtftSec: 5.18, p95TtftSec: 11.2, p50Tps: 68.5, uptime1hPct: 99.6, uptime15mPct: 100, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+      },
+      endpoints: [
+        { endpointId: 'ep-arg-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 76.4, p50TtftSec: 5.42, p75TtftSec: 8.1, p90TtftSec: 12.6, p50Tps: 42.0, p90Tps: 19.0, requestCount: 14200, windowMinutes: 30 },
+      ],
+      series: {
+        ttft7d: mkDailySeries(5.3, 5.8, 0.85, 2, 2.2, 11),
+        tps7d: mkDailySeries(43, 40, 5, 1, 20, 80),
+        cache7d: mkDailySeries(76.2, 74.8, 4.0, 1, 45, 92),
+        uptime7d: mkDailySeries(99.7, 99.6, 0.3, 1, 95, 100),
+        uptime24h: mkUptime24h(99.8, -1, 0),
+        intraday30m: mkIntraday(5.42, 5.18, 42, 76.4, 100, 99.6, 3.1),
+      },
+      local: null,
     },
     {
       family: 'gemini-3.8-flash',
@@ -1061,6 +1202,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       permaslug: 'google/gemini-3.8-flash-20260902',
       label: 'Gemini 3.8 Flash',
       status: 'ok',
+      statusReason: 'ok',
       p50TtftSec: 1.98,
       p75TtftSec: 2.74,
       p90TtftSec: 4.35,
@@ -1072,6 +1214,10 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       windowMinutes: 30,
       primaryProvider: 'Google Vertex',
       degradedProviders: [],
+      sources: {
+        openrouter: { p50TtftSec: 1.98, p90TtftSec: 4.35, p50Tps: 91.0, uptime30mPct: 100, cacheHitPct: 68.4, windowMinutes: 30, primaryProvider: 'Google Vertex' },
+        vercel: { p50TtftSec: 1.65, p95TtftSec: 3.4, p50Tps: null, uptime1hPct: 100, uptime15mPct: 100, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+      },
       endpoints: [
         { endpointId: 'ep-fl-v', providerName: 'Google Vertex', providerSlug: 'google-vertex', cacheHitPct: 67.9, p50TtftSec: 1.98, p75TtftSec: 2.74, p90TtftSec: 4.35, p50Tps: 91.0, p90Tps: 42.0, requestCount: 214000, windowMinutes: 30 },
         { endpointId: 'ep-fl-s', providerName: 'Google AI Studio', providerSlug: 'google-ai-studio', cacheHitPct: 70.1, p50TtftSec: 2.34, p75TtftSec: 3.25, p90TtftSec: 5.1, p50Tps: 84.0, p90Tps: 37.0, requestCount: 54400, windowMinutes: 30 },
@@ -1080,7 +1226,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         ttft7d: mkDailySeries(1.94, 2.3, 0.35, 2, 0.9, 5),
         tps7d: mkDailySeries(90, 84, 7, 1, 55, 130),
         cache7d: mkDailySeries(68.2, 70.4, 5.0, 1, 45, 88),
+        uptime7d: mkDailySeries(99.9, 99.8, 0.2, 1, 97, 100),
         uptime24h: mkUptime24h(99.9, -1, 0),
+        intraday30m: mkIntraday(1.98, 1.65, 91, 68.4, 100, 100, 4.0),
       },
       local: {
         calls7d: 210,
@@ -1099,6 +1247,8 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         p50Tps24h: 122.5,
         cacheHit24hPct: 83.2,
         daily7d: mkLocalDaily(0.78, 121.4, 82.1),
+        intraday24h: mkLocalIntraday30m(0.77, 122.5, 83.2, 3.8),
+        intraday5m2h: mkLocalIntraday5m(0.76, 124.0, 84.0, 3.8),
       },
     },
   ];
@@ -1109,7 +1259,8 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
     loading: false,
     stale: false,
     fetchedAtMs: NOW - 42_000,
-    overallStatus: 'degraded',
+    overallStatus: 'ok',
+    sourceChannel: 'worker',
     models: geminiPulseModels,
     incidents: [],
     activeFamily: 'gemini-4-neon',

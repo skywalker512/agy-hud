@@ -1,6 +1,7 @@
 import {
   GEMINI_PULSE_MODELS,
   classifyModelPulseWithReason,
+  computeSeriesMedian,
   finiteNum,
   normalizeProviderLabel,
   parseGcpGeminiIncidents,
@@ -351,7 +352,7 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
     models,
     incidents: safeIncidents,
   };
-  if (feedUrl === DEFAULT_WORKER_FEED_URL || !new URLSearchParams(window.location.search).has('feed')) {
+  if (feedUrl === DEFAULT_WORKER_FEED_URL) {
     saveCachedPulse(data);
   }
   return data;
@@ -447,6 +448,7 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
         p50TtftSec: r.latestTtft,
         p90TtftSec: null,
         vercel: r.vercel,
+        baseline7dTtftSec: computeSeriesMedian(r.series.ttft7d),
       },
       incidents,
     );
@@ -511,6 +513,7 @@ export async function fetchLiveGeminiPulse(feedUrl?: string): Promise<PulseDashb
     models,
     incidents,
   };
-  saveCachedPulse(data);
+  // Do not overwrite an existing Worker cache with degraded direct-browser daily fallback
+  if (!loadCachedPulse()) saveCachedPulse(data);
   return data;
 }

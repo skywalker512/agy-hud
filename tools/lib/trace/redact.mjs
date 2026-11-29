@@ -186,7 +186,8 @@ export function redactProtobufBlob(kind, rawBuf, uuidMapper = (id) => id) {
           return ev;
         });
       }
-      return val;
+      // Redact any non-allowlisted wire-type-2 blob (e.g. step_type=132 TOOL_STEP file contents / command stdout)
+      return Buffer.from(`[REDACTED_BLOB_${val.length}B]`, 'utf8');
     });
   }
 
@@ -267,18 +268,27 @@ export function exportTraceFixture(
       if (out.userInput.query && !/^\s*\/compact(?:\s|$)/i.test(out.userInput.query)) {
         out.userInput.query = redactStringVal(out.userInput.query, 'PROMPT');
       }
+      const redactDeep = (node, tag) => {
+        if (typeof node === 'string') {
+          if (/^\s*\/compact(?:\s|$)/i.test(node)) return '/compact';
+          return redactStringVal(node, tag);
+        }
+        if (Array.isArray(node)) return node.map((x) => redactDeep(x, tag));
+        if (node && typeof node === 'object') {
+          const next = {};
+          for (const [k, v] of Object.entries(node)) next[k] = redactDeep(v, tag);
+          return next;
+        }
+        return node;
+      };
       if (Array.isArray(out.userInput.items)) {
-        out.userInput.items = out.userInput.items.map((it) => (
-          it?.text && !/^\s*\/compact(?:\s|$)/i.test(it.text)
-            ? { ...it, text: redactStringVal(it.text, 'ITEM') }
-            : it
-        ));
+        out.userInput.items = out.userInput.items.map((it) => redactDeep(it, 'ITEM'));
       }
     }
-    if (out.errorMessage) {
-      for (const k of ['userMessage', 'shortError', 'fullError']) {
-        if (typeof out.errorMessage[k] === 'string') {
-          out.errorMessage[k] = redactTextPaths(out.errorMessage[k], uuidMap);
+    if (out.errorMessage && typeof out.errorMessage === 'object') {
+      for (const [k, v] of Object.entries(out.errorMessage)) {
+        if (typeof v === 'string') {
+          out.errorMessage[k] = redactTextPaths(v, uuidMap);
         }
       }
     }
@@ -407,6 +417,7 @@ export function exportTraceFixture(
       },
       ls: {
         ...frame.ls,
+        ...(typeof frame.ls?.error === 'string' ? { error: redactTextPaths(frame.ls.error, uuidMap) } : {}),
         steps: (frame.ls?.steps || []).map(redactLsStep),
       },
       db: {

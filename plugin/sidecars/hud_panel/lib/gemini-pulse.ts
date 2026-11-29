@@ -26,6 +26,8 @@ import {
   clampPct,
   classifyModelPulseStatus,
   classifyModelPulseWithReason,
+  classifyTtftTone,
+  computeSeriesMedian,
   downsampleUptimeBuckets,
   finiteNum,
   formatUtcBucketLabel,
@@ -79,7 +81,9 @@ export {
   PULSE_TTFT_THRESHOLDS,
   classifyModelPulseStatus,
   classifyModelPulseWithReason,
+  classifyTtftTone,
   computeLocalGeminiBaselines,
+  computeSeriesMedian,
   downsampleUptimeBuckets,
   evaluateTtftAttribution,
   formatUtcBucketLabel,
@@ -199,6 +203,7 @@ export function summarizeModelPulse(
       p50TtftSec,
       p90TtftSec,
       vercel: vercelSource ?? null,
+      baseline7dTtftSec: computeSeriesMedian(seriesOverride?.ttft7d),
     },
     activeIncidents,
   );
@@ -313,6 +318,7 @@ function loadDiskCache(cachePath: string): GeminiPulseCacheFile {
           ...(typeof raw.checkedAtMs === 'number' && Number.isFinite(raw.checkedAtMs) ? { checkedAtMs: raw.checkedAtMs } : {}),
           ...(typeof raw.lastAttemptMs === 'number' && Number.isFinite(raw.lastAttemptMs) ? { lastAttemptMs: raw.lastAttemptMs } : {}),
           ...(typeof raw.failCount === 'number' && Number.isFinite(raw.failCount) && raw.failCount > 0 ? { failCount: raw.failCount } : {}),
+          ...(raw.sourceChannel === 'worker' || raw.sourceChannel === 'direct' ? { sourceChannel: raw.sourceChannel } : {}),
           models: Array.isArray(raw.models) ? raw.models : [],
           incidents: Array.isArray(raw.incidents)
             ? raw.incidents.map(sanitizeIncident).filter((x: GcpActiveIncident | null): x is GcpActiveIncident => x !== null)
@@ -614,6 +620,7 @@ export async function refreshGeminiPulse(opts: {
             fetchedAtMs: remote.fetchedAtMs,
             checkedAtMs: nowMs,
             lastAttemptMs: nowMs,
+            sourceChannel: 'worker',
             models: mergedModels,
             incidents: remote.incidents,
           };
@@ -785,6 +792,7 @@ export async function refreshGeminiPulse(opts: {
         fetchedAtMs: snapMs,
         checkedAtMs: snapMs,
         lastAttemptMs: snapMs,
+        sourceChannel: 'direct',
         models,
         incidents,
       };
@@ -899,6 +907,7 @@ export function buildGeminiPulseSnapshot({
     stale: cache.enabled && isStale && models.length > 0,
     fetchedAtMs: cache.fetchedAtMs,
     overallStatus,
+    ...(cache.sourceChannel ? { sourceChannel: cache.sourceChannel } : {}),
     models,
     incidents,
     activeFamily: activeFamily.startsWith('gemini') ? activeFamily : '',

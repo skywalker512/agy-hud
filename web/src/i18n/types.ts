@@ -9,7 +9,7 @@ export interface Translations {
   optLatest: string;
   tabLive: string;
   tabCalls: string;
-  tabInsights: string;
+  tabPulse: string;
   tabAccount: string;
   genLabel: string;
   livePill: string;
@@ -530,10 +530,6 @@ export interface Translations {
   pulseStatusOff: string;
   pulseStatusUnknown: string;
   pulseLoading: string;
-  pulseToggleOn: string;
-  pulseToggleOff: string;
-  pulseDisableTip: string;
-  pulseEnableTip: string;
   pulseDisabledNote: string;
   pulseRefreshTip: (clock: string) => string;
   pulseErrorNote: (err: string) => string;
@@ -541,7 +537,6 @@ export interface Translations {
   pulseColCache: string;
   pulseColUp: string;
   pulseFootnote: (clock: string) => string;
-  pulseRowLocalTip: (p50Ttft: string, p90Ttft: string, p50Tps: string, cachePct: string, calls: number) => string;
   pulseRowNoLocal: string;
   pulseRowTip: (info: {
     label: string;

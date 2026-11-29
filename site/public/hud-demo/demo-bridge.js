@@ -91,7 +91,7 @@
   // Always start the website demo cleanly on the requested language & Live tab
   try {
     localStorage.setItem('agy_hud_lang', initialLang);
-    localStorage.setItem('agy_hud_lang_explicit', '1');
+    localStorage.setItem('agy_hud_lang_source', 'user');
     if (!sessionStorage.getItem('agy_hud_demo_booted')) {
       localStorage.setItem('agy_hud_tab', 'live');
       sessionStorage.setItem('agy_hud_demo_booted', '1');
@@ -313,13 +313,18 @@
     if (url.pathname.endsWith('/api/call-detail')) {
       var kind = url.searchParams.get('kind') || 'inv';
       var id = Number(url.searchParams.get('id') || 0);
+      var reqConvId = url.searchParams.get('conversationId') || url.searchParams.get('conv') || '';
+      var baseConvId = fx.snapshot.conversationId;
       var key = kind + ':' + id;
+      var details = fx.callDetails || {};
       var detail =
-        (fx.callDetails && (fx.callDetails[key] || fx.callDetails['inv:63'])) || {
-          thinking: '',
-          reply: '',
-          tools: [],
-          raw: '{}',
+        (reqConvId && details[reqConvId + ':' + key]) ||
+        details[baseConvId + ':' + key] ||
+        details[key] ||
+        details[baseConvId + ':inv:63'] || {
+          thinkingPreview: '',
+          replyPreview: '',
+          toolCalls: [],
         };
       return Promise.resolve(jsonResponse({ ok: true, found: true, detail: detail }));
     }
@@ -384,66 +389,53 @@
         etagCounter += 1;
         try {
           localStorage.setItem('agy_hud_lang', currentLang);
+          localStorage.setItem('agy_hud_lang_source', 'user');
         } catch (_) {
           /* ignore */
         }
+        nudgeHudPoll();
       }
     } else if (data.type === 'agy-demo-navigate') {
-      // Allow website tour chips to drive the real embedded 4-tab HUD (live/calls/quota/insights)
+      // Deterministic anchor-ID & data-tab navigation for the real embedded 4-tab HUD (live/calls/quota/pulse)
       var action = data.action || '';
-      var isInsightsAction = action === 'arena' || action === 'wrapped' || action === 'cache-ttl' || action === 'global-trend';
-      var resolvedTab = data.tab === 'account' || action === 'global-trend' ? (isInsightsAction ? 'insights' : 'quota') : data.tab;
-      var tabOrder = { live: 0, calls: 1, quota: 2, insights: 3 };
-      var targetIdx = tabOrder[resolvedTab];
-      if (typeof targetIdx === 'number') {
-        var tabBtns = document.querySelectorAll('.tab-bar [role="tab"], nav [role="tab"]');
-        if (tabBtns[targetIdx]) tabBtns[targetIdx].click();
-      }
+      var rawTab = data.tab || 'live';
+      var resolvedTab = rawTab === 'account' ? 'quota' : rawTab === 'insights' ? 'pulse' : rawTab;
+      if (action === 'global-trend') resolvedTab = 'pulse';
+      if (action === 'cache-ttl' || action === 'wrapped' || action === 'quota') resolvedTab = 'quota';
+
+      var targetTabBtn = document.querySelector('.hud-tabs [data-tab="' + resolvedTab + '"]');
+      if (targetTabBtn) targetTabBtn.click();
+
       if (action) {
         var runAction = function () {
-          var btns = Array.prototype.slice.call(document.querySelectorAll('button'));
           if (action === 'global-trend') {
-            var gBtn = btns.find(function (b) {
-              var txt = (b.textContent || '').trim();
-              return txt === '趋势折线' || txt === 'Trends' || txt.indexOf('大盘折线') >= 0;
-            });
-            if (gBtn) {
-              gBtn.click();
-              gBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-          } else if (action === 'arena') {
-            var aBtn = btns.find(function (b) {
-              var txt = (b.textContent || '').trim();
-              return txt.indexOf('对比 PK') >= 0 || txt.indexOf('斗蛐蛐') >= 0 || txt.indexOf('Arena PK') >= 0;
-            });
-            if (aBtn) {
-              aBtn.click();
-              aBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (action === 'context') {
+            var ctxCard = document.getElementById('context-window-card');
+            if (ctxCard) ctxCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
           } else if (action === 'wrapped') {
-            var sBtn = btns.find(function (b) {
-              var txt = (b.textContent || '').trim();
-              return txt === '战报' || txt === 'Share';
-            });
-            if (sBtn) {
-              sBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              sBtn.click();
+            var hmCard = document.getElementById('activity-heatmap-card');
+            if (hmCard) {
+              hmCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              var btns = Array.prototype.slice.call(hmCard.querySelectorAll('button'));
+              var shareBtn = btns.find(function (b) {
+                var txt = (b.textContent || '').trim();
+                return txt === '战报' || txt === 'Share';
+              });
+              if (shareBtn) shareBtn.click();
             }
           } else if (action === 'live-top' || action === 'calls-top' || action === 'quota') {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else if (action === 'simulate-ttft') {
-            var backToCoord = btns.find(function (b) {
-              var txt = (b.textContent || '').trim();
-              return txt.indexOf('@coordinator') >= 0;
+            var backToCoord = Array.prototype.slice.call(document.querySelectorAll('button')).find(function (b) {
+              return (b.textContent || '').indexOf('@coordinator') >= 0;
             });
             if (backToCoord) backToCoord.click();
             startLiveTtftSim();
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else if (action === 'swarm') {
-            // If currently inside a worker session, click the @coordinator back button first
-            var backCoord = btns.find(function (b) {
-              var txt = (b.textContent || '').trim();
-              return txt.indexOf('@coordinator') >= 0;
+            var backCoord = Array.prototype.slice.call(document.querySelectorAll('button')).find(function (b) {
+              return (b.textContent || '').indexOf('@coordinator') >= 0;
             });
             if (backCoord) {
               backCoord.click();
@@ -454,28 +446,17 @@
               return;
             }
             var swCard = document.getElementById('child-sessions-card');
-            if (swCard) {
-              swCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
+            if (swCard) swCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
           } else if (action === 'cache-ttl') {
-            var sections = Array.prototype.slice.call(document.querySelectorAll('section'));
-            var ttlSec = sections.find(function (sec) {
-              var txt = (sec.textContent || '').trim();
-              return (
-                txt.indexOf('缓存存活曲线') >= 0 ||
-                txt.indexOf('CACHE SURVIVAL') >= 0 ||
-                txt.indexOf('Cache TTL') >= 0 ||
-                txt.indexOf('缓存 TTL') >= 0
-              );
-            });
-            if (ttlSec) {
-              var expBtn = ttlSec.querySelector('button[aria-expanded="false"]');
+            var ttlCard = document.getElementById('cache-ttl-card');
+            if (ttlCard) {
+              var expBtn = ttlCard.querySelector('button[aria-expanded="false"]');
               if (expBtn) expBtn.click();
-              ttlSec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              ttlCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
           }
         };
-        setTimeout(runAction, 140);
+        setTimeout(runAction, 120);
       }
     }
   });

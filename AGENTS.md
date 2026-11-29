@@ -106,7 +106,7 @@ Once verification passes, report the installed version and path, and let the use
 
 ## Updating & Uninstalling
 
-- **Update** (in-app): Open **Account → Plugin & Updates → Update Now**.
+- **Update** (in-app): Open **Quota → Plugin & Updates → Update Now**.
 - **Update** (CLI from repo): `node plugin/install.mjs --update` (or re-run the remote one-liner).
-- **Uninstall** (from repo): `node plugin/install.mjs --uninstall`
+- **Uninstall** (from repo): `node plugin/install.mjs --uninstall-statusline && node plugin/install.mjs --uninstall`
 - **Uninstall** (without repo): remove `~/.gemini/config/plugins/agy-hud` (or `%USERPROFILE%\.gemini\config\plugins\agy-hud` on Windows).

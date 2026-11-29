@@ -47,6 +47,36 @@ export const PULSE_TTFT_THRESHOLDS = Object.freeze({
   dualSourceHealthyTtftSec: 3.5,
 });
 
+export function computeSeriesMedian(points?: ReadonlyArray<{ value: number }> | null): number | null {
+  if (!points || points.length === 0) return null;
+  const vals = points
+    .map((p) => p?.value)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    .sort((a, b) => a - b);
+  if (!vals.length) return null;
+  const mid = Math.floor(vals.length / 2);
+  return vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+}
+
+/**
+ * Classify a model's current TTFT relative to its own 7-day median baseline so
+ * slow-by-design thinking models (4-8s normal P50) aren't permanently painted amber.
+ */
+export function classifyTtftTone(
+  ttftSec: number | null | undefined,
+  baseline7dSec?: number | null,
+): 'ok' | 'warn' | 'bad' {
+  if (typeof ttftSec !== 'number' || !Number.isFinite(ttftSec) || ttftSec <= 0) return 'ok';
+  const base = typeof baseline7dSec === 'number' && Number.isFinite(baseline7dSec) && baseline7dSec > 0
+    ? baseline7dSec
+    : null;
+  const badLimit = base !== null ? Math.max(PULSE_TTFT_THRESHOLDS.badSec, base * 2.2) : PULSE_TTFT_THRESHOLDS.badSec;
+  const warnLimit = base !== null ? Math.max(PULSE_TTFT_THRESHOLDS.warnSec, base * 1.45) : PULSE_TTFT_THRESHOLDS.warnSec;
+  if (ttftSec >= badLimit) return 'bad';
+  if (ttftSec >= warnLimit) return 'warn';
+  return 'ok';
+}
+
 export type PulseHealthStatus = 'ok' | 'degraded' | 'outage';
 
 export type PulseStatusReason =
@@ -659,7 +689,8 @@ export function parseOpenRouterEndpointsJson(raw: any): OpenRouterEndpointsParse
     if (up30 !== null) uptimes30m.push(up30);
     if (up1d !== null) uptimes1d.push(up1d);
     const st = typeof e?.status === 'number' ? e.status : 0;
-    if (st < 0 || (up30 !== null && up30 < 95)) {
+    // Do not mark a route degraded when its 30m uptime is >= 99% despite a stale negative status flag
+    if ((up30 !== null && up30 < 95) || (st < 0 && (up30 === null || up30 < 99))) {
       const label = normalizeProviderLabel(tag);
       if (!degradedProviders.includes(label)) degradedProviders.push(label);
     }
@@ -730,9 +761,6 @@ export function parseVercelEndpointsJson(raw: any): GeminiSourcePulse | null {
     if (u15 !== null) up15s.push(u15);
     if (u1h !== null) up1hs.push(u1h);
     if (u1d !== null) up1ds.push(u1d);
-    if (status < 0 || (u1h !== null && u1h < 95)) {
-      if (!degradedProviders.includes(provider)) degradedProviders.push(provider);
-    }
     parsedEps.push({
       provider,
       providerSlug: slug.slice(0, 48),
@@ -757,9 +785,16 @@ export function parseVercelEndpointsJson(raw: any): GeminiSourcePulse | null {
     parsedEps.find((e) => e.providerSlug === 'vertex') ||
     parsedEps[0];
 
-  const uptime15mPct = up15s.length > 0 ? roundNum(Math.min(...up15s), 1) : null;
-  const uptime1hPct = up1hs.length > 0 ? roundNum(Math.min(...up1hs), 1) : null;
-  const uptime1dPct = up1ds.length > 0 ? roundNum(Math.min(...up1ds), 1) : null;
+  // Track primary endpoint uptime & degradation (avoid letting a secondary/idle endpoint falsely degrade Vertex)
+  const uptime15mPct = primary.uptime15mPct ?? (up15s.length > 0 ? roundNum(Math.min(...up15s), 1) : null);
+  const uptime1hPct = primary.uptime1hPct ?? (up1hs.length > 0 ? roundNum(Math.min(...up1hs), 1) : null);
+  const uptime1dPct = primary.uptime1dPct ?? (up1ds.length > 0 ? roundNum(Math.min(...up1ds), 1) : null);
+  if (
+    (primary.uptime1hPct !== null && primary.uptime1hPct < 95) ||
+    (primary.status < 0 && (primary.uptime1hPct === null || primary.uptime1hPct < 99))
+  ) {
+    degradedProviders.push(primary.provider);
+  }
 
   if (
     primary.p50TtftSec === null &&
@@ -827,6 +862,7 @@ export function classifyModelPulseWithReason(
     p50TtftSec: number | null;
     p90TtftSec: number | null;
     vercel?: GeminiSourcePulse | null;
+    baseline7dTtftSec?: number | null;
   },
   activeIncidents: GcpActiveIncident[],
 ): { status: PulseHealthStatus; reason: PulseStatusReason } {
@@ -855,15 +891,25 @@ export function classifyModelPulseWithReason(
     return { status: 'degraded', reason: 'provider_degraded' };
   }
 
-  const orSlowP50 = params.p50TtftSec !== null && params.p50TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP50Sec;
-  const orSlowP90 = params.p90TtftSec !== null && params.p90TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP90Sec;
+  const base7d =
+    typeof params.baseline7dTtftSec === 'number' && Number.isFinite(params.baseline7dTtftSec) && params.baseline7dTtftSec > 0
+      ? params.baseline7dTtftSec
+      : null;
+  const p50Limit = base7d !== null ? Math.max(4.5, base7d * 1.85) : PULSE_TTFT_THRESHOLDS.degradedP50Sec;
+  const p90Limit = base7d !== null ? Math.max(15.0, base7d * 3.8) : PULSE_TTFT_THRESHOLDS.degradedP90Sec;
+  const vercelHealthyCap = base7d !== null
+    ? Math.max(PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec, base7d * 1.35)
+    : PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec;
+
+  const orSlowP50 = params.p50TtftSec !== null && params.p50TtftSec >= p50Limit;
+  const orSlowP90 = params.p90TtftSec !== null && params.p90TtftSec >= p90Limit;
   if (orSlowP50 || orSlowP90) {
-    // Dual-source consensus: if Vercel Vertex is fast (<=3.5s) and healthy (>=99% uptime),
-    // flag OpenRouter routing slowness rather than full upstream Gemini degradation.
+    // Dual-source consensus: if Vercel Vertex stays within normal baseline & >=99% uptime,
+    // attribute the spike to OpenRouter routing rather than full upstream Gemini degradation.
     const vercelHealthy =
       v !== null &&
       v.p50TtftSec !== null &&
-      v.p50TtftSec <= PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec &&
+      v.p50TtftSec <= vercelHealthyCap &&
       (vUptime === null || vUptime >= 99);
     if (vercelHealthy) {
       return { status: 'ok', reason: 'openrouter_routing' };
@@ -875,7 +921,7 @@ export function classifyModelPulseWithReason(
     params.p50TtftSec === null &&
     v !== null &&
     v.p50TtftSec !== null &&
-    v.p50TtftSec >= PULSE_TTFT_THRESHOLDS.degradedP50Sec
+    v.p50TtftSec >= p50Limit
   ) {
     return { status: 'degraded', reason: 'high_p50' };
   }

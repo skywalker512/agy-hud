@@ -107,8 +107,9 @@ export function poolKeyForModel(modelId, modelDisplay, model) {
 
 export function poolKeyForGroupLabel(label) {
   const s = String(label || '').toLowerCase();
-  if (s.includes('argon')) return 'argon';
   if (s.includes('claude') || s.includes('gpt')) return 'claude_gpt';
-  if (s.includes('gemini')) return 'gemini';
+  if (s.includes('gemini') || s.includes('argon') || s.includes('neon') || s.includes('carbon') || s.includes('hydrogen')) {
+    return 'gemini';
+  }
   return 'other';
 }

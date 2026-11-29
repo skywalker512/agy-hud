@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { parseGenRow } from '../../../plugin/sidecars/hud_panel/lib/protobuf.ts';
@@ -80,11 +80,20 @@ export function replayTrace(tracePath, { recompute = false } = {}) {
   const results = [];
 
   try {
+    const resolvedTmpRoot = resolve(tmpDir);
+    let safeDbSeq = 0;
     for (const frame of trace.frames) {
       const targetId = frame.target?.id || '00000000-0000-4000-8000-000000000000';
       let dbInfo = convDbs.get(targetId);
       if (!dbInfo) {
-        const dbPath = join(tmpDir, `${targetId}.db`);
+        // Strictly constrain replay SQLite path inside tmpDir (prevents path traversal via untrusted frame.target.id)
+        const safeFileKey = /^[A-Za-z0-9._-]{1,80}$/.test(targetId) && !targetId.includes('..')
+          ? targetId
+          : `conv-${++safeDbSeq}`;
+        const dbPath = resolve(tmpDir, `${safeFileKey}.db`);
+        if (!dbPath.startsWith(`${resolvedTmpRoot}${sep}`)) {
+          throw new Error(`Refused unsafe replay DB path for targetId: ${targetId}`);
+        }
         const db = createReplayDb(dbPath);
         dbInfo = {
           dbPath,

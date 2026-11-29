@@ -23,7 +23,7 @@ function ThemeSwatch({ swatches, size = 'md' }: { swatches: [string, string, str
   const cls = size === 'sm' ? 'h-4 w-5 rounded-[4px]' : 'h-4.5 w-6 rounded-[5px]';
   return (
     <span
-      class={`relative inline-flex shrink-0 items-center justify-center overflow-hidden border border-white/15 ${cls}`}
+      class={`relative inline-flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border-strong)] ${cls}`}
       style={{ backgroundColor: bg }}
       aria-hidden="true"
     >
@@ -51,20 +51,35 @@ export function ThemePicker({
 }: ThemePickerProps) {
   const [open, setOpen] = useState(false);
   const [focusedIdx, setFocusedIdx] = useState(-1);
+  const focusedIdxRef = useRef(-1);
   const wrapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const isZh = locale === 'zh';
 
+  // Reset focused option only when opening or activeTheme changes (never on focusedIdx itself!)
   useEffect(() => {
     if (!open) {
       onPreviewTheme(null);
+      focusedIdxRef.current = -1;
       setFocusedIdx(-1);
       return;
     }
-
     const activeIdx = AGY_THEMES.findIndex((t) => t.id === activeTheme.id);
+    focusedIdxRef.current = activeIdx;
     setFocusedIdx(activeIdx);
+  }, [open, activeTheme.id, onPreviewTheme]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const scrollOptionIntoView = (idx: number) => {
+      requestAnimationFrame(() => {
+        listRef.current
+          ?.querySelector<HTMLElement>(`[data-theme-idx="${idx}"]`)
+          ?.scrollIntoView({ block: 'nearest' });
+      });
+    };
 
     const onMouseDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
@@ -79,22 +94,30 @@ export function ThemePicker({
       }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setFocusedIdx((prev) => {
-          const next = (prev + 1 + AGY_THEMES.length) % AGY_THEMES.length;
-          onPreviewTheme(AGY_THEMES[next].id);
-          return next;
-        });
+        const cur = focusedIdxRef.current;
+        const next = (cur + 1 + AGY_THEMES.length) % AGY_THEMES.length;
+        focusedIdxRef.current = next;
+        setFocusedIdx(next);
+        onPreviewTheme(AGY_THEMES[next].id);
+        scrollOptionIntoView(next);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setFocusedIdx((prev) => {
-          const next = (prev - 1 + AGY_THEMES.length) % AGY_THEMES.length;
-          onPreviewTheme(AGY_THEMES[next].id);
-          return next;
-        });
-      } else if (e.key === 'Enter' && focusedIdx >= 0 && AGY_THEMES[focusedIdx]) {
-        e.preventDefault();
-        onSelectTheme(AGY_THEMES[focusedIdx].id);
-        setOpen(false);
+        const cur = focusedIdxRef.current;
+        const next = (cur - 1 + AGY_THEMES.length) % AGY_THEMES.length;
+        focusedIdxRef.current = next;
+        setFocusedIdx(next);
+        onPreviewTheme(AGY_THEMES[next].id);
+        scrollOptionIntoView(next);
+      } else if (e.key === 'Enter') {
+        const target = e.target as HTMLElement | null;
+        if (target?.dataset?.contrastBtn === '1') return;
+        const idx = focusedIdxRef.current;
+        if (idx >= 0 && AGY_THEMES[idx]) {
+          e.preventDefault();
+          onSelectTheme(AGY_THEMES[idx].id);
+          onPreviewTheme(null);
+          setOpen(false);
+        }
       }
     };
 
@@ -104,7 +127,7 @@ export function ThemePicker({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, activeTheme.id, focusedIdx, onPreviewTheme, onSelectTheme]);
+  }, [open, onPreviewTheme, onSelectTheme]);
 
   const handleChoose = (id: string) => {
     onSelectTheme(id);
@@ -127,8 +150,10 @@ export function ThemePicker({
               key={item.id}
               type="button"
               role="option"
+              data-theme-idx={globalIdx}
               aria-selected={isSelected}
               onMouseEnter={() => {
+                focusedIdxRef.current = globalIdx;
                 setFocusedIdx(globalIdx);
                 onPreviewTheme(item.id);
               }}
@@ -189,7 +214,7 @@ export function ThemePicker({
         <div
           role="listbox"
           aria-label={isZh ? 'Antigravity 主题选择' : 'Antigravity Theme Selector'}
-          class="agy-theme-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[238px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]"
+          class="agy-theme-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[238px] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]"
           onMouseLeave={() => onPreviewTheme(null)}
         >
           <div class="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
@@ -217,6 +242,7 @@ export function ThemePicker({
             <div class="inline-flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px]">
               <button
                 type="button"
+                data-contrast-btn="1"
                 onClick={() => onSelectContrast('default')}
                 class={`cursor-pointer rounded px-2 py-0.5 font-medium transition-colors ${
                   contrast === 'default'
@@ -228,6 +254,7 @@ export function ThemePicker({
               </button>
               <button
                 type="button"
+                data-contrast-btn="1"
                 onClick={() => onSelectContrast('strong')}
                 class={`cursor-pointer rounded px-2 py-0.5 font-medium transition-colors ${
                   contrast === 'strong'

@@ -216,9 +216,11 @@ test('refreshGeminiPulse persists disk cache and setGeminiPulseEnabled toggles o
     });
     assert.equal(snap.available, true);
     assert.equal(snap.overallStatus, 'ok');
+    assert.equal(snap.sourceChannel, 'direct');
     assert.equal(snap.activeFamily, 'gemini-4-neon');
     assert.equal(snap.activeModel?.p50TtftSec, 4.8);
-    assert.equal(snap.attribution?.verdict, 'upstream_degraded'); // 5.1s inside elevated global P50 4.8s..P90 11s band!
+    // Normal 4.8s global P50 on a thinking model without 7d baseline deviation should NOT falsely blame upstream
+    assert.equal(snap.attribution?.verdict, 'normal');
 
     // Disable -> offline mode returns empty models & available=false
     setGeminiPulseEnabled(false, { cachePath });
@@ -613,7 +615,33 @@ test('parseVercelEndpointsJson, dual-source consensus, 7d uptime trimming, and e
   assert.equal(consensus.status, 'ok');
   assert.equal(consensus.reason, 'openrouter_routing');
 
-  // If Vercel is also slow (6.2s), mark degraded with high_p50
+  // Relative 7d baseline: thinking model (7d med 5.5s) with OR spike 11s while Vercel stays at 6.1s (<= 1.35 * 5.5s) -> openrouter_routing
+  const thinkingConsensus = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 11.0, p90TtftSec: 22, vercel: { ...vercel, p50TtftSec: 6.1 }, baseline7dTtftSec: 5.5 },
+    [],
+  );
+  assert.equal(thinkingConsensus.status, 'ok');
+  assert.equal(thinkingConsensus.reason, 'openrouter_routing');
+
+  // Secondary Vercel endpoint low uptime (94.8%) must NOT falsely degrade healthy primary Vertex (99.7%)
+  const vercelWithFlakySecondary = parseVercelEndpointsJson({
+    data: {
+      endpoints: [
+        { name: 'google | google/gemini-4-carbon', provider_name: 'google', status: 0, uptime_last_1h: 94.8, latency_last_1h: null, throughput_last_1h: null },
+        { name: 'vertex | google/gemini-4-carbon', provider_name: 'vertex', status: 0, uptime_last_1h: 99.7, latency_last_1h: { p50: 5400 }, throughput_last_1h: { p50: 85 } },
+      ],
+    },
+  });
+  assert.equal(vercelWithFlakySecondary?.uptime1hPct, 99.7);
+  assert.equal(vercelWithFlakySecondary?.degradedProviders, undefined);
+
+  // OpenRouter route with status=-2 but 100% uptime must NOT trigger false provider_degraded
+  const ep100 = parseOpenRouterEndpointsJson({
+    data: { endpoints: [{ tag: 'google-ai-studio', status: -2, uptime_last_30m: 100 }] },
+  });
+  assert.deepEqual(ep100.degradedProviders, []);
+
+  // If Vercel is also slow (6.2s without thinking baseline), mark degraded with high_p50
   const bothSlow = classifyModelPulseWithReason(
     { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 10.5, p90TtftSec: 22, vercel: { ...vercel, p50TtftSec: 6.2 } },
     [],

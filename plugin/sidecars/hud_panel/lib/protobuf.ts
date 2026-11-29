@@ -37,7 +37,10 @@ export function unescapePbtxtString(raw: string): string {
   if (!raw || !raw.includes('\\')) return raw || '';
   const bytes: number[] = [];
   for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
+    const cp = raw.codePointAt(i);
+    if (cp === undefined) break;
+    const ch = String.fromCodePoint(cp);
+    if (cp > 0xffff) i++;
     if (ch !== '\\' || i + 1 >= raw.length) {
       bytes.push(...Buffer.from(ch, 'utf8'));
       continue;
@@ -97,7 +100,7 @@ export function parseAnnotationPbtxt(annoPath: string) {
 export function readVarint(buf: Uint8Array, pos: number): [bigint, number] {
   let val = 0n;
   let shift = 0n;
-  while (pos < buf.length) {
+  for (let n = 0; n < 10 && pos < buf.length; n++) {
     const b = buf[pos++];
     val |= BigInt(b & 0x7f) << shift;
     if ((b & 0x80) === 0) break;
@@ -145,8 +148,9 @@ export function readDurationSec(buf: Uint8Array): number {
   let nanos = 0;
   for (const [fn, wt, val] of iterFields(buf)) {
     if (wt !== 0) continue;
-    if (fn === 1) sec = Number(val);
-    else if (fn === 2) nanos = Number(val);
+    const signed = Number(BigInt.asIntN(64, val as bigint));
+    if (fn === 1) sec = signed;
+    else if (fn === 2) nanos = signed;
   }
   return sec + nanos / 1e9;
 }

@@ -50,7 +50,7 @@ export { buildAccountHistory, type DailyHeatmapDay } from './graph/account-histo
 
 const convSummaryCache = new Map();
 const pendingBgSummaries = new Map();
-const failedConvBackoff = new Map<string, { key: string; retryAfterMs: number }>();
+const failedConvBackoff = new Map<string, { key: string; retryAfterMs: number; stub?: any }>();
 const FAILED_CONV_BACKOFF_MS = 30_000;
 let bgSummaryWarmScheduled = false;
 let bgSummaryWarmSeq = 0;
@@ -756,8 +756,10 @@ export function getConversationGraph(
     const cacheKey = `${conv.key}|${conv.annoKey}`;
     const existing = convSummaryCache.get(conv.id);
     if (existing && existing.key === cacheKey) return existing;
-    if (isBackingOff(conv.id, cacheKey) && existing) {
-      return existing;
+    if (isBackingOff(conv.id, cacheKey)) {
+      const backoffEntry = failedConvBackoff.get(conv.id);
+      if (existing) return existing;
+      if (backoffEntry?.stub) return backoffEntry.stub;
     }
     const sum = summarizeConversationDb(conv);
     pendingBgSummaries.delete(conv.id);
@@ -766,7 +768,7 @@ export function getConversationGraph(
       failedConvBackoff.delete(conv.id);
       return sum;
     }
-    failedConvBackoff.set(conv.id, { key: cacheKey, retryAfterMs: Date.now() + FAILED_CONV_BACKOFF_MS });
+    failedConvBackoff.set(conv.id, { key: cacheKey, retryAfterMs: Date.now() + FAILED_CONV_BACKOFF_MS, stub: sum });
     return existing || sum;
   };
 

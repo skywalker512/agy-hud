@@ -250,8 +250,14 @@ function ContentBlocksImpl({ item, isLive = false, t }: ContentBlocksProps) {
   const replyText = item.replyPreview || '';
   const toolCalls = item.toolCalls || [];
 
-  const thinkRef = useAutoScroll<HTMLDivElement>(isLive && thinkText.length > 0, thinkText.length);
-  const replyRef = useAutoScroll<HTMLDivElement>(isLive && replyText.length > 0, replyText.length);
+  const thinkRef = useAutoScroll<HTMLDivElement>(
+    isLive && thinkText.length > 0,
+    item.thinkingChars || thinkText.length,
+  );
+  const replyRef = useAutoScroll<HTMLDivElement>(
+    isLive && replyText.length > 0,
+    item.replyChars || replyText.length,
+  );
 
   if (!thinkText && !replyText && toolCalls.length === 0) {
     return null;

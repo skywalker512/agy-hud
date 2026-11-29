@@ -1,5 +1,5 @@
 export type Lang = 'en' | 'zh';
-export type HudTab = 'live' | 'calls' | 'quota' | 'insights';
+export type HudTab = 'live' | 'calls' | 'quota' | 'pulse';
 export type ChartMetric = 'tps' | 'ttft' | 'out' | 'cache' | 'ctx' | 'quota';
 export type ConvMode = 'auto' | 'latest' | 'custom';
 export type SessionKind = 'main' | 'side_question' | 'subagent';
@@ -1002,6 +1002,7 @@ export interface GeminiPulseSnapshot {
   stale: boolean;
   fetchedAtMs: number;
   overallStatus: PulseHealthStatus | 'unknown';
+  sourceChannel?: 'worker' | 'direct';
   models: GeminiModelGlobalPulse[];
   incidents: GcpActiveIncident[];
   activeFamily: string;

@@ -8,6 +8,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -34,10 +37,12 @@ jobs:
       - name: Run sidecar, web, worker, and tools unit tests
         run: npm test
 
-      - name: Build UI bundle and verify committed bundle is up to date
+      - name: Build UI bundle and verify committed bundle & demo parity
         run: |
           npm run build:ui
-          git diff --exit-code -- plugin/sidecars/hud_panel/ui/
+          test -z "$(git status --porcelain -- plugin/sidecars/hud_panel/ui/)"
+          cmp -s plugin/sidecars/hud_panel/ui/app.js site/public/hud-demo/app.js
+          cmp -s plugin/sidecars/hud_panel/ui/styles.css site/public/hud-demo/styles.css
 
       - name: Build static launch site
         run: npm run build:site

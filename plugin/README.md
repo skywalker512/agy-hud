@@ -1,6 +1,6 @@
 # AGY-HUD — Live Telemetry & CLI `/statusline` for Google Antigravity
 
-Auxiliary side-pane UI plugin (`Live` / `Calls` / `Account`), bundled read-only `/agy-hud` Agent Skill, and Antigravity CLI `/statusline` adapter displaying real-time Token/s (`GEN` & `E2E`), live first-token `TTFT` monitor, Gemini Global Pulse & Cyber Arena PK, actual routed model ID (`f19`), Context Window X-Ray, Prompt Cache TTL survival, recursive Swarm/subagent rollup, calibrated `5h` / `7d` quota runway, and 2x Wrapped share posters.
+Auxiliary side-pane UI plugin (`Live` / `Calls` / `Quota` / `Pulse`), bundled read-only `/agy-hud` Agent Skill, and Antigravity CLI `/statusline` adapter displaying real-time Token/s (`GEN` & `E2E`), live first-token `TTFT` monitor, dual-source Gemini Global Pulse (OpenRouter + Vercel AI Gateway), actual routed model ID (`f19`), Context Window X-Ray, Prompt Cache TTL survival, recursive Swarm/subagent rollup, calibrated `5h` / `7d` quota runway, and 2x Wrapped share posters.
 
 Requires **Node.js >= 22.18** (for built-in `node:sqlite` and native TypeScript stripping). Zero runtime dependencies · 100% local read-only.
 

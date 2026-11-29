@@ -172,7 +172,7 @@ export function App() {
       } else if (e.key === '3') {
         handleSwitchTab('quota');
       } else if (e.key === '4') {
-        handleSwitchTab('insights');
+        handleSwitchTab('pulse');
       } else if (e.key === '/') {
         e.preventDefault();
         if (store.tab !== 'calls') {
@@ -194,8 +194,16 @@ export function App() {
   }, [handleSwitchTab, store.switchTab, store.tab]);
 
   const totalCalls = snap?.found ? snap.invocations?.length || 0 : 0;
-  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'quota' && store.tab !== 'insights');
+  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'quota' && store.tab !== 'pulse');
   const showPulseBar = store.tab !== 'live' || heroPassed;
+  // Tab alert dot only reflects active GCP incidents or the model you are actually using right now
+  const pulseTabStatus = snap?.geminiPulse?.enabled
+    ? (snap.geminiPulse.incidents?.some((i) => i.severity === 'high' || /OUTAGE/i.test(i.impact))
+        ? 'outage'
+        : snap.geminiPulse.incidents?.length
+          ? 'degraded'
+          : snap.geminiPulse.activeModel?.status)
+    : undefined;
 
   return (
     <NowProvider isActiveStep={Boolean(snap?.activeStep)} clockSkewMs={store.clockSkewMs}>
@@ -226,7 +234,7 @@ export function App() {
         <TabNav
           tab={store.tab}
           totalCalls={totalCalls}
-          pulseStatus={snap?.geminiPulse?.enabled ? snap?.geminiPulse?.overallStatus : undefined}
+          pulseStatus={pulseTabStatus}
           t={t}
           onSwitchTab={handleSwitchTab}
         />
@@ -291,7 +299,7 @@ export function App() {
         />
       )}
 
-      {(store.tab === 'quota' || store.tab === 'insights') && (
+      {(store.tab === 'quota' || store.tab === 'pulse') && (
         <AccountTab
           view={store.tab}
           snap={snap}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import pluginManifest from '../../../../plugin/plugin.json';
 import type { Translations } from '../../i18n';
 import type {
   StatsSnapshot,
@@ -16,7 +17,7 @@ import { QuotaRulesCard } from './QuotaRulesCard';
 import { SpendGrid } from './SpendGrid';
 
 interface AccountTabProps {
-  view: 'quota' | 'insights';
+  view: 'quota' | 'pulse';
   snap: StatsSnapshot | null;
   t: Translations;
   updateStatus: UpdateStatusResponse | null;
@@ -130,7 +131,7 @@ export function AccountTab({
   const footnote = totalUnpriced > 0 ? t.unpricedNote(totalUnpriced) : t.pricedAllNote;
   const remoteActiveUsd = q?.available && q.remoteEstimate?.activeWindowUSD ? q.remoteEstimate.activeWindowUSD : 0;
 
-  const curVer = updateStatus?.currentVersion || '1.2.0';
+  const curVer = updateStatus?.currentVersion || pluginManifest.version;
   const latestVer = updateStatus?.latestVersion || null;
   const isLinked = Boolean(updateStatus?.isLinked || updateStatus?.blockReason === 'dev_symlink');
   const isApplied = Boolean(updateApplyResult?.ok);
@@ -171,9 +172,9 @@ export function AccountTab({
     updatesOpen || highlightUpdates || isAvailable || updateApplying || isApplied || effectiveError,
   );
 
-  if (view === 'insights') {
+  if (view === 'pulse') {
     return (
-      <section id="tab-insights" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
+      <section id="tab-pulse" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
         <GeminiPulseCard
           pulse={snap?.geminiPulse}
           refreshing={pulseRefreshing}
@@ -181,8 +182,6 @@ export function AccountTab({
           onToggleEnabled={onTogglePulse}
           t={t}
         />
-        <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
-        <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
       </section>
     );
   }
@@ -287,6 +286,8 @@ export function AccountTab({
       </section>
 
       <QuotaRulesCard quota={q} t={t} />
+      <ActivityHeatmapCard history={h} tierLabel={tierLabel} t={t} />
+      <CacheTtlCard cacheTtl={snap?.cacheTtl} t={t} />
 
       {/* Compact Collapsible Plugin & Updates Bar (expands on demand or when update/error is active) */}
       <section
@@ -435,35 +436,6 @@ export function AccountTab({
             </div>
           )}
 
-          {/* Low-frequency privacy toggle: Gemini Pulse external sync */}
-          <div className="pt-1.5 border-t border-hud-hairline flex flex-wrap items-center justify-between gap-2 font-hud text-[10px]">
-            <div className="min-w-0">
-              <div className="text-hud-fg-2 font-medium">
-                {t.lang === 'zh' ? 'Gemini 大盘外网同步' : 'Gemini Pulse External Sync'}
-              </div>
-              <div className="text-[9.5px] text-hud-muted">
-                {t.lang === 'zh'
-                  ? '经 agy-hud Worker 只读拉取大盘基线，不上传任何本机数据'
-                  : 'Read-only fetch via agy-hud Worker; zero local telemetry uploaded'}
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={snap?.geminiPulse?.enabled !== false}
-              className={`px-2 py-[2px] rounded-full border font-hud text-[9.5px] cursor-pointer transition-colors shrink-0 ${
-                snap?.geminiPulse?.enabled !== false
-                  ? 'bg-tint-ok border-hud-ok/30 text-hud-ok font-semibold'
-                  : 'bg-hud-fill border-hud-hairline text-hud-muted'
-              }`}
-              data-tip={snap?.geminiPulse?.enabled !== false ? t.pulseDisableTip : t.pulseEnableTip}
-              onClick={() => onTogglePulse(snap?.geminiPulse?.enabled === false)}
-            >
-              {snap?.geminiPulse?.enabled !== false
-                ? t.lang === 'zh' ? '已开启' : 'Enabled'
-                : t.lang === 'zh' ? '纯离线' : 'Offline'}
-            </button>
-          </div>
         </div>
         )}
       </section>

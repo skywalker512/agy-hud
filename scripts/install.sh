@@ -118,9 +118,9 @@ check_tools() {
 fetch_to_stdout() {
   URL="$1"
   if [ "$DOWNLOADER" = "curl" ]; then
-    curl -fsSL -H "User-Agent: agy-hud-installer" "$URL"
+    curl -fsSL --connect-timeout 10 --max-time 60 -H "User-Agent: agy-hud-installer" "$URL"
   else
-    wget -qO- --header="User-Agent: agy-hud-installer" "$URL"
+    wget -qO- --timeout=15 --header="User-Agent: agy-hud-installer" "$URL"
   fi
 }
 
@@ -128,9 +128,9 @@ download_file() {
   URL="$1"
   OUT="$2"
   if [ "$DOWNLOADER" = "curl" ]; then
-    curl -fsSL -H "User-Agent: agy-hud-installer" -o "$OUT" "$URL"
+    curl -fsSL --connect-timeout 10 --max-time 60 -H "User-Agent: agy-hud-installer" -o "$OUT" "$URL"
   else
-    wget -qO "$OUT" --header="User-Agent: agy-hud-installer" "$URL"
+    wget -qO "$OUT" --timeout=15 --header="User-Agent: agy-hud-installer" "$URL"
   fi
 }
 
@@ -220,6 +220,12 @@ main() {
   detect_platform
   check_node
   check_tools
+
+  if ! node -e 'process.exit(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(process.argv[1] || "") ? 0 : 1)' "$REPO"; then
+    log_err "Refused invalid AGY_HUD_REPO format: ${REPO}"
+    exit 1
+  fi
+
   resolve_archive_url
 
   if ! validate_github_url "$ARCHIVE_URL"; then
@@ -238,18 +244,34 @@ main() {
   download_file "$ARCHIVE_URL" "$ARCHIVE_PATH"
 
   log_info "Verifying & extracting archive..."
-  if ! tar -tzf "$ARCHIVE_PATH" | node -e '
+  TAR_LIST_FILE="${TMP_DIR}/tar-list.txt"
+  if ! tar -tvzf "$ARCHIVE_PATH" > "$TAR_LIST_FILE"; then
+    log_err "Archive is corrupt or unreadable."
+    exit 1
+  fi
+  if ! node -e '
     const fs = require("node:fs");
-    const lines = fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean);
-    for (const raw of lines) {
+    const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/).filter(Boolean);
+    if (lines.length === 0) {
+      process.stderr.write("Archive is empty\n");
+      process.exit(1);
+    }
+    for (const line of lines) {
+      const typeChar = line[0];
+      if (typeChar !== "-" && typeChar !== "d") {
+        process.stderr.write("Refused non-regular archive entry (symlink/hardlink/device): " + line + "\n");
+        process.exit(1);
+      }
+      const m = line.match(/^(?:[^\s]+\s+){5,8}(.+)$/);
+      const raw = m ? m[1] : line;
       const norm = raw.replace(/\\/g, "/");
       if (norm.startsWith("/") || /^[A-Za-z]:/.test(norm) || norm.split("/").some((s) => s === "..")) {
         process.stderr.write("Refused unsafe archive entry: " + raw + "\n");
         process.exit(1);
       }
     }
-  '; then
-    log_err "Archive failed path safety validation."
+  ' "$TAR_LIST_FILE"; then
+    log_err "Archive failed path & entry-type safety validation."
     exit 1
   fi
   tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"

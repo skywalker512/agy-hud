@@ -8,6 +8,7 @@ import {
   GEMINI_PULSE_MODELS,
   INTRADAY_BUCKET_MS,
   PULSE_TTFT_THRESHOLDS,
+  computeSeriesMedian,
   formatUtcBucketLabel,
   roundNum,
   type GcpActiveIncident,
@@ -174,6 +175,7 @@ export interface GeminiPulseCacheFile {
   checkedAtMs?: number;
   lastAttemptMs?: number;
   failCount?: number;
+  sourceChannel?: 'worker' | 'direct';
   models: GeminiModelGlobalPulse[];
   incidents: GcpActiveIncident[];
   error?: string;
@@ -186,6 +188,7 @@ export interface GeminiPulseSnapshot {
   stale: boolean;
   fetchedAtMs: number;
   overallStatus: PulseHealthStatus | 'unknown';
+  sourceChannel?: 'worker' | 'direct';
   models: GeminiModelGlobalPulse[];
   incidents: GcpActiveIncident[];
   activeFamily: string;
@@ -410,8 +413,8 @@ export function computeLocalGeminiBaselines(
         b.promptSum24h += totIn;
         if (validTtft) b.ttfts24h.push(c.ttftSec);
         if (validTps) b.tps24h.push(c.genTps);
-        // Right-edge aligned 30m bucket matches OpenRouter's "trailing 30m" P50 semantics
-        const b30Ms = Math.ceil(c.ts / BUCKET_30M_MS) * BUCKET_30M_MS;
+        // Start-of-bucket floor alignment matches 5m buckets so 6h <-> 2h switches never jump horizontally
+        const b30Ms = Math.floor(c.ts / BUCKET_30M_MS) * BUCKET_30M_MS;
         pushToMap(b.by30m, b30Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
         if (totIn < 100_000) {
           pushToMap(b.by30mMatched, b30Ms, cachedIn, totIn, validTtft, c.ttftSec, validTps, c.genTps);
@@ -603,26 +606,41 @@ export function evaluateTtftAttribution({
 
   let verdict: TtftVerdictKind = 'normal';
   if (isSlow) {
-    const upstreamUnhealthy = activeIncidents.length > 0 || gStatus === 'outage' || gStatus === 'degraded';
-    // Even if uptime is 100%, if global P50 itself is elevated (>=4s) and user's TTFT sits within
-    // the global P50..P90 band, the whole upstream pool is running slow right now — unless Vercel
-    // Vertex independently proves upstream is fast (dual-source consensus).
+    const global7dMed = computeSeriesMedian(globalModel?.series?.ttft7d);
+    const hardOutage = activeIncidents.length > 0 || gStatus === 'outage' || gReason === 'uptime_outage';
+    const upstreamConfirmedDegraded =
+      hardOutage ||
+      gReason === 'high_p50' ||
+      gReason === 'high_p90' ||
+      gReason === 'uptime_degraded' ||
+      (gStatus === 'degraded' && !gReason);
+    const vercelHealthyCap =
+      global7dMed !== null
+        ? Math.max(PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec, global7dMed * 1.35)
+        : PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec;
     const vercelSaysFast =
       vP50 !== null &&
-      vP50 <= PULSE_TTFT_THRESHOLDS.dualSourceHealthyTtftSec &&
+      vP50 <= vercelHealthyCap &&
       gReason === 'openrouter_routing';
+    // Only treat global P50 as elevated when it exceeds this model's own 7d baseline (or >= 9s if unknown)
+    const elevatedGlobalLimit =
+      global7dMed !== null
+        ? Math.max(4.5, global7dMed * 1.65)
+        : PULSE_TTFT_THRESHOLDS.degradedP50Sec;
     const withinElevatedGlobalBand =
       !vercelSaysFast &&
       gP50 !== null &&
-      gP50 >= PULSE_TTFT_THRESHOLDS.warnSec &&
+      gP50 >= elevatedGlobalLimit &&
       ttft <= Math.max(gP90 ?? gP50 * 2.2, gP50 * 2.0) * 1.15;
 
-    if (upstreamUnhealthy || (withinElevatedGlobalBand && !isLargeContext)) {
+    if (upstreamConfirmedDegraded) {
       verdict = 'upstream_degraded';
     } else if (isColdPrefill) {
       verdict = 'cache_miss';
     } else if (inFlightCount >= 2) {
       verdict = 'local_concurrency';
+    } else if (withinElevatedGlobalBand && !isLargeContext) {
+      verdict = 'upstream_degraded';
     } else if (
       isLargeContext
       && (

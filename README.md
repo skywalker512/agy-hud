@@ -45,9 +45,9 @@
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="docs/assets/screenshots/hud-account-dark-en.png" alt="AGY-HUD Account Tab (English, Dark)" width="100%" />
+      <img src="docs/assets/screenshots/hud-account-dark-en.png" alt="AGY-HUD Quota Tab (English, Dark)" width="100%" />
       <br />
-      <sub><strong>Account</strong> — Hatched 5h/7d runway bar, <code>k</code>-rules, Cache TTL curve, 16w/52w Iceberg heatmap &amp; 1-click update.</sub>
+      <sub><strong>Quota</strong> — Hatched 5h/7d runway bar, 4×2 spend table, <code>k</code>-rules, Cache TTL curve, 16w/52w heatmap &amp; 1-click update.</sub>
     </td>
     <td width="33%" align="center">
       <img src="docs/assets/screenshots/hud-calls-light-en.png" alt="AGY-HUD Light Theme Synchronization" width="100%" />
@@ -113,7 +113,7 @@ node plugin/install.mjs --uninstall
 
 ## <a id="interface-tour"></a>Interface Tour
 
-AGY-HUD organizes everything into three calm, glanceable views designed for a narrow auxiliary side pane:
+AGY-HUD organizes everything into four calm, glanceable views designed for a narrow auxiliary side pane:
 
 ### 1. Live — *What is happening right now?*
 - **Hero Speed & Area Sparkline**: Separates post-TTFT streaming speed (`GEN TPS`) from end-to-end speed (`E2E TPS`), showing a session-average delta badge and a smooth bottom-anchored sparkline without single-packet spikes skewing your numbers.
@@ -122,13 +122,13 @@ AGY-HUD organizes everything into three calm, glanceable views designed for a na
 - **Native AGY Swarm Cockpit & Recursive Tree Rollup**: Automatically appears on Swarm sessions to track `@rosterName` worker states, active tasks, `Board #seq`, recursively rolled-up tree cost/output/quota across nested subagents & Side-Q, and one-click coordinator↔worker breadcrumbs.
 
 ### 2. Calls — *Why was that turn slow or expensive?*
-- **Session & Global Trend Explorer**: Switch between full-session history (6 metrics: `TPS`, `TTFT`, `OUT`, `CACHE`, `CTX`, `QUOTA%`, with Minimap Brush, drag-to-zoom, and `Follow Live`) and **Global Trend** mode—plotting OpenRouter 7d/5m Gemini curves (Vertex vs AI Studio split) with your local telemetry overlaid.
+- **Session Trend Explorer**: Interactive full-session history across 6 metrics (`TPS`, `TTFT`, `OUT`, `CACHE%`, `CTX%`, `QUOTA`), with Minimap Brush, drag-to-zoom, `Follow Live`, and optional OpenRouter global reference bands.
 - **5-Tab Call Detail Inspector**: Click any call row to inspect `Overview` (4-cell strip, proportional **Timing Waterfall** for `TTFT / Think / Tool Gen & TC-WAIT / Reply`, and **Token Composition Bar**), `Thinking`, `Tools`, `Reply`, and `Raw`.
 - **Search, Filter & Export**: Hit `/` to search across models, prompts, and tool names; filter anomalies (`Slow TTFT >3s`, `Low Cache <60%`, `Stall / Buf`, `Compacts`); sort by slowest or costliest; or copy a clean **Markdown / JSON** report in one click.
 
-### 3. Quota & 4. Insights — *How long will my quota last & is Gemini healthy?*
-- **Dual-Source Gemini Pulse, Local-vs-Global Comparison & Arena PK**: Compare your local 30m/24h/7d Gemini TTFT, TPS, and cache hit rate against **OpenRouter (30m)** + **Vercel AI Gateway (1h)** + **Google Cloud Status** ([`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)), inspect inline TTFT attribution right under the Hero cards, and duel models or endpoints head-to-head in **Arena PK**.
-- **Dual 5h / 7d Quota Runway & Calibrated `k`-Rules**: Hatched diagonal runway bars show projected burn before reset alongside a merged **Local vs Account (Today / 7d / Month / Total)** spend table, empirically fitted per-model `k`-multipliers, and 7-bucket Prompt Cache TTL survival curves (`P80` / `P50` horizons).
+### 3. Quota & 4. Pulse — *How long will my quota last & is Gemini healthy?*
+- **Dual-Source Gemini Pulse & Local-vs-Global Overlay**: Compare your local Gemini TTFT against **OpenRouter (30m)** + **Vercel AI Gateway (1h)** + **Google Cloud Status** ([`agy-hud.512.pub/pulse/`](https://agy-hud.512.pub/pulse/)), with inline slow-call TTFT attribution right beneath the Hero speed cards and unified `2h / 6h / 24h / 7d` curves in the dedicated **Pulse** tab.
+- **Dual 5h / 7d Quota Runway & Calibrated `k`-Rules**: Hatched diagonal runway bars show projected burn before reset alongside a narrow-friendly **4×2 Local vs Account (Today / 7d / Month / Total)** spend table, empirically fitted per-model `k`-multipliers, and 7-bucket Log-Logistic Prompt Cache TTL survival curves (`P80` / `P50` horizons).
 - **16w/52w Iceberg Heatmap & 2x Wrapped Poster**: Automatically merges App, CLI (`agy`), ACP, and IDE stores into a **16w / 52w Activity Heatmap**, a **Monochrome Token Iceberg** view, one-click **2x PNG Wrapped share posters** (Cyber / Gold / Light), and safe in-app updates.
 
 ---
@@ -149,7 +149,7 @@ AGY-HUD organizes everything into three calm, glanceable views designed for a na
 
 | Shortcut / Gesture | Action |
 | :--- | :--- |
-| `1` / `2` / `3` | Switch between **Live**, **Calls**, and **Account** tabs |
+| `1` / `2` / `3` / `4` | Switch between **Live**, **Calls**, **Quota**, and **Pulse** tabs |
 | `/` | Focus Call Log search (auto-switches to **Calls** tab) |
 | `Esc` | Clear search, close popovers, or dismiss chart crosshair |
 | **Drag horizontally** on Trend Chart | Draw a marquee (`≥ 8 px`) to zoom into that range |
@@ -171,7 +171,7 @@ AGY-HUD organizes everything into three calm, glanceable views designed for a na
 
 | Resource | Description |
 | :--- | :--- |
-| [Launch Website](https://agy-hud.512.pub/) | Interactive 3-tab HUD preview, 16-theme sync & OS install picker ([`site/`](site/)) |
+| [Launch Website](https://agy-hud.512.pub/) | Interactive 4-tab HUD preview, live Gemini Pulse chart & OS install picker ([`site/`](site/)) |
 | [Gemini Pulse Radar](https://agy-hud.512.pub/pulse/) | Standalone 5-minute global Gemini TTFT, TPS, cache hit & GCP incident dashboard ([`workers/gemini-pulse/`](workers/gemini-pulse/)) |
 | [Installation & Self-Upgrade Guide](docs/INSTALLATION.md) | Custom paths, pinned versions, `--doctor`, security model & troubleshooting ([中文](docs/INSTALLATION.zh-CN.md)) |
 | [User & Technical Guide](docs/GUIDE.md) | Deep dive into Swarm Cockpit, Gemini Pulse, Cache TTL math, IRLS `k`-fitter, Protobuf map & API ([中文](docs/GUIDE.zh-CN.md)) |

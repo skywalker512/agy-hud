@@ -151,10 +151,11 @@ export function useHudStore(): HudStore {
     try {
       const raw = localStorage.getItem('agy_hud_tab');
       if (raw === 'account') return 'quota';
+      if (raw === 'insights') return 'pulse';
     } catch {
       /* ignore */
     }
-    return readStorage('agy_hud_tab', ['live', 'calls', 'quota', 'insights'] as const, 'live');
+    return readStorage('agy_hud_tab', ['live', 'calls', 'quota', 'pulse'] as const, 'live');
   });
   const [metric, setMetricState] = useState<ChartMetric>(() =>
     readStorage('agy_hud_metric', ['tps', 'ttft', 'out', 'cache', 'ctx', 'quota'] as const, 'tps'),
@@ -206,6 +207,7 @@ export function useHudStore(): HudStore {
   const refreshQuotaOnceRef = useRef<boolean>(false);
   const quotaRefreshStartedAtRef = useRef<number>(0);
   const quotaRefreshClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pulseInFlightRef = useRef<boolean>(false);
   const checkAccountOnceRef = useRef<boolean>(false);
   const pollSeqRef = useRef<number>(0);
   const pollAbortRef = useRef<AbortController | null>(null);
@@ -352,7 +354,9 @@ export function useHudStore(): HudStore {
           ? (paneInfo?.convId || '')
           : '';
       const apiMode = curMode === 'latest' ? 'latest' : 'auto';
-      const includeQuota = Boolean(usedRefreshQuota || tabRef.current === 'quota');
+      const includeQuota = Boolean(
+        usedRefreshQuota || tabRef.current === 'quota' || tabRef.current === 'live',
+      );
       const qs = new URLSearchParams({
         mode: apiMode,
         includeQuota: includeQuota ? '1' : '0',
@@ -489,6 +493,10 @@ export function useHudStore(): HudStore {
           /* ignore */
         }
         pollAbortRef.current = null;
+      }
+      if (quotaRefreshClearTimerRef.current) {
+        clearTimeout(quotaRefreshClearTimerRef.current);
+        quotaRefreshClearTimerRef.current = null;
       }
       if (refreshQuotaOnceRef.current) {
         refreshQuotaOnceRef.current = false;
@@ -651,6 +659,8 @@ export function useHudStore(): HudStore {
   }, [triggerImmediatePoll]);
 
   const refreshGeminiPulse = useCallback(async () => {
+    if (pulseInFlightRef.current) return;
+    pulseInFlightRef.current = true;
     setPulseRefreshing(true);
     try {
       const fetcher = getSidecarFetch();
@@ -660,12 +670,15 @@ export function useHudStore(): HudStore {
     } catch {
       /* non-fatal */
     } finally {
-      setPulseRefreshing(false);
+      pulseInFlightRef.current = false;
+      if (!unmountedRef.current) setPulseRefreshing(false);
     }
   }, [triggerImmediatePoll]);
 
   const toggleGeminiPulse = useCallback(
     async (enabled: boolean) => {
+      if (pulseInFlightRef.current) return;
+      pulseInFlightRef.current = true;
       setPulseRefreshing(true);
       try {
         const fetcher = getSidecarFetch();
@@ -679,7 +692,8 @@ export function useHudStore(): HudStore {
       } catch {
         /* non-fatal */
       } finally {
-        setPulseRefreshing(false);
+        pulseInFlightRef.current = false;
+        if (!unmountedRef.current) setPulseRefreshing(false);
       }
     },
     [triggerImmediatePoll],

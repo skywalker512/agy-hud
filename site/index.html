@@ -6,13 +6,13 @@
     <title>AGY-HUD — Native Telemetry for Google Antigravity</title>
     <meta
       name="description"
-      content="Native side-pane telemetry for Google Antigravity: live GEN/E2E speed, Gemini Global Pulse 7d/24h curves & Cyber Arena PK, TTFT attribution, Prompt Cache TTL modeling, calibrated Ultra 20x quota runway, Swarm recursive rollup, and 2x PNG Wrapped posters."
+      content="Native side-pane telemetry for Google Antigravity: live GEN/E2E speed, dual-source Gemini Global Pulse (OpenRouter + Vercel AI Gateway), TTFT attribution, Context X-Ray, Prompt Cache TTL modeling, calibrated 5h/7d quota runway, Swarm recursive rollup, and 2x PNG Wrapped posters."
     />
     <meta name="theme-color" content="#0a0b0e" />
     <meta property="og:title" content="AGY-HUD — Native Telemetry for Google Antigravity" />
     <meta
       property="og:description"
-      content="Live GEN/E2E speed, OpenRouter 7d/24h Gemini curves & Cyber Arena PK, TTFT attribution, Cache TTL countdowns, calibrated quota runway, recursive Swarm rollup, and 2x PNG Wrapped share posters."
+      content="Live GEN/E2E speed, dual-source OpenRouter + Vercel AI Gateway Gemini Pulse curves, TTFT attribution, Context X-Ray, Cache TTL countdowns, calibrated quota runway, recursive Swarm rollup, and 2x PNG Wrapped share posters."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://agy-hud.512.pub/" />
@@ -24,16 +24,16 @@
     <meta name="twitter:title" content="AGY-HUD — Native Telemetry for Google Antigravity" />
     <meta
       name="twitter:description"
-      content="Live GEN/E2E speed, Gemini Global Pulse 7d/5m curves & Cyber Arena PK, TTFT attribution, Cache TTL, calibrated quota runway, Swarm rollup, and 2x Wrapped posters."
+      content="Live GEN/E2E speed, dual-source Gemini Global Pulse (OpenRouter + Vercel AI Gateway), TTFT attribution, Context X-Ray, Cache TTL, calibrated quota runway, Swarm rollup, and 2x Wrapped posters."
     />
     <meta name="twitter:image" content="https://agy-hud.512.pub/og-image.png" />
     <link rel="canonical" href="https://agy-hud.512.pub/" />
     <link rel="icon" type="image/svg+xml" href="./logo.svg" />
-    <!-- Collapse iframe 4-hop waterfall: preload real HUD demo bundle in parallel with main site -->
-    <link rel="preload" href="./hud-demo/styles.css" as="style" />
-    <link rel="preload" href="./hud-demo/demo-fixture.js" as="script" />
-    <link rel="preload" href="./hud-demo/demo-bridge.js" as="script" />
-    <link rel="preload" href="./hud-demo/app.js" as="script" fetchpriority="high" />
+    <!-- Warm real HUD demo bundle for the embedded iframe without triggering parent unused-preload warnings -->
+    <link rel="prefetch" href="./hud-demo/styles.css" as="style" />
+    <link rel="prefetch" href="./hud-demo/demo-fixture.js" as="script" />
+    <link rel="prefetch" href="./hud-demo/demo-bridge.js" as="script" />
+    <link rel="prefetch" href="./hud-demo/app.js" as="script" />
     <script>
       (function () {
         try {
@@ -41,6 +41,8 @@
           var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = theme;
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc && theme === 'light') tc.setAttribute('content', '#fafafa');
         } catch (e) {}
         // Load Google Fonts after first paint so slow/blocked font CDNs never stall onload or compete with the HUD demo
         window.addEventListener('DOMContentLoaded', function () {

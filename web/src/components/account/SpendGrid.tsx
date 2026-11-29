@@ -167,99 +167,105 @@ export function SpendGrid({ summary, history, sessionInfo, accountLedger, t }: S
         </div>
       </div>
 
-      {/* Merged 2×4 Local vs Account Spend Comparison Table */}
-      <div className="l2-well px-2.5 py-2 min-w-0 overflow-x-auto">
-        <div className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-center gap-1 pb-1 border-b border-hud-hairline font-hud text-[9px] font-semibold uppercase tracking-[0.03em] text-hud-muted">
-          <span>{isZh ? '口径' : 'Scope'}</span>
-          <span className="text-right">{t.spendToday}</span>
-          <span className="text-right">{t.accountSpendWeek}</span>
-          <span className="text-right">{t.spendMonth}</span>
-          <span className="text-right">{t.spendAll}</span>
-        </div>
-
-        {/* Row 1: Local SQLite Measured */}
+      {/* Transposed 4-Row × 2-Column Spend Table (Local vs Account — never truncates on 260-340px sidebars) */}
+      <div className="l2-well px-2.5 py-2 min-w-0">
         <div
-          className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-baseline gap-1 py-1.5 font-hud-mono text-[10.5px] tabular-nums"
-          data-tip={allSourceDetail ? `${allSourceDetail}\n\n${t.spendLocalScopeTip}` : t.spendLocalScopeTip}
+          className={`grid items-center gap-2 pb-1 border-b border-hud-hairline font-hud text-[9.5px] font-semibold uppercase tracking-[0.03em] text-hud-muted ${
+            ledger ? 'grid-cols-[minmax(52px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(56px,0.85fr)_minmax(0,1fr)]'
+          }`}
         >
-          <span className="font-hud text-[10px] font-semibold text-hud-fg truncate">
-            {isZh ? '本机' : 'Local'}
+          <span>{isZh ? '周期' : 'Period'}</span>
+          <span
+            className="text-right cursor-help"
+            data-tip={allSourceDetail ? `${allSourceDetail}\n\n${t.spendLocalScopeTip}` : t.spendLocalScopeTip}
+          >
+            {isZh ? '本机实测' : 'Local'}
           </span>
-          <div className="text-right min-w-0">
-            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.todayCostUSD || 0)}</div>
-            <div className="text-[8.5px] text-hud-muted truncate">{t.spendCallsSub(h?.todayCalls || 0)}</div>
-          </div>
-          <div className="text-right min-w-0">
-            <div className="font-bold text-hud-fg truncate">
-              {local7dDays.length > 0 ? fmtUsd(local7dUsd) : '--'}
-            </div>
-            <div className="text-[8.5px] text-hud-muted truncate">
-              {local7dDays.length > 0 ? t.spendCallsSub(local7dCalls) : '--'}
-            </div>
-          </div>
-          <div className="text-right min-w-0">
-            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.monthCostUSD || 0)}</div>
-            <div className="text-[8.5px] text-hud-muted truncate">{t.spendCallsSub(h?.monthCalls || 0)}</div>
-          </div>
-          <div className="text-right min-w-0">
-            <div className="font-bold text-hud-fg truncate">{fmtUsd(h?.totalCostUSD || 0)}</div>
-            <div className="text-[8.5px] text-hud-muted truncate">
-              {h?.indexing
-                ? t.spendIndexingSub(h.indexedCount || 0, h.dbCount || 0)
-                : t.spendCallsSub(h?.totalCalls || 0, h?.dbCount || 0)}
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Account Quota Ledger (when available) */}
-        {ledger && (
-          <div className="grid grid-cols-[minmax(44px,0.9fr)_repeat(4,minmax(0,1fr))] items-baseline gap-1 pt-1.5 border-t border-hud-hairline/70 font-hud-mono text-[10.5px] tabular-nums">
+          {ledger && (
             <span
-              className="font-hud text-[10px] font-semibold text-hud-accent-ink truncate cursor-help"
+              className="text-right text-hud-accent-ink cursor-help"
               data-tip={t.accountSpendScopeTip}
             >
-              {isZh ? '账号' : 'Acct'}
+              {isZh ? '账号总账' : 'Account'}
             </span>
-            <div
-              className="text-right min-w-0 cursor-help"
-              data-tip={buildLedgerTip(t.spendToday, (r) => ({ pct5h: r.todayPct5h, pct7d: r.todayPct7d, usd: r.todayUsd }))}
-            >
-              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.today.usd)}</div>
-              <div className="text-[8.5px] text-hud-muted truncate">
-                {ledger.today.pct5hSum > 0.05
-                  ? fmtPoolPctCompact(ledger.today.pct5hSum, '5h')
-                  : fmtPoolPctCompact(ledger.today.pct7dSum, '7d')}
-              </div>
+          )}
+        </div>
+
+        {(
+          [
+            {
+              key: 'today',
+              label: t.spendToday,
+              localVal: fmtUsd(h?.todayCostUSD || 0),
+              localSub: t.spendCallsSub(h?.todayCalls || 0),
+              acctVal: ledger ? fmtLedgerUsd(ledger.today.usd) : '',
+              acctSub: ledger
+                ? (ledger.today.pct5hSum > 0.05
+                    ? fmtPoolPctCompact(ledger.today.pct5hSum, '5h')
+                    : fmtPoolPctCompact(ledger.today.pct7dSum, '7d'))
+                : '',
+              acctTip: ledger
+                ? buildLedgerTip(t.spendToday, (r) => ({ pct5h: r.todayPct5h, pct7d: r.todayPct7d, usd: r.todayUsd }))
+                : '',
+            },
+            {
+              key: '7d',
+              label: t.accountSpendWeek,
+              localVal: h ? fmtUsd(local7dUsd) : '--',
+              localSub: h ? t.spendCallsSub(local7dCalls) : '--',
+              acctVal: ledger ? fmtLedgerUsd(ledger.week7d.usd) : '',
+              acctSub: ledger ? fmtPoolPctCompact(ledger.week7d.pct7dSum, '7d') : '',
+              acctTip: ledger
+                ? buildLedgerTip(t.accountSpendWeek, (r) => ({ pct7d: r.weekPct7d, usd: r.weekUsd }))
+                : '',
+            },
+            {
+              key: 'month',
+              label: t.spendMonth,
+              localVal: fmtUsd(h?.monthCostUSD || 0),
+              localSub: t.spendCallsSub(h?.monthCalls || 0),
+              acctVal: ledger ? fmtLedgerUsd(ledger.month.usd) : '',
+              acctSub: ledger ? fmtPoolPctCompact(ledger.month.pct7dSum, '7d') : '',
+              acctTip: ledger
+                ? buildLedgerTip(t.spendMonth, (r) => ({ pct7d: r.monthPct7d, usd: r.monthUsd }))
+                : '',
+            },
+            {
+              key: 'total',
+              label: isZh ? '累计' : 'Total',
+              localVal: fmtUsd(h?.totalCostUSD || 0),
+              localSub: h?.indexing
+                ? t.spendIndexingSub(h.indexedCount || 0, h.dbCount || 0)
+                : t.spendCallsSub(h?.totalCalls || 0, h?.dbCount || 0),
+              acctVal: ledger ? fmtLedgerUsd(ledger.all.usd) : '',
+              acctSub: ledger ? t.accountSpendDaysSub(ledger.trackedDays, ledger.all.resets) : '',
+              acctTip: ledger
+                ? buildLedgerTip(`${t.accountSpendTracked} (${ledger.firstDay} →)`, (r) => ({ pct7d: r.allPct7d, usd: r.allUsd }))
+                : '',
+            },
+          ] as const
+        ).map((row, idx) => (
+          <div
+            key={row.key}
+            className={`grid items-baseline gap-2 py-1.5 font-hud-mono text-[11px] tabular-nums ${
+              idx > 0 ? 'border-t border-hud-hairline/60' : ''
+            } ${
+              ledger ? 'grid-cols-[minmax(52px,0.75fr)_minmax(0,1fr)_minmax(0,1fr)]' : 'grid-cols-[minmax(56px,0.85fr)_minmax(0,1fr)]'
+            }`}
+          >
+            <span className="font-hud text-[10.5px] font-medium text-hud-muted truncate">{row.label}</span>
+            <div className="text-right min-w-0">
+              <div className="font-bold text-hud-fg truncate">{row.localVal}</div>
+              <div className="text-[9.5px] text-hud-muted truncate">{row.localSub}</div>
             </div>
-            <div
-              className="text-right min-w-0 cursor-help"
-              data-tip={buildLedgerTip(t.accountSpendWeek, (r) => ({ pct7d: r.weekPct7d, usd: r.weekUsd }))}
-            >
-              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.week7d.usd)}</div>
-              <div className="text-[8.5px] text-hud-muted truncate">
-                {fmtPoolPctCompact(ledger.week7d.pct7dSum, '7d')}
+            {ledger && (
+              <div className="text-right min-w-0 cursor-help" data-tip={row.acctTip}>
+                <div className="font-semibold text-hud-fg truncate">{row.acctVal}</div>
+                <div className="text-[9.5px] text-hud-muted truncate">{row.acctSub}</div>
               </div>
-            </div>
-            <div
-              className="text-right min-w-0 cursor-help"
-              data-tip={buildLedgerTip(t.spendMonth, (r) => ({ pct7d: r.monthPct7d, usd: r.monthUsd }))}
-            >
-              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.month.usd)}</div>
-              <div className="text-[8.5px] text-hud-muted truncate">
-                {fmtPoolPctCompact(ledger.month.pct7dSum, '7d')}
-              </div>
-            </div>
-            <div
-              className="text-right min-w-0 cursor-help"
-              data-tip={buildLedgerTip(`${t.accountSpendTracked} (${ledger.firstDay} →)`, (r) => ({ pct7d: r.allPct7d, usd: r.allUsd }))}
-            >
-              <div className="font-semibold text-hud-fg truncate">{fmtLedgerUsd(ledger.all.usd)}</div>
-              <div className="text-[8.5px] text-hud-muted truncate">
-                {t.accountSpendDaysSub(ledger.trackedDays, ledger.all.resets)}
-              </div>
-            </div>
+            )}
           </div>
-        )}
+        ))}
       </div>
 
       {latestReset && (

@@ -190,7 +190,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
   const selectedDayObj = selectedDate ? activeDaysList.find((d) => d.date === selectedDate) || null : null;
 
   return (
-    <section className="hud-card flex flex-col gap-2">
+    <section id="activity-heatmap-card" className="hud-card flex flex-col gap-2">
       <div
         className="card-head flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 cursor-pointer select-none"
         onClick={toggleOpen}
@@ -433,8 +433,9 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-1 min-w-0 select-none">
-          {/* Month headers */}
+        <div className={`min-w-0 select-none${activeSpan === '52w' ? ' overflow-x-auto pb-1' : ''}`}>
+          <div className={`flex flex-col gap-1 min-w-0${activeSpan === '52w' ? ' min-w-[440px]' : ''}`}>
+          {/* Month headers (shared scroll container with 52w matrix so columns stay locked) */}
           <div className="grid grid-cols-[18px_minmax(0,1fr)] gap-1 items-end">
             <span />
             <div
@@ -454,8 +455,7 @@ export function ActivityHeatmapCard({ history, tierLabel, t }: ActivityHeatmapCa
           </div>
 
           {/* 7-row x N-week borderless square matrix (horizontal scroll in 52w so cells stay tappable) */}
-          <div className={activeSpan === '52w' ? 'overflow-x-auto pb-1' : ''}>
-          <div className={`grid grid-cols-[18px_minmax(0,1fr)] gap-1 items-stretch min-w-0${activeSpan === '52w' ? ' min-w-[440px]' : ''}`}>
+          <div className="grid grid-cols-[18px_minmax(0,1fr)] gap-1 items-stretch min-w-0">
             <div className={`grid grid-rows-7 ${cellGapCls} font-hud-mono text-[9px] text-hud-muted leading-none`}>
               <span className="flex items-center">{t.heatmapWeekdays[0]}</span>
               <span />

@@ -395,10 +395,18 @@ export function buildPulseChartData(params: {
     };
 
     const pickVercelVal = (pt: GeminiIntradayPoint): number | null => {
+      // Vercel TPS uses a different throughput definition (systematically 1.4-2.4x OpenRouter);
+      // only overlay Vercel on directly comparable TTFT and Uptime metrics.
       if (metric === 'ttft') return pt.vercelTtftSec ?? null;
-      if (metric === 'tps') return pt.vercelTps ?? null;
       if (metric === 'uptime') return pt.vercelUptime1hPct ?? null;
       return null;
+    };
+
+    const isValidMetricVal = (v: number | null): v is number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return false;
+      // Preserve 0% uptime / cache points during outages instead of silently dropping them
+      if (metric === 'uptime' || metric === 'cache') return v >= 0 && v <= 100;
+      return v > 0;
     };
 
     // Check if any Vercel intraday points exist for selected models
@@ -406,7 +414,7 @@ export function buildPulseChartData(params: {
       let vcCount = 0;
       for (const pt of filterPts(m.series?.intraday30m)) {
         const vv = pickVercelVal(pt);
-        if (typeof vv === 'number' && vv > 0) vcCount += 1;
+        if (isValidMetricVal(vv)) vcCount += 1;
       }
       if (vcCount >= 2) hasVercelData = true;
     }
@@ -427,8 +435,8 @@ export function buildPulseChartData(params: {
           for (const b of filtered) {
             const pObj = b.byProvider?.[prov];
             const v = metric === 'ttft' ? pObj?.ttft : metric === 'tps' ? pObj?.tps : pObj?.cache;
-            if (typeof v === 'number' && v > 0) {
-              pts.push({ tsMs: b.bucketMs, xLabel: b.x, val: v });
+            if (isValidMetricVal(v ?? null)) {
+              pts.push({ tsMs: b.bucketMs, xLabel: b.x, val: v as number });
             }
           }
           if (pts.length) {
@@ -456,7 +464,7 @@ export function buildPulseChartData(params: {
         const pts: PulseChartPoint[] = [];
         for (const b of filtered) {
           const v = pickOrVal(b);
-          if (typeof v === 'number' && v > 0) {
+          if (isValidMetricVal(v)) {
             pts.push({ tsMs: b.bucketMs, xLabel: b.x, val: v });
           }
         }
@@ -476,17 +484,16 @@ export function buildPulseChartData(params: {
       }
     }
 
-    // 2) Explicit Vercel AI Gateway 1h overlay (same model color, dashed stroke — works even with OR provider split!)
-    if (showVercel && (metric === 'ttft' || metric === 'tps' || metric === 'uptime')) {
-      const vercelTargets = targetModels.slice(0, 3);
-      for (const m of vercelTargets) {
+    // 2) Explicit Vercel AI Gateway 1h overlay (never drawn during OR provider split; never silently drops selected models)
+    if (showVercel && !didSplitProviders && (metric === 'ttft' || metric === 'uptime')) {
+      for (const m of targetModels) {
         const filtered = filterPts(m.series?.intraday30m);
         const color = getModelSeriesColor(m.family, modelIdxMap.get(m.family) || 0, colorMode, m.color);
         const short = m.shortLabel || shortModelLabel(m.label);
         const vPts: PulseChartPoint[] = [];
         for (const b of filtered) {
           const v = pickVercelVal(b);
-          if (typeof v === 'number' && v > 0) {
+          if (isValidMetricVal(v)) {
             vPts.push({ tsMs: b.bucketMs, xLabel: b.x, val: v });
           }
         }
@@ -496,7 +503,7 @@ export function buildPulseChartData(params: {
             family: m.family,
             label: `Vercel · ${short}`,
             source: 'vercel',
-            sourceTag: 'VC·1h',
+            sourceTag: 'Vercel 1h',
             color,
             dashed: true,
             maxConnectGapMs: 20 * 60_000,
@@ -523,30 +530,45 @@ export function buildPulseChartData(params: {
         null;
 
       if (localModel?.local) {
-        const use5m = effectiveRange === '2h';
-        const rawBuckets = use5m
-          ? (matchLocalCtx && localModel.local.intraday5m2hMatched?.length
-              ? localModel.local.intraday5m2hMatched
-              : localModel.local.intraday5m2h) || []
-          : (matchLocalCtx && localModel.local.intraday24hMatched?.length
-              ? localModel.local.intraday24hMatched
-              : localModel.local.intraday24h) || [];
+        const pickLocalPts = (buckets: PulseLocalIntradayInput[], is5m: boolean): PulseChartPoint[] => {
+          const out: PulseChartPoint[] = [];
+          for (const b of buckets) {
+            if (b.bucketMs < minMs - 15 * 60_000 || b.bucketMs > maxMs + 15 * 60_000) continue;
+            const v = metric === 'ttft' ? b.p50TtftSec : metric === 'tps' ? b.p50Tps : b.cacheHitPct;
+            const valid = typeof v === 'number' && Number.isFinite(v) && (metric === 'cache' ? v >= 0 : v > 0);
+            if (valid) {
+              out.push({
+                tsMs: clampNum(b.bucketMs, minMs, maxMs),
+                xLabel: b.x,
+                val: v,
+                calls: b.calls,
+                // On 6h/24h 30m buckets, require n >= 3 to connect; n = 1..2 render as faint unlinked dots
+                lowSample: !is5m && b.calls < 3,
+              });
+            }
+          }
+          return out;
+        };
 
-        const pts: PulseChartPoint[] = [];
-        for (const b of rawBuckets) {
-          if (b.bucketMs < minMs - 15 * 60_000 || b.bucketMs > maxMs + 15 * 60_000) continue;
-          const v = metric === 'ttft' ? b.p50TtftSec : metric === 'tps' ? b.p50Tps : b.cacheHitPct;
-          if (typeof v === 'number' && v > 0) {
-            pts.push({
-              tsMs: clampNum(b.bucketMs, minMs, maxMs),
-              xLabel: b.x,
-              val: v,
-              calls: b.calls,
-              // On 6h/24h 30m buckets, require n >= 3 to connect; n = 1..2 render as faint unlinked dots
-              lowSample: !use5m && b.calls < 3,
-            });
+        const raw5m = (matchLocalCtx && localModel.local.intraday5m2hMatched?.length
+          ? localModel.local.intraday5m2hMatched
+          : localModel.local.intraday5m2h) || [];
+        const raw30m = (matchLocalCtx && localModel.local.intraday24hMatched?.length
+          ? localModel.local.intraday24hMatched
+          : localModel.local.intraday24h) || [];
+
+        let use5m = effectiveRange === '2h';
+        let pts = use5m ? pickLocalPts(raw5m, true) : pickLocalPts(raw30m, false);
+
+        // On 6h, if a newly started session only has 0-1 30m buckets in window, fall back to finer 5m buckets
+        if (!use5m && effectiveRange === '6h' && pts.length < 2) {
+          const finePts = pickLocalPts(raw5m, true);
+          if (finePts.length >= 2) {
+            use5m = true;
+            pts = finePts;
           }
         }
+
         if (pts.length > 0) {
           const short = localModel.shortLabel || shortModelLabel(localModel.label);
           const ctxTag = matchLocalCtx ? ' <100k' : '';
@@ -591,7 +613,8 @@ export function buildPulseChartData(params: {
           for (const pt of arr) {
             const v = pt.byProvider?.[prov];
             const ts = pt.tsMs || parseDateMs(pt.x);
-            if (typeof v === 'number' && v > 0 && ts > 0) {
+            const valid = typeof v === 'number' && Number.isFinite(v) && (metric === 'uptime' || metric === 'cache' ? v >= 0 && v <= 100 : v > 0);
+            if (valid && ts > 0) {
               pts.push({ tsMs: ts, xLabel: pt.x, val: v });
             }
           }
@@ -618,9 +641,14 @@ export function buildPulseChartData(params: {
         const color = getModelSeriesColor(m.family, modelIdxMap.get(m.family) || 0, colorMode, m.color);
         const short = m.shortLabel || shortModelLabel(m.label);
         const pts: PulseChartPoint[] = [];
+        const isValid7d = (v: number | undefined): v is number => {
+          if (typeof v !== 'number' || !Number.isFinite(v)) return false;
+          if (metric === 'uptime' || metric === 'cache') return v >= 0 && v <= 100;
+          return v > 0;
+        };
         for (const pt of pick7d(m)) {
           const ts = pt.tsMs || parseDateMs(pt.x);
-          if (ts > 0 && pt.value > 0) {
+          if (ts > 0 && isValid7d(pt.value)) {
             pts.push({ tsMs: ts, xLabel: pt.x, val: pt.value });
           }
         }

@@ -31,6 +31,7 @@
 
   /* Purposeful semantic palette */
   --accent: #3b82f6;
+  --accent-fg: #ffffff;
   --accent-ink: #60a5fa;
   --seg-cache: #34d399;
   --seg-input: #60a5fa;
@@ -86,6 +87,7 @@
   --faint: #8691a4;
 
   --accent: #2563eb;
+  --accent-fg: #ffffff;
   --accent-ink: #1d4ed8;
   --seg-cache: #15803d;
   --seg-input: #2563eb;
@@ -134,7 +136,7 @@ body {
   min-height: 100vh;
   background-color: var(--bg);
   color: var(--fg);
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .tabular-nums {
@@ -183,6 +185,11 @@ body {
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .bento-card,
+  .surface-card {
+    transition: none !important;
+    transform: none !important;
   }
 }
 

@@ -568,7 +568,7 @@ export function loadSwarmIndex(
       if (
         !existing
         || parsed.boardSeq > existing.boardSeq
-        || parseIsoMs(parsed.createdAt) >= parseIsoMs(existing.createdAt)
+        || (parsed.boardSeq === existing.boardSeq && parseIsoMs(parsed.createdAt) > parseIsoMs(existing.createdAt))
       ) {
         swarmsByCoordinator.set(parsed.coordinatorConvId, parsed);
       }

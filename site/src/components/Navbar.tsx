@@ -54,13 +54,13 @@ export function Navbar({
 
   return (
     <header class="glass-nav sticky top-0 z-50">
-      <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-        <div class="flex items-center gap-6">
-          <a href="#top" class="flex items-center gap-2 text-[var(--fg)] no-underline">
+      <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
+        <div class="flex min-w-0 items-center gap-6">
+          <a href="#top" class="flex shrink-0 items-center gap-2 text-[var(--fg)] no-underline">
             <span class="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)]">
               <BrandLogo size={16} />
             </span>
-            <span class="text-[14px] font-semibold tracking-tight">AGY-HUD</span>
+            <span class="text-[13.5px] font-semibold tracking-tight sm:text-[14px]">AGY-HUD</span>
           </a>
 
           <nav aria-label="Primary" class="hidden items-center gap-1 md:flex">
@@ -89,13 +89,13 @@ export function Navbar({
           </nav>
         </div>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <a
             href="./pulse/"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)] md:hidden"
+            class="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)] md:hidden"
           >
             <span class="h-1.5 w-1.5 rounded-full bg-[var(--seg-cache)]" />
-            <span>{copy.nav.pulse}</span>
+            <span>{locale === 'zh' ? '大盘' : 'Pulse'}</span>
           </a>
           <ThemePicker
             locale={locale}
@@ -109,7 +109,7 @@ export function Navbar({
           <button
             type="button"
             onClick={onToggleLocale}
-            class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] font-medium text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+            class="inline-flex h-8 cursor-pointer items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] font-medium text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)] sm:gap-1 sm:px-2.5 sm:text-[11.5px]"
             title={locale === 'en' ? '切换为简体中文' : 'Switch to English'}
           >
             <span class={locale === 'en' ? 'font-semibold text-[var(--fg)]' : ''}>EN</span>
@@ -122,14 +122,14 @@ export function Navbar({
             target="_blank"
             rel="noopener noreferrer"
             aria-label="GitHub"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)]"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[12px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)] sm:px-2.5"
           >
             <IconGitHub size={14} />
           </a>
 
           <a
             href="#install"
-            class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-white no-underline transition-opacity hover:opacity-90 sm:inline-flex"
+            class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-fg)] no-underline transition-opacity hover:opacity-90 sm:inline-flex"
           >
             {copy.nav.install}
           </a>

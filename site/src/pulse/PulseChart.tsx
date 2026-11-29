@@ -24,6 +24,7 @@ interface PulseChartProps {
   showVercel: boolean;
   splitProviders: boolean;
   locale: Locale;
+  height?: number;
   error?: string | null;
   onRetry?: () => void;
 }
@@ -36,6 +37,7 @@ export function PulseChart({
   showVercel,
   splitProviders,
   locale,
+  height = 312,
   error,
   onRetry,
 }: PulseChartProps) {
@@ -75,11 +77,11 @@ export function PulseChart({
   const { series, isIntraday, minMs, maxMs, yMin, yMax, fallbackReason } = chart;
   const hasPlot = series.length > 0 && maxMs > minMs;
 
-  const svgH = 312;
+  const svgH = height;
   const padTop = 18;
   const padBottom = 30;
   const padLeft = 46;
-  const showEndpointLabels = svgW >= 540 && series.length <= 7;
+  const showEndpointLabels = svgW >= 520 && series.length <= 8;
   const padRight = showEndpointLabels ? 114 : 18;
   const plotW = Math.max(120, svgW - padLeft - padRight);
   const chartH = svgH - padTop - padBottom;
@@ -111,7 +113,7 @@ export function PulseChart({
     const items = series
       .map((s) => ({
         id: s.id,
-        label: s.source === 'vercel' ? `VC ${s.label.replace(/^Vercel\s*·\s*/i, '')}` : s.label,
+        label: s.source === 'vercel' ? `Vercel ${s.label.replace(/^Vercel\s*·\s*/i, '')}` : s.label,
         valText: fmtPulseMetricVal(s.latestVal, metric),
         color: s.color,
         dashed: s.dashed,
@@ -119,13 +121,21 @@ export function PulseChart({
       }))
       .sort((a, b) => a.y - b.y);
     const minGap = 15;
+    const minY = padTop + 8;
+    const maxY = yBase - 4;
     for (let i = 1; i < items.length; i++) {
       if (items[i].y - items[i - 1].y < minGap) items[i].y = items[i - 1].y + minGap;
     }
     for (let i = items.length - 1; i >= 0; i--) {
-      items[i].y = clampNum(items[i].y, padTop + 8, yBase - 4);
+      items[i].y = clampNum(items[i].y, minY, maxY);
       if (i < items.length - 1 && items[i + 1].y - items[i].y < minGap) {
-        items[i].y = Math.max(padTop + 8, items[i + 1].y - minGap);
+        items[i].y = Math.max(minY, items[i + 1].y - minGap);
+      }
+    }
+    // Final forward pass prevents top-edge pileup when multiple series cluster near yMax
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].y - items[i - 1].y < minGap) {
+        items[i].y = Math.min(maxY, items[i - 1].y + minGap);
       }
     }
     return items;
@@ -184,7 +194,10 @@ export function PulseChart({
       )}
 
       {!hasPlot ? (
-        <div class="flex h-[312px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)] px-4 text-center text-[13px] text-[var(--muted)]">
+        <div
+          class="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)] px-4 text-center text-[13px] text-[var(--muted)]"
+          style={{ height: `${svgH}px` }}
+        >
           {error ? (
             <>
               <span class="font-medium text-[var(--seg-bad)]">

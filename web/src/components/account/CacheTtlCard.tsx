@@ -32,7 +32,7 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
   const totalMissUsdStr = cacheTtl.totalMissCostUSD >= 0.01 ? fmtUsd(cacheTtl.totalMissCostUSD) : '';
 
   return (
-    <section className="hud-card">
+    <section id="cache-ttl-card" className="hud-card">
       <div
         className="card-head flex items-center justify-between gap-2 cursor-pointer select-none"
         onClick={toggleOpen}
@@ -70,7 +70,9 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
             const curvePoints = m.buckets
               .map((b, bi) => {
                 const x = ((bi + 0.5) / nBuckets) * 100;
-                const y = (1 - Math.min(1, Math.max(0, b.predictedRate))) * 100;
+                // Match predicted dot's [3, 97] bottom clamping so SVG curve passes dead-center through every dot
+                const clampedPct = Math.min(97, Math.max(3, b.predictedRate * 100));
+                const y = 100 - clampedPct;
                 return `${x.toFixed(2)},${y.toFixed(2)}`;
               })
               .join(' ');
@@ -184,9 +186,9 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
                       />
                     </svg>
 
-                    {/* Observed bars + predicted dots */}
+                    {/* Observed bars + predicted dots (gap-0 + symmetric inner padding keeps centers aligned with SVG curve) */}
                     <div
-                      className="relative z-10 grid h-full gap-1.5"
+                      className="relative z-10 grid h-full"
                       style={{ gridTemplateColumns: `repeat(${nBuckets}, minmax(0, 1fr))` }}
                     >
                       {m.buckets.map((b) => {
@@ -205,7 +207,7 @@ export function CacheTtlCard({ cacheTtl, t }: CacheTtlCardProps) {
                         return (
                           <div
                             key={b.key}
-                            className="relative flex items-end justify-center h-full cursor-help group"
+                            className="relative flex items-end justify-center h-full px-[3px] cursor-help group"
                             data-tip={tip}
                           >
                             {b.count > 0 ? (

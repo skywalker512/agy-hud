@@ -8,7 +8,7 @@ function fmtUptime(v: number | null | undefined): string {
 
 function fmtReasonTag(reason: PulseStatusReason | undefined, isZh: boolean): string | null {
   if (!reason || reason === 'ok') return null;
-  if (reason === 'openrouter_routing') return isZh ? 'OR 路由偏慢 · Vercel 正常' : 'OR slow · Vercel OK';
+  if (reason === 'openrouter_routing') return isZh ? 'OpenRouter 路由偏慢 · Vercel 正常' : 'OpenRouter slow · Vercel OK';
   if (reason === 'gcp_incident') return isZh ? 'GCP 官方故障' : 'GCP incident';
   if (reason === 'uptime_outage') return isZh ? '可用率严重下降' : 'Uptime outage';
   if (reason === 'uptime_degraded') return isZh ? '可用率波动' : 'Uptime dip';
@@ -21,17 +21,20 @@ function fmtReasonTag(reason: PulseStatusReason | undefined, isZh: boolean): str
 export function PulseModelSelector({
   models,
   selectedFamilies,
+  mode = 'worker',
   isZh,
   onToggleModel,
   onSoloModel,
 }: {
   models: PulseModelData[];
   selectedFamilies: string[];
+  mode?: 'worker' | 'direct';
   isZh: boolean;
   onToggleModel: (family: string) => void;
   onSoloModel: (family: string) => void;
 }) {
   const items = models.length ? models : GEMINI_SPECS.map(makePlaceholderPulseModel);
+  const orTag = mode === 'direct' ? (isZh ? 'OpenRouter 7d' : 'OpenRouter 7d') : 'OpenRouter 30m';
 
   return (
     <div class="flex flex-col gap-2">
@@ -40,7 +43,7 @@ export function PulseModelSelector({
           {isZh ? '模型切换 · 双源对比' : 'Models · Dual Source'}
         </span>
         <span class="font-mono text-[10.5px] text-[var(--faint)]">
-          {isZh ? 'OR 30m vs Vercel 1h' : 'OR 30m vs Vercel 1h'}
+          {orTag} · Vercel 1h
         </span>
       </div>
 
@@ -48,6 +51,12 @@ export function PulseModelSelector({
         const isSel = selectedFamilies.includes(m.family);
         const vercel = m.sources?.vercel ?? null;
         const reasonTag = fmtReasonTag(m.statusReason, isZh);
+        const statusLabel =
+          m.status === 'outage'
+            ? isZh ? '故障' : 'Outage'
+            : m.status === 'degraded'
+              ? isZh ? '降级' : 'Degraded'
+              : isZh ? '正常' : 'OK';
         const statusStyle =
           m.status === 'outage'
             ? { background: 'var(--tint-bad)', color: 'var(--seg-bad)' }
@@ -59,9 +68,10 @@ export function PulseModelSelector({
           <button
             key={m.family}
             type="button"
+            aria-pressed={isSel}
             onClick={() => onToggleModel(m.family)}
             onDblClick={() => onSoloModel(m.family)}
-            title={isZh ? '单击切换曲线显示；双击独显该模型' : 'Click to toggle on chart; double-click to solo'}
+            title={isZh ? '单击切换曲线显示；双击独显并叠加 Vercel 1h' : 'Click to toggle on chart; double-click to solo with Vercel 1h'}
             class={`flex cursor-pointer flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition-all ${
               isSel
                 ? 'bg-[var(--surface-2)]/75 shadow-xs'
@@ -75,36 +85,40 @@ export function PulseModelSelector({
                 <span class="truncate">{m.shortLabel}</span>
               </span>
               <span
-                class="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                class="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
                 style={statusStyle}
               >
-                {fmtUptime(m.uptime30mPct)}
+                {statusLabel}
               </span>
             </div>
 
-            {/* OpenRouter 30m headline */}
-            <div class="flex items-center justify-between gap-2 font-mono text-[11.5px] tabular-nums">
-              <span class="text-[10.5px] text-[var(--faint)]">OR</span>
+            {/* OpenRouter headline: TTFT · TPS · Cache · Uptime */}
+            <div class="flex items-center justify-between gap-1.5 font-mono text-[11px] tabular-nums">
+              <span class="text-[10px] text-[var(--faint)]">OpenRouter</span>
               <span class="font-semibold text-[var(--fg)]">
                 {m.p50TtftSec !== null ? `${m.p50TtftSec.toFixed(m.p50TtftSec >= 10 ? 1 : 2)}s` : '--'}
               </span>
               <span class="text-[var(--fg-2)]">
-                {m.p50Tps !== null ? `${Math.round(m.p50Tps)} t/s` : '--'}
+                {m.p50Tps !== null ? `${Math.round(m.p50Tps)}t/s` : '--'}
               </span>
-              <span class="text-[var(--seg-cache)]">
-                {m.cacheHitPct !== null ? `${Math.round(m.cacheHitPct)}%` : '--'}
+              <span class="text-[var(--seg-cache)]" title={isZh ? 'OpenRouter 全局缓存命中率' : 'OpenRouter cache hit %'}>
+                {m.cacheHitPct !== null ? `${isZh ? '缓' : 'C'}${Math.round(m.cacheHitPct)}%` : '--'}
+              </span>
+              <span class="text-[var(--muted)]" title={isZh ? 'OpenRouter 30m 可用率' : 'OpenRouter 30m uptime'}>
+                {fmtUptime(m.uptime30mPct)}
               </span>
             </div>
 
-            {/* Vercel AI Gateway 1h side-by-side */}
-            {vercel && (vercel.p50TtftSec !== null || vercel.p50Tps !== null) && (
-              <div class="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1 font-mono text-[11px] tabular-nums text-[var(--muted)]">
-                <span class="text-[10px] text-[var(--faint)]">Vercel</span>
+            {/* Vercel AI Gateway 1h side-by-side (TTFT + Uptime; TPS omitted as different definition) */}
+            {vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null) && (
+              <div class="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                <span class="text-[10px] text-[var(--faint)]">Vercel 1h</span>
                 <span class="font-medium text-[var(--fg-2)]">
                   {vercel.p50TtftSec !== null ? `${vercel.p50TtftSec.toFixed(vercel.p50TtftSec >= 10 ? 1 : 2)}s` : '--'}
                 </span>
-                <span>{vercel.p50Tps !== null ? `${Math.round(vercel.p50Tps)} t/s` : '--'}</span>
-                <span>{fmtUptime(vercel.uptime1hPct ?? vercel.uptime15mPct)}</span>
+                <span class="text-[10px] text-[var(--faint)]">
+                  {isZh ? '可用' : 'Up'} {fmtUptime(vercel.uptime1hPct ?? vercel.uptime15mPct)}
+                </span>
               </div>
             )}
 
@@ -269,10 +283,18 @@ export function PulseInsightsStrip({
         </div>
         <div class="mt-1.5 flex items-baseline justify-between gap-2 tabular-nums">
           <span class="font-mono text-[17px] font-bold text-[var(--fg)]">
-            {insights.totalReq30m > 0 ? `${Math.round(insights.totalReq30m / 1000)}K` : '--'}
+            {insights.totalReq30m > 0
+              ? insights.totalReq30m >= 1000
+                ? `${Math.round(insights.totalReq30m / 1000)}K`
+                : String(insights.totalReq30m)
+              : '--'}
           </span>
           <span class="font-mono text-[11px] text-[var(--muted)]">
-            {insights.totalReq30m > 0 ? `${(insights.totalReq30m / 30_000).toFixed(1)}K req/min` : '--'}
+            {insights.totalReq30m > 0
+              ? insights.totalReq30m >= 30_000
+                ? `${(insights.totalReq30m / 30_000).toFixed(1)}K req/min`
+                : `${Math.max(1, Math.round(insights.totalReq30m / 30))} req/min`
+              : '--'}
           </span>
         </div>
         <div class="mt-1 font-mono text-[11px] text-[var(--fg-2)] tabular-nums">
@@ -284,9 +306,13 @@ export function PulseInsightsStrip({
         </div>
         <div class="mt-2 border-t border-[var(--border)] pt-1.5 font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
           {insights.topContext
-            ? isZh
-              ? `最大均上下文：${insights.topContext.shortLabel} · ${Math.round((insights.topContext.avgPromptTokens || 0) / 1000)}K`
-              : `Largest avg ctx: ${insights.topContext.shortLabel} · ${Math.round((insights.topContext.avgPromptTokens || 0) / 1000)}K`
+            ? (() => {
+                const tok = insights.topContext.avgPromptTokens || 0;
+                const tokStr = tok >= 1000 ? `${Math.round(tok / 1000)}K` : String(tok);
+                return isZh
+                  ? `最大均上下文：${insights.topContext.shortLabel} · ${tokStr}`
+                  : `Largest avg ctx: ${insights.topContext.shortLabel} · ${tokStr}`;
+              })()
             : '--'}
         </div>
       </div>

@@ -9,7 +9,7 @@ export const en: Translations = {
   optLatest: 'Latest DB',
   tabLive: 'Live',
   tabCalls: 'Calls',
-  tabInsights: 'Insights',
+  tabPulse: 'Pulse',
   tabAccount: 'Quota',
   genLabel: 'GEN SPEED',
   livePill: 'GEN',
@@ -51,7 +51,7 @@ export const en: Translations = {
   tabOut: 'OUT',
   tabCache: 'CACHE%',
   tabCtx: 'CTX%',
-  tabQuota: 'QUOTA%',
+  tabQuota: 'QUOTA',
   noCalls: 'No calls yet',
   histTitle: 'CALL LOG',
   histHint: 'Click row to expand',
@@ -567,10 +567,6 @@ export const en: Translations = {
   pulseStatusOff: 'Offline',
   pulseStatusUnknown: 'Checking',
   pulseLoading: 'Syncing OpenRouter + Vercel Gemini Pulse…',
-  pulseToggleOn: 'Live',
-  pulseToggleOff: 'Off',
-  pulseDisableTip: 'Switch Gemini Pulse to offline mode (no external GET requests)',
-  pulseEnableTip: 'Enable read-only OpenRouter (30m) + Vercel AI Gateway (1h) + GCP Status checks',
   pulseDisabledNote: 'External Pulse sync is disabled. TTFT attribution uses your local 7d baseline only.',
   pulseRefreshTip: (clock) => `Refresh Gemini Pulse${clock ? ` (last: ${clock})` : ''}`,
   pulseErrorNote: (err) => `Unable to fetch Gemini Pulse (${err}). Falling back to local 7d baseline.`,
@@ -578,8 +574,6 @@ export const en: Translations = {
   pulseColCache: 'Cache',
   pulseColUp: '30m Up',
   pulseFootnote: (clock) => `Via agy-hud Worker (OpenRouter 30m · Vercel 1h · GCP) · Read-only GET · No local data uploaded${clock ? ` · ${clock}` : ''}`,
-  pulseRowLocalTip: (p50Ttft, p90Ttft, p50Tps, cachePct, calls) =>
-    `Your 7d local (${calls} calls): TTFT P50 ${p50Ttft} (P90 ${p90Ttft}) · TPS ${p50Tps} · Cache ${cachePct}`,
   pulseRowNoLocal: 'Your 7d local: no calls yet',
   pulseRowTip: (i) =>
     `${i.label} · Global 30m (${i.provider}, ${i.req30m} reqs)\n` +

@@ -29,6 +29,7 @@
       "/llms.txt",
       "/pulse",
       "/pulse/",
+      "/hud-demo",
       "/v1/*"
     ]
   },

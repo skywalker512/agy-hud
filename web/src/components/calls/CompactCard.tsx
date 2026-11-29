@@ -37,6 +37,13 @@ function CompactCardImpl({
   } else if (c.beforeCtx > 0) {
     dropStr = `${fmtNum(c.beforeCtx)} → …`;
   }
+  const shortDropStr =
+    c.beforeCtx > 0 && c.afterCtx > 0
+      ? (() => {
+          const p = Math.round(((c.beforeCtx - c.afterCtx) / c.beforeCtx) * 100);
+          return p >= 0 ? `-${p}%` : `+${Math.abs(p)}%`;
+        })()
+      : dropStr;
 
   const detail = t.compactDetail(
     fmtClock(c.timestampMs),
@@ -118,8 +125,11 @@ function CompactCardImpl({
           )}
         </div>
         <div className="flex items-baseline gap-1.5 shrink-0">
-          <span className="font-hud-mono text-[12px] font-semibold tabular-nums whitespace-nowrap">
-            {dropStr || fmtSec(c.durationSec)}
+          <span
+            className="font-hud-mono text-[12px] font-semibold tabular-nums whitespace-nowrap"
+            {...(dropStr && dropStr !== shortDropStr ? { 'data-tip': dropStr } : {})}
+          >
+            {shortDropStr || fmtSec(c.durationSec)}
           </span>
         </div>
       </div>

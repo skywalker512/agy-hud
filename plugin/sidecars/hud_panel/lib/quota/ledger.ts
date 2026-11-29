@@ -501,8 +501,17 @@ export function attachTelemetryQuotaPredictions(telemetry: any, accountQuota: an
   const turnAgg = new Map();
   const poolAcc = Object.create(null);
 
-  const recordItem = (item) => {
+  const forkStepIdx =
+    telemetry.forkInfo && typeof telemetry.forkInfo.forkStepIndex === 'number' && telemetry.forkInfo.ownCalls > 0
+      ? telemetry.forkInfo.forkStepIndex
+      : null;
+
+  const recordItem = (item, isCompaction = false) => {
     if (!item || !(item.quotaPct5h > 0)) return;
+    if (item.isInherited) return;
+    if (isCompaction && forkStepIdx !== null && typeof item.stepIdx === 'number' && item.stepIdx <= forkStepIdx) {
+      return;
+    }
     const pk = item.quotaPool || poolKeyForModel(item.modelId, item.modelDisplay, item.model);
     if (pk === 'gemini' || pk === 'claude_gpt') {
       if (!poolAcc[pk]) poolAcc[pk] = createPoolQuotaAccumulator(activeWins, pk);
@@ -539,8 +548,8 @@ export function attachTelemetryQuotaPredictions(telemetry: any, accountQuota: an
     }
   };
 
-  if (Array.isArray(invocations)) invocations.forEach(recordItem);
-  if (Array.isArray(compactions)) compactions.forEach(recordItem);
+  if (Array.isArray(invocations)) invocations.forEach((it) => recordItem(it, false));
+  if (Array.isArray(compactions)) compactions.forEach((it) => recordItem(it, true));
 
   const turns = Array.isArray(telemetry.turns)
     ? telemetry.turns.map((u) => {

@@ -268,7 +268,7 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
     .filter(({ seg }) => !(seg.hideZero && seg.tok <= 0));
 
   return (
-    <section ref={cardRef} className="hud-card flex flex-col gap-2.5">
+    <section id="context-window-card" ref={cardRef} className="hud-card flex flex-col gap-2.5">
       {/* Clean 2-Item Header: Title (left) + Bold Ratio · Pct (right) */}
       <div className="flex items-baseline justify-between gap-2 min-w-0">
         <span className="card-k">{t.ctxLabel}</span>

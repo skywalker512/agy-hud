@@ -9,6 +9,7 @@
 import {
   GEMINI_PULSE_MODELS,
   classifyModelPulseWithReason,
+  computeSeriesMedian,
   hasAnyLiveMetric,
   mergeIntradayHistory,
   normalizeProviderLabel,
@@ -212,6 +213,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, If-None-Match',
   'Access-Control-Expose-Headers': 'ETag',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 async function fetchJsonSafe<T>(
@@ -413,6 +415,7 @@ export async function collectAndStore(
         p50TtftSec,
         p90TtftSec,
         vercel: r.vercel,
+        baseline7dTtftSec: computeSeriesMedian(r.ttft7d),
       },
       incidents,
     );
@@ -625,23 +628,29 @@ export default {
     }
 
     if (url.pathname === '/v1/refresh' && request.method === 'POST') {
+      const noStoreHeaders = { ...CORS_HEADERS, 'Cache-Control': 'no-store' };
       if (!env.REFRESH_TOKEN) {
-        return Response.json({ error: 'Manual refresh disabled' }, { status: 403, headers: CORS_HEADERS });
+        return Response.json({ error: 'Manual refresh disabled' }, { status: 403, headers: noStoreHeaders });
       }
       const auth = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const ok = await timingSafeTokenEqual(auth, env.REFRESH_TOKEN);
       if (!ok) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: CORS_HEADERS });
+        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: noStoreHeaders });
       }
-      const snap = await collectAndStore(env);
-      const cache = caches.default;
-      ctx.waitUntil(
-        Promise.all([
-          cache.delete(buildCanonicalCacheKey(new URL('/v1/pulse.json', url.origin))),
-          cache.delete(buildCanonicalCacheKey(new URL('/v1/health', url.origin))),
-        ]),
-      );
-      return Response.json({ ok: true, fetchedAtMs: snap.fetchedAtMs }, { headers: CORS_HEADERS });
+      try {
+        const snap = await collectAndStore(env);
+        const cache = caches.default;
+        ctx.waitUntil(
+          Promise.all([
+            cache.delete(buildCanonicalCacheKey(new URL('/v1/pulse.json', url.origin))),
+            cache.delete(buildCanonicalCacheKey(new URL('/v1/health', url.origin))),
+          ]),
+        );
+        return Response.json({ ok: true, fetchedAtMs: snap.fetchedAtMs }, { headers: noStoreHeaders });
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'gemini_pulse_manual_refresh_error', error: String(err) }));
+        return Response.json({ error: 'Refresh failed' }, { status: 502, headers: noStoreHeaders });
+      }
     }
 
     if (url.pathname === '/v1/pulse.json') {
@@ -694,6 +703,16 @@ export default {
 
       const fetchedAtMs = extractFetchedAtFromRaw(raw);
       const etag = `W/"pulse-${fetchedAtMs}"`;
+      const fullResponse = new Response(raw, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'application/json; charset=utf-8',
+          ETag: etag,
+          'Cache-Control': 'public, max-age=90, stale-while-revalidate=300',
+        },
+      });
+      ctx.waitUntil(cache.put(cacheKey, fullResponse.clone()));
       if (fetchedAtMs > 0 && ifNoneMatch && ifNoneMatch.includes(etag)) {
         return new Response(null, {
           status: 304,
@@ -704,18 +723,7 @@ export default {
           },
         });
       }
-
-      const response = new Response(raw, {
-        status: 200,
-        headers: {
-          ...CORS_HEADERS,
-          'Content-Type': 'application/json; charset=utf-8',
-          ETag: etag,
-          'Cache-Control': 'public, max-age=90, stale-while-revalidate=300',
-        },
-      });
-      ctx.waitUntil(cache.put(cacheKey, response.clone()));
-      return response;
+      return fullResponse;
     }
 
     // Serve the official AGY-HUD static website (`/` and `/pulse/`) via Workers Static Assets

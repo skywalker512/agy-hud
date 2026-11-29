@@ -14,6 +14,7 @@ import {
   hasTrustedPoolFit,
   ingestQuotaObservation,
   isCallOwnedByOtherAccount,
+  loadQuotaFitStore,
   resolveAccountId,
 } from './quota-fitter.ts';
 import type { QuotaFitStore, QuotaModelFitEntry, QuotaPoolState } from './quota-fitter.ts';
@@ -64,6 +65,7 @@ export interface AttachQuotaBudgetOptions {
   nowMs?: number;
   calibrationPath?: string;
   fitPath?: string;
+  readOnly?: boolean;
 }
 
 const QUOTA_CAL_VERSION = 2;
@@ -473,12 +475,15 @@ export function attachQuotaBudgetEstimates(accountQuota: any, graph: any, opts: 
   const quotaSnapMs = (accountQuota.fetchedAtMs > 0 && accountQuota.fetchedAtMs <= nowMs)
     ? accountQuota.fetchedAtMs
     : nowMs;
-  const canPersistCal = !graph?.indexing;
+  const isReadOnly = Boolean(opts.readOnly);
+  const canPersistCal = !isReadOnly && !graph?.indexing;
   const calPath = opts.calibrationPath || resolveQuotaCalibrationPath();
   const fitPath = opts.fitPath
     || (opts.calibrationPath ? join(dirname(opts.calibrationPath), 'quota-model-fit.json') : resolveQuotaFitPath());
   const store = loadQuotaCalibration(calPath);
-  const fitStore = ingestQuotaObservation(accountQuota, graph, { fitPath, nowMs: quotaSnapMs });
+  const fitStore = isReadOnly
+    ? loadQuotaFitStore(fitPath)
+    : ingestQuotaObservation(accountQuota, graph, { fitPath, nowMs: quotaSnapMs });
   const summaries = graph?.summaries || [];
   const activeAccountId = resolveAccountId(accountQuota);
   const accountFilter = activeAccountId ? { fitStore, activeAccountId } : undefined;
@@ -711,7 +716,7 @@ export function attachQuotaBudgetEstimates(accountQuota: any, graph: any, opts: 
     remoteActivePlusMinusUSD = Math.hypot(remoteActivePlusMinusUSD, has7d ? pool7dErr : pool5hErr);
   }
 
-  if (calDirty) {
+  if (calDirty && !isReadOnly) {
     saveQuotaCalibration(calPath, store);
   }
 

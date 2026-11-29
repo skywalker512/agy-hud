@@ -150,6 +150,10 @@
 
   :root[data-theme="dark"] {
     color-scheme: dark;
+    --hud-bg: var(--background, #121316);
+    --hud-card: var(--card, #191a1e);
+    --hud-fg: var(--foreground, #eaedf2);
+    --hud-muted: var(--muted-foreground, #8b92a0);
     --hud-surface-2: color-mix(in srgb, var(--hud-fg) 4.4%, var(--hud-card));
     --hud-border: var(--card-border, var(--border, color-mix(in srgb, var(--hud-fg) 8%, transparent)));
     --hud-hairline: color-mix(in srgb, var(--hud-fg) 7.5%, transparent);
@@ -194,6 +198,10 @@
     --tint-accent-border: color-mix(in srgb, var(--hud-accent) 58%, var(--hud-border));
     --tint-think-border: color-mix(in srgb, var(--seg-think) 58%, var(--hud-border));
     --tint-out-border: color-mix(in srgb, var(--seg-out) 58%, var(--hud-border));
+  }
+
+  :root[data-theme="dark"][data-contrast="strong"] {
+    --hud-muted: color-mix(in srgb, var(--muted-foreground, #8b92a0) 60%, var(--hud-fg));
   }
 
   * {

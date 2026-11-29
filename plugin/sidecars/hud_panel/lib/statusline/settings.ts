@@ -29,12 +29,21 @@ export function buildStatuslineCommand(options: {
 }): string {
   const absScript = resolve(options.scriptPath);
   const home = resolve(options.homeDir || homedir());
-  let formattedPath = absScript;
-  if (process.platform !== 'win32' && absScript.startsWith(`${home}/`)) {
-    formattedPath = `~/${absScript.slice(home.length + 1)}`;
+  let quotedPath: string;
+  if (process.platform === 'win32') {
+    const safeAbs = absScript.replace(/"/g, '');
+    quotedPath = /[\s&|<>^%()!;,=]/.test(safeAbs) ? `"${safeAbs}"` : safeAbs;
+  } else {
+    const homeRel = absScript.startsWith(`${home}/`) ? `~/${absScript.slice(home.length + 1)}` : null;
+    // Only emit unquoted ~/... when strictly safe (quoting disables POSIX tilde expansion)
+    if (homeRel && /^~\/[A-Za-z0-9_./-]+$/.test(homeRel)) {
+      quotedPath = homeRel;
+    } else if (/^[A-Za-z0-9_./-]+$/.test(absScript)) {
+      quotedPath = absScript;
+    } else {
+      quotedPath = `'${absScript.replace(/'/g, "'\\''")}'`;
+    }
   }
-  const needsQuotes = /\s/.test(formattedPath);
-  const quotedPath = needsQuotes ? `"${formattedPath}"` : formattedPath;
   const flags: string[] = [];
   if (options.twoLine) flags.push('--two-line');
   if (options.noColor) flags.push('--no-color');

@@ -151,12 +151,12 @@ function Invoke-AgyHudInstall {
     $arch = if ($env:PROCESSOR_ARCHITECTURE) { $env:PROCESSOR_ARCHITECTURE } else { 'unknown' }
     Write-Info "Detected platform: Windows ($arch)"
 
-    # 1. Check Node.js >= 22.18
+    # 1. Check Node.js >= 22.18 (use return/throw instead of `exit 1` so `irm | iex` never kills the caller's PowerShell window)
     $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
     if (-not $nodeCmd) {
         Write-Err 'Node.js is not installed or not on PATH.'
         Show-NodeInstallHelp
-        exit 1
+        return
     }
 
     $nodeVerRaw = (& $nodeCmd.Source -v).Trim()
@@ -172,15 +172,14 @@ function Invoke-AgyHudInstall {
     if ($major -lt $MinNodeMajor -or ($major -eq $MinNodeMajor -and $minor -lt $MinNodeMinor)) {
         Write-Err "Found Node.js $nodeVerRaw, which is older than required >= v$MinNodeMajor.$MinNodeMinor."
         Show-NodeInstallHelp
-        exit 1
+        return
     }
     Write-Info "Using Node.js $nodeVerRaw ($($nodeCmd.Source))"
 
     # 2. Resolve and verify archive URL
     $archiveUrl = Resolve-ArchiveUrl -RepoName $Repo -RequestedVersion $Version -RequestedRef $Ref
     if (-not (Test-AllowedGitHubUrl $archiveUrl $Repo)) {
-        Write-Err "Refused to download from untrusted URL: $archiveUrl"
-        exit 1
+        throw "Refused to download from untrusted URL: $archiveUrl"
     }
 
     $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-hud-install-" + [System.Guid]::NewGuid().ToString('N'))
@@ -192,7 +191,7 @@ function Invoke-AgyHudInstall {
 
         Write-Info "Downloading $archiveUrl..."
         $dlHeaders = @{ 'User-Agent' = 'agy-hud-installer' }
-        Invoke-WebRequest -Uri $archiveUrl -Headers $dlHeaders -OutFile $zipPath -UseBasicParsing
+        Invoke-WebRequest -Uri $archiveUrl -Headers $dlHeaders -OutFile $zipPath -TimeoutSec 45 -UseBasicParsing
 
         Write-Info 'Extracting archive...'
         Expand-ZipSafely -ZipPath $zipPath -DestDir $extractDir
@@ -225,8 +224,7 @@ function Invoke-AgyHudInstall {
         }
 
         if (-not $installerPath) {
-            Write-Err 'Could not locate plugin\install.mjs inside downloaded archive.'
-            exit 1
+            throw 'Could not locate plugin\install.mjs inside downloaded archive.'
         }
 
         $pluginDir = Split-Path -Parent $installerPath
@@ -243,8 +241,7 @@ function Invoke-AgyHudInstall {
                 & $npmCmd.Source --prefix $webDir run build
                 if ($LASTEXITCODE -ne 0) { throw 'npm run build failed while building UI' }
             } else {
-                Write-Err 'Pre-built UI bundle is missing and cannot be built automatically.'
-                exit 1
+                throw 'Pre-built UI bundle is missing and cannot be built automatically.'
             }
         }
 

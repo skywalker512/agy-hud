@@ -82,7 +82,7 @@ const MODEL_PALETTE = ['var(--seg-think)', 'var(--seg-cache)', 'var(--seg-input)
 export function getPulseMetricVal(m: GeminiModelGlobalPulse, metric: ChartMetric): number | null {
   if (metric === 'ttft') return m.p50TtftSec !== null && m.p50TtftSec > 0 ? m.p50TtftSec : null;
   if (metric === 'tps') return m.p50Tps !== null && m.p50Tps > 0 ? m.p50Tps : null;
-  if (metric === 'cache') return m.cacheHitPct !== null && m.cacheHitPct > 0 ? m.cacheHitPct : null;
+  if (metric === 'cache') return m.cacheHitPct !== null && m.cacheHitPct >= 0 ? m.cacheHitPct : null;
   return null;
 }
 
