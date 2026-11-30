@@ -1,6 +1,6 @@
 {
   "name": "agy-hud",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "AGY-HUD monorepo: zero-dependency Antigravity sidecar plugin, Preact HUD UI, launch site, and Cloudflare Edge Worker",
   "workspaces": [

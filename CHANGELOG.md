@@ -2,6 +2,22 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.4.0 — Local Runtime Inspector, Multi-Metric Trends, Verification Browser Guards & Site Polish
+
+### Added
+
+- **Local Runtime Inspector (`lib/runtime/*`, `RuntimePanel.tsx`, `runtime.css`, `GET /api/runtime`, `POST /api/runtime/diagnose`, `statusline.ts --runtime`)**:
+  - Zero-sudo, pure read-only, same-user process, memory, network, proxy, and subcommand inspector integrated under **Pulse → Local Runtime** (shortcut `5`) and CLI `statusline.ts --runtime [--diagnose] [--json]`, polling strictly on demand while open.
+  - **Semantic Process Tree & Accurate Physical Memory**: Classifies Antigravity 2.0 Hub `language_server`, Electron UI/Renderer/GPU/Utility helpers, `sidecar_sdk` plugin sidecars (resolved via `cwd`, e.g. `agy-hud · hud_panel`, `swarm · swarm_board`), MCP servers (with child worker inheritance & Context Tax cross-referencing), and unwrapped Agent subcommands (`vite`, `pnpm`, `esbuild`, `python` scripts); collects macOS `phys_footprint` (`top -l 1 -stats pid,mem`) and Linux PSS (`/proc/<pid>/smaps_rollup`), plus 16px-grid native tree rails (`├` / `└`), fold/expand controls, subtree memory totals (`Σ`), `RAM ↓ / CPU ↓` ranking, and Finished Process Recall.
+  - **Multi-Metric Runtime Trends & Transparent CPU Accounting**: Interactive 4-metric SVG trend chart (**RAM**, **CPU**, **Net I/O** dual RX/TX via macOS zero-sudo `nettop`, and **Procs & Sockets**) linked to clickable KPI cards, a switchable **RAM / CPU Role X-Ray bar**, and explicit per-core `ps %CPU` plus host-normalized `% / N cores` breakdown.
+  - **Network Endpoints, Proxy Consistency Audit & On-Demand Diagnostics**: Bounded first-paint reverse DNS warm-up, Google/GCP/Cloudflare/GitHub/Local Proxy/Local IPC endpoint tagging, system vs shell env vs observed socket split-routing detection, `CLOSE_WAIT` leak alerts, and active opt-in Local LS / DNS / TLS ALPN / Proxy / Cloud 204 probes.
+  - **Full Multi-Line Subcommands, Conversation Attribution & Host Switching**: Extracts full untruncated SQLite command history preserving newlines, maps live subcommands, dev ports, and used MCPs back to conversations (`All Stack` / `This Chat` scope), and wires alert/port/command conversation pills directly to `window.sidecar.ui.toggleConversation` to switch Antigravity's host window.
+  - **Verification Environment Guards**: Automatically detects stale Agent dev servers running `≥ 1h` (with full subtree memory & copyable `kill -TERM` / `Stop-Process` command) and sustained high GPU/WebView compositor load alongside recent `browser_sandbox` chats (with clickable jump pills to close unclosed verification/WebGL tabs).
+- **Website Polish & Live Demo Runtime Mock (`site/`)**:
+  - Refined Hero, Highlights, LiveHudFrame, InstallSwitcher, Navbar, ThemePicker, and `/pulse/` layouts with `RevealSection` and `SegmentedControl`, and added full `/api/runtime` + `/api/runtime/diagnose` mocks in `site/public/hud-demo/demo-bridge.js`.
+
+---
+
 ## v1.3.0 — Flight Advisor, Context Tax Audit, CLI `/statusline`, Dual-Source Pulse & One-Line Uninstaller
 
 ### Added
