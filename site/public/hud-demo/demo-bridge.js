@@ -12,14 +12,106 @@
   var currentLang = initialLang;
   var appliedHostVarKeys = [];
   var etagCounter = 1;
+  var pulseEnabled = true;
   var liveTtftSim = null; // { startMs, firstTokenAtMs, endAtMs }
   var liveTtftTimers = [];
+  var navActionSeq = 0;
 
   function clearLiveTtftTimers() {
     for (var i = 0; i < liveTtftTimers.length; i++) {
       clearTimeout(liveTtftTimers[i]);
     }
     liveTtftTimers = [];
+  }
+
+  function stopLiveTtftSim() {
+    clearLiveTtftTimers();
+    if (liveTtftSim) {
+      liveTtftSim = null;
+      etagCounter += 1;
+    }
+  }
+
+  function flashHighlight(el) {
+    if (!el || !el.classList) return;
+    el.classList.remove('is-jump-highlight');
+    void el.offsetWidth;
+    el.classList.add('is-jump-highlight');
+    setTimeout(function () {
+      if (el && el.classList) el.classList.remove('is-jump-highlight');
+    }, 1300);
+  }
+
+  // Scroll ONLY inside the iframe viewport — never call Element.scrollIntoView(), which
+  // propagates across the iframe boundary and hijacks the parent website's scroll position.
+  function scrollSelfTo(el, align, opts) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return;
+    var rect = el.getBoundingClientRect();
+    var dock = document.querySelector('.hud-sticky-dock');
+    var stickyH = dock ? Math.ceil(dock.getBoundingClientRect().height) + 10 : 72;
+    var skipIfVisible = Boolean(opts && opts.skipIfVisible);
+
+    // On tall desktop viewports, if the target card is already comfortably visible below
+    // the sticky dock, avoid an unnecessary jump and let flashHighlight draw the eye calmly.
+    if (skipIfVisible && rect.top >= stickyH && rect.bottom <= window.innerHeight - 10) {
+      return;
+    }
+
+    // Reserve extra clearance when scrolling down on the Live tab from top, since PulseBar
+    // expands (+28px) once HeroSpeedCards passes the top sentinel.
+    var reservePulseBar = Boolean(opts && opts.liveTab && window.scrollY < 48);
+    var effectiveStickyH = reservePulseBar ? Math.max(stickyH, 86) : stickyH;
+
+    var targetY;
+    if (align === 'center') {
+      var usableH = Math.max(120, window.innerHeight - effectiveStickyH);
+      var offset = rect.height < usableH ? effectiveStickyH + (usableH - rect.height) / 2 : effectiveStickyH;
+      targetY = window.scrollY + rect.top - offset;
+    } else {
+      targetY = window.scrollY + rect.top - effectiveStickyH;
+    }
+    window.scrollTo({ top: Math.max(0, Math.round(targetY)), behavior: 'smooth' });
+  }
+
+  function closeOpenDialogs() {
+    var dlg = document.querySelector('[role="dialog"]');
+    if (!dlg) return;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  }
+
+  function waitForEl(id, seq, cb, triesLeft) {
+    if (seq !== navActionSeq) return;
+    var el = document.getElementById(id);
+    if (el) {
+      var done = function () {
+        if (seq === navActionSeq) cb(el);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(done);
+        });
+      } else {
+        done();
+      }
+      return;
+    }
+    var left = typeof triesLeft === 'number' ? triesLeft : 8;
+    if (left <= 0) return;
+    setTimeout(function () {
+      waitForEl(id, seq, cb, left - 1);
+    }, 60);
+  }
+
+  function syncLangFromStorage() {
+    try {
+      var stored = localStorage.getItem('agy_hud_lang');
+      if ((stored === 'en' || stored === 'zh') && stored !== currentLang) {
+        currentLang = stored;
+        etagCounter += 1;
+      }
+    } catch (_) {
+      /* ignore */
+    }
   }
 
   function nudgeHudPoll() {
@@ -256,8 +348,10 @@
     };
   }
 
-  function demoFetch(input) {
+  function demoFetch(input, init) {
+    syncLangFromStorage();
     var rawUrl = typeof input === 'string' ? input : (input && input.url) || '/';
+    var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     var url = new URL(rawUrl, location.origin);
     var fx = getFx();
 
@@ -266,10 +360,16 @@
       var reqEtag = url.searchParams.get('etag') || '';
       var isSwitchingWorker = Boolean(reqConv && reqConv !== fx.snapshot.conversationId);
       var simActive = isSwitchingWorker ? null : getSimulatedActiveStep(currentLang === 'zh');
+      var pulsePayload = fx.snapshot.geminiPulse
+        ? Object.assign({}, fx.snapshot.geminiPulse, { enabled: pulseEnabled })
+        : { enabled: pulseEnabled, available: false, models: [] };
+
       if (!isSwitchingWorker) {
         var coordEtag =
           'demo-coord-' +
           currentLang +
+          '-' +
+          (pulseEnabled ? 'p1' : 'p0') +
           '-' +
           etagCounter +
           (simActive ? (simActive.streamStartMs > 0 ? '-stream' : '-wait') : '');
@@ -281,6 +381,7 @@
         var snap = Object.assign({}, fx.snapshot, {
           serverTimeMs: Date.now(),
           activeStep: simActive,
+          geminiPulse: pulsePayload,
           currentModel: simActive
             ? Object.assign({}, fx.snapshot.currentModel, {
                 model: simActive.model,
@@ -296,7 +397,10 @@
         return Promise.resolve(jsonResponse(snap));
       }
 
-      var workerSnap = buildWorkerSnapshot(fx.snapshot, reqConv);
+      var workerSnap = Object.assign({}, buildWorkerSnapshot(fx.snapshot, reqConv), {
+        geminiPulse: pulsePayload,
+      });
+      workerSnap.etag = workerSnap.etag + (pulseEnabled ? '-p1' : '-p0');
       if (reqEtag && reqEtag === workerSnap.etag) {
         return Promise.resolve(
           jsonResponse({ unchanged: true, etag: workerSnap.etag, serverTimeMs: Date.now() }),
@@ -344,7 +448,141 @@
     }
 
     if (url.pathname.endsWith('/api/gemini-pulse')) {
-      return Promise.resolve(jsonResponse(fx.snapshot.geminiPulse || { enabled: true, available: false, models: [] }));
+      if (method === 'POST' && init && typeof init.body === 'string') {
+        try {
+          var body = JSON.parse(init.body);
+          if (typeof body.enabled === 'boolean') {
+            pulseEnabled = body.enabled;
+            etagCounter += 1;
+          }
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      var gp = fx.snapshot.geminiPulse
+        ? Object.assign({}, fx.snapshot.geminiPulse, { enabled: pulseEnabled })
+        : { enabled: pulseEnabled, available: false, models: [] };
+      return Promise.resolve(jsonResponse(gp));
+    }
+
+    if (url.pathname.endsWith('/api/runtime/diagnose')) {
+      var diagReport = {
+        ranAtMs: Date.now(),
+        verdict: 'ok',
+        summary: 'Local network healthy (TLS 82ms, h2)',
+        checks: [
+          { id: 'local_ls', status: 'ok', latencyMs: 2, detail: '127.0.0.1:59685 reachable' },
+          { id: 'dns', status: 'ok', latencyMs: 14, detail: 'generativelanguage.googleapis.com -> 172.217.114.4' },
+          { id: 'tls_alpn', status: 'ok', latencyMs: 82, detail: 'TLSv1.3 · ALPN h2' },
+          { id: 'proxy', status: 'skip', latencyMs: null, detail: 'No system or env proxy configured' },
+          { id: 'cloud_http', status: 'ok', latencyMs: 96, detail: 'HTTP 204 (gstatic 204)' },
+        ],
+      };
+      window.__agyDemoLastDiag = diagReport;
+      return Promise.resolve(jsonResponse(diagReport));
+    }
+
+    if (url.pathname.endsWith('/api/runtime')) {
+      var nowRt = Date.now();
+      var convId = fx.snapshot.conversationId;
+      var convTitle = fx.snapshot.conversationTitle || 'Demo Session';
+      var mb = 1024 * 1024;
+      var rtSnap = {
+        available: true,
+        collectedAtMs: nowRt,
+        collectDurationMs: 184,
+        platform: 'darwin',
+        hostname: 'macbook-pro.local',
+        memoryMetric: 'footprint',
+        targetConversation: { id: convId, title: convTitle },
+        totals: {
+          processCount: 9,
+          totalRssBytes: 1712 * mb,
+          totalRawRssBytes: 2480 * mb,
+          totalCpuPct: 18.4,
+          cpuCores: 12,
+          cpuNormalizedPct: 1.5,
+          cpuMetricSource: 'ps_pcpu',
+          systemTotalMemBytes: 36 * 1024 * mb,
+          pctOfSystemMem: 4.6,
+          externalHostCount: 2,
+          activeSocketCount: 14,
+          closeWaitCount: 0,
+          listenPortCount: 4,
+          liveSubcommandCount: 2,
+          totalBytesIn: 148 * mb,
+          totalBytesOut: 42 * mb,
+          totalRxBytesPerSec: 18400,
+          totalTxBytesPerSec: 4200,
+          trafficAvailable: true,
+        },
+        categories: [
+          { category: 'ui', count: 3, rssBytes: 910 * mb, cpuPct: 11.2, pctOfRss: 53.2 },
+          { category: 'ls', count: 1, rssBytes: 540 * mb, cpuPct: 4.8, pctOfRss: 31.5 },
+          { category: 'subcmd', count: 2, rssBytes: 138 * mb, cpuPct: 1.4, pctOfRss: 8.1 },
+          { category: 'sidecar', count: 2, rssBytes: 86 * mb, cpuPct: 0.8, pctOfRss: 5.0 },
+          { category: 'mcp', count: 1, rssBytes: 38 * mb, cpuPct: 0.2, pctOfRss: 2.2 },
+        ],
+        processes: [
+          { pid: 17216, ppid: 1, depth: 0, category: 'ui', label: 'Antigravity Main', roleDetail: 'Electron Main Process', cpuPct: 1.6, memBytes: 120 * mb, rssBytes: 360 * mb, elapsedSec: 14200, state: 'S', commandRedacted: '/Applications/Antigravity.app/Contents/MacOS/Antigravity', socketCount: 4, closeWaitCount: 0, listenPorts: [59684], attributionKind: 'shared' },
+          { pid: 17624, ppid: 17216, depth: 1, category: 'ui', label: 'Antigravity Renderer', roleDetail: 'Window / WebView UI · #7', cpuPct: 5.4, memBytes: 480 * mb, rssBytes: 790 * mb, elapsedSec: 14190, state: 'S', commandRedacted: '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer)', socketCount: 0, closeWaitCount: 0, listenPorts: [], attributionKind: 'shared' },
+          { pid: 17223, ppid: 17216, depth: 1, category: 'ui', label: 'Antigravity GPU', roleDetail: 'GPU Compositor', cpuPct: 4.2, memBytes: 310 * mb, rssBytes: 240 * mb, elapsedSec: 14198, state: 'S', commandRedacted: '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper --type=gpu-process', socketCount: 0, closeWaitCount: 0, listenPorts: [], attributionKind: 'shared' },
+          { pid: 17618, ppid: 17216, depth: 1, category: 'ls', label: 'Language Server', roleDetail: 'Hub · standalone', cpuPct: 4.8, memBytes: 540 * mb, rssBytes: 710 * mb, elapsedSec: 14180, state: 'S', commandRedacted: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub', socketCount: 8, closeWaitCount: 0, listenPorts: [59685], bytesIn: 142 * mb, bytesOut: 38 * mb, rxBytesPerSec: 16200, txBytesPerSec: 3900, attributionKind: 'shared' },
+          { pid: 53642, ppid: 17618, depth: 2, category: 'subcmd', label: 'npm run dev', roleDetail: 'Package Runner', cpuPct: 0.2, memBytes: 34 * mb, rssBytes: 62 * mb, elapsedSec: 940, state: 'S', cwd: '/Users/dev/workspace/app', commandRedacted: 'npm run dev --port 5173', socketCount: 0, closeWaitCount: 0, listenPorts: [], conversationId: convId, conversationTitle: convTitle, attributionKind: 'matched' },
+          { pid: 53672, ppid: 53642, depth: 3, category: 'subcmd', label: 'vite · app', roleDetail: 'Dev Server · Vite', cpuPct: 1.2, memBytes: 104 * mb, rssBytes: 138 * mb, elapsedSec: 938, state: 'S', cwd: '/Users/dev/workspace/app', commandRedacted: 'node ./node_modules/.bin/vite --port 5173', socketCount: 2, closeWaitCount: 0, listenPorts: [5173], conversationId: convId, conversationTitle: convTitle, attributionKind: 'matched' },
+          { pid: 17630, ppid: 17618, depth: 2, category: 'mcp', label: 'MCP · agy-fast', roleDetail: 'MCP Server', mcpServer: 'agy-fast', cpuPct: 0.2, memBytes: 38 * mb, rssBytes: 72 * mb, elapsedSec: 14170, state: 'S', cwd: '/Users/dev/.gemini/config/plugins/agy-fast', commandRedacted: 'node ~/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs', socketCount: 0, closeWaitCount: 0, listenPorts: [], conversationId: convId, conversationTitle: convTitle, attributionKind: 'used_in_chat' },
+          { pid: 3237, ppid: 17618, depth: 2, category: 'sidecar', label: 'agy-hud · hud_panel', roleDetail: 'AGY-HUD Sidecar (this panel)', isSelf: true, cpuPct: 0.6, memBytes: 58 * mb, rssBytes: 86 * mb, elapsedSec: 4200, state: 'S', commandRedacted: 'Antigravity Helper --import=.../sidecar_sdk/register_loader.js server.ts', socketCount: 1, closeWaitCount: 0, listenPorts: [55525], attributionKind: 'shared' },
+          { pid: 17629, ppid: 17618, depth: 2, category: 'sidecar', label: 'swarm · swarm_board', roleDetail: 'Built-in Sidecar', cpuPct: 0.2, memBytes: 28 * mb, rssBytes: 52 * mb, elapsedSec: 14170, state: 'S', commandRedacted: 'Antigravity Helper --import=.../sidecar_sdk/register_loader.js main.mjs', socketCount: 1, closeWaitCount: 0, listenPorts: [59709], attributionKind: 'shared' },
+        ],
+        mcpGroups: [
+          { server: 'agy-fast', instances: 1, pids: [17630], rssBytes: 38 * mb, cpuPct: 0.2, orphanCount: 0, duplicate: false, sessionCalls: 12, usedInTargetConv: true, recentCalls14d: 84, contextTokens: 1420, unusedToolCount: 0, idleHeavy: false },
+        ],
+        history: [
+          { tsMs: nowRt - 24000, totalRssBytes: 1680 * mb, cpuPct: 14.1, processCount: 9, rxBytesPerSec: 12400, txBytesPerSec: 2800, activeSocketCount: 12 },
+          { tsMs: nowRt - 20000, totalRssBytes: 1695 * mb, cpuPct: 22.4, processCount: 9, rxBytesPerSec: 28600, txBytesPerSec: 6100, activeSocketCount: 15 },
+          { tsMs: nowRt - 16000, totalRssBytes: 1702 * mb, cpuPct: 19.8, processCount: 9, rxBytesPerSec: 21000, txBytesPerSec: 4900, activeSocketCount: 14 },
+          { tsMs: nowRt - 12000, totalRssBytes: 1720 * mb, cpuPct: 16.5, processCount: 9, rxBytesPerSec: 15200, txBytesPerSec: 3400, activeSocketCount: 13 },
+          { tsMs: nowRt - 8000, totalRssBytes: 1708 * mb, cpuPct: 17.2, processCount: 9, rxBytesPerSec: 19800, txBytesPerSec: 4700, activeSocketCount: 14 },
+          { tsMs: nowRt - 4000, totalRssBytes: 1712 * mb, cpuPct: 18.4, processCount: 9, rxBytesPerSec: 18400, txBytesPerSec: 4200, activeSocketCount: 14 },
+        ],
+        recentExited: [],
+        network: {
+          available: true,
+          source: 'lsof',
+          endpoints: [
+            { host: 'sc-in-f132.1e100.net', ip: '172.217.114.4', resolvedName: 'sc-in-f132.1e100.net', category: 'google_ai', connectionCount: 6, establishedCount: 6, ports: [443], states: ['ESTABLISHED'], processes: [{ pid: 17618, label: 'Language Server', category: 'ls', ports: [443], states: ['ESTABLISHED'], count: 6 }] },
+            { host: '127.0.0.1', ip: '127.0.0.1', resolvedName: '', category: 'local_ipc', connectionCount: 6, establishedCount: 6, ports: [59685, 55525, 5173], states: ['ESTABLISHED'], processes: [{ pid: 17618, label: 'Language Server', category: 'ls', ports: [59685, 55525], states: ['ESTABLISHED'], count: 4 }, { pid: 53672, label: 'vite · app', category: 'subcmd', ports: [5173], states: ['ESTABLISHED'], count: 2 }] },
+          ],
+          listenPorts: [
+            { port: 5173, protocol: 'tcp', bindAddr: '127.0.0.1', pid: 53672, label: 'vite · app', category: 'subcmd', isDevServer: true, conversationId: convId, conversationTitle: convTitle },
+            { port: 55525, protocol: 'tcp', bindAddr: '127.0.0.1', pid: 3237, label: 'agy-hud · hud_panel', category: 'sidecar' },
+            { port: 59685, protocol: 'tcp', bindAddr: '127.0.0.1', pid: 17618, label: 'Language Server', category: 'ls' },
+            { port: 59709, protocol: 'tcp', bindAddr: '127.0.0.1', pid: 17629, label: 'swarm · swarm_board', category: 'sidecar' },
+          ],
+          proxyAudit: {
+            systemProxy: { httpEnabled: false, httpHost: '', httpPort: 0, httpsEnabled: false, httpsHost: '', httpsPort: 0, socksEnabled: false, socksHost: '', socksPort: 0, pacEnabled: false, pacUrl: '', source: 'scutil' },
+            envProxy: { httpProxy: '', httpsProxy: '', allProxy: '', noProxy: '' },
+            observedProxyConnections: 0,
+            observedDirectExternalConnections: 6,
+            proxyMismatch: false,
+            summary: 'Direct network (no proxy configured)',
+          },
+          lastDiagnostics: window.__agyDemoLastDiag || null,
+        },
+        commands: {
+          live: [
+            { pid: 53672, ppid: 53642, label: 'vite · app', parentChain: ['Antigravity Main', 'Language Server', 'npm run dev', 'vite · app'], cwd: '/Users/dev/workspace/app', commandRedacted: 'node ./node_modules/.bin/vite --port 5173', elapsedSec: 938, rssBytes: 104 * mb, cpuPct: 1.2, listenPorts: [5173], isOrphan: false, conversationId: convId, conversationTitle: convTitle, attributionKind: 'matched' },
+            { pid: 53642, ppid: 17618, label: 'npm run dev', parentChain: ['Antigravity Main', 'Language Server', 'npm run dev'], cwd: '/Users/dev/workspace/app', commandRedacted: 'npm run dev --port 5173', elapsedSec: 940, rssBytes: 34 * mb, cpuPct: 0.2, listenPorts: [], isOrphan: false, conversationId: convId, conversationTitle: convTitle, attributionKind: 'matched' },
+          ],
+          recent: [
+            { commandRedacted: 'npm run dev --port 5173', toolName: 'run_command', tsMs: nowRt - 940000, durationMs: 1200, conversationId: convId, conversationTitle: convTitle },
+            { commandRedacted: 'npm test', toolName: 'run_command', tsMs: nowRt - 320000, durationMs: 3400, conversationId: convId, conversationTitle: convTitle },
+          ],
+        },
+        alerts: [],
+        markdownReport: '# AGY-HUD Runtime Inspection (darwin)\n\n- **Total Memory (Footprint)**: 1.67 GB (4.6% of 36.00 GB)\n- **Processes**: 9 · **CPU**: 18.4% · **Active Sockets**: 14\n',
+      };
+      return Promise.resolve(jsonResponse(rtSnap));
     }
 
     return Promise.resolve(jsonResponse({ ok: false, error: 'demo_unknown_route' }, 404));
@@ -397,35 +635,55 @@
       }
     } else if (data.type === 'agy-demo-navigate') {
       // Deterministic anchor-ID & data-tab navigation for the real embedded 4-tab HUD (live/calls/quota/pulse)
+      var seq = ++navActionSeq;
       var action = data.action || '';
       var rawTab = data.tab || 'live';
       var resolvedTab = rawTab === 'account' ? 'quota' : rawTab === 'insights' ? 'pulse' : rawTab;
       if (action === 'global-trend') resolvedTab = 'pulse';
       if (action === 'cache-ttl' || action === 'wrapped' || action === 'quota') resolvedTab = 'quota';
 
+      if (action !== 'wrapped') {
+        closeOpenDialogs();
+      }
+      if (action !== 'simulate-ttft') {
+        stopLiveTtftSim();
+      }
+
       var targetTabBtn = document.querySelector('.hud-tabs [data-tab="' + resolvedTab + '"]');
       if (targetTabBtn) targetTabBtn.click();
 
       if (action) {
         var runAction = function () {
+          if (seq !== navActionSeq) return;
           if (action === 'global-trend') {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else if (action === 'context') {
-            var ctxCard = document.getElementById('context-window-card');
-            if (ctxCard) ctxCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            waitForEl('context-window-card', seq, function (ctxCard) {
+              scrollSelfTo(ctxCard, 'top', { skipIfVisible: true, liveTab: true });
+              flashHighlight(ctxCard);
+            });
           } else if (action === 'wrapped') {
-            var hmCard = document.getElementById('activity-heatmap-card');
-            if (hmCard) {
-              hmCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            waitForEl('activity-heatmap-card', seq, function (hmCard) {
+              scrollSelfTo(hmCard, 'center', { skipIfVisible: true });
               var btns = Array.prototype.slice.call(hmCard.querySelectorAll('button'));
               var shareBtn = btns.find(function (b) {
                 var txt = (b.textContent || '').trim();
-                return txt === '战报' || txt === 'Share';
+                var tip = b.getAttribute('data-tip') || '';
+                return txt === '战报' || txt === 'Share' || tip.indexOf('Wrapped') >= 0 || tip.indexOf('战报') >= 0;
               });
-              if (shareBtn) shareBtn.click();
-            }
-          } else if (action === 'live-top' || action === 'calls-top' || action === 'quota') {
+              if (shareBtn && !document.querySelector('[role="dialog"]')) {
+                shareBtn.click();
+              }
+            });
+          } else if (action === 'live-top' || action === 'calls-top') {
             window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (action === 'quota') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            setTimeout(function () {
+              if (seq !== navActionSeq) return;
+              var firstQuotaCard = document.querySelector('.hud-shell section.hud-card');
+              if (firstQuotaCard) flashHighlight(firstQuotaCard);
+            }, 90);
           } else if (action === 'simulate-ttft') {
             var backToCoord = Array.prototype.slice.call(document.querySelectorAll('button')).find(function (b) {
               return (b.textContent || '').indexOf('@coordinator') >= 0;
@@ -437,26 +695,37 @@
             var backCoord = Array.prototype.slice.call(document.querySelectorAll('button')).find(function (b) {
               return (b.textContent || '').indexOf('@coordinator') >= 0;
             });
-            if (backCoord) {
-              backCoord.click();
-              setTimeout(function () {
-                var swCard = document.getElementById('child-sessions-card');
-                if (swCard) swCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }, 220);
-              return;
-            }
-            var swCard = document.getElementById('child-sessions-card');
-            if (swCard) swCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            if (backCoord) backCoord.click();
+            waitForEl('child-sessions-card', seq, function (swCard) {
+              scrollSelfTo(swCard, 'center', { skipIfVisible: true, liveTab: true });
+              flashHighlight(swCard);
+            }, 10);
           } else if (action === 'cache-ttl') {
-            var ttlCard = document.getElementById('cache-ttl-card');
-            if (ttlCard) {
+            waitForEl('cache-ttl-card', seq, function (ttlCard) {
               var expBtn = ttlCard.querySelector('button[aria-expanded="false"]');
               if (expBtn) expBtn.click();
-              ttlCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
+              var settleScroll = function () {
+                if (seq !== navActionSeq) return;
+                scrollSelfTo(ttlCard, 'top', { skipIfVisible: true });
+                flashHighlight(ttlCard);
+              };
+              if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(function () {
+                  requestAnimationFrame(settleScroll);
+                });
+              } else {
+                setTimeout(settleScroll, 50);
+              }
+            });
           }
         };
-        setTimeout(runAction, 120);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(function () {
+            setTimeout(runAction, 45);
+          });
+        } else {
+          setTimeout(runAction, 80);
+        }
       }
     }
   });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { IconArrowUpRight, IconGitHub } from '../components/Icons';
 import { BrandLogo } from '../components/Navbar';
+import { SegmentedControl, type SegmentedOption } from '../components/SegmentedControl';
 import { ThemePicker } from '../components/ThemePicker';
 import { detectInitialLocale, saveLocale, type Locale } from '../i18n/content';
 import {
@@ -33,7 +34,6 @@ const RANGES: readonly PulseRange[] = ['2h', '6h', '24h', '7d'];
 
 export function PulseApp() {
   const [themeId, setThemeId] = useState<string>(() => getInitialThemeId());
-  const [previewThemeId, setPreviewThemeId] = useState<string | null>(null);
   const [contrast, setContrast] = useState<ContrastMode>(() => getInitialContrast());
   const [locale, setLocale] = useState<Locale>(() => detectInitialLocale());
   const isZh = locale === 'zh';
@@ -58,11 +58,10 @@ export function PulseApp() {
   const [expandedFamily, setExpandedFamily] = useState<string | null>('gemini-4-neon');
 
   const activeTheme = getThemeById(themeId);
-  const displayTheme = previewThemeId ? getThemeById(previewThemeId) : activeTheme;
 
   useEffect(() => {
-    applyAgyThemeToDocument(displayTheme, contrast);
-  }, [displayTheme, contrast]);
+    applyAgyThemeToDocument(activeTheme, contrast);
+  }, [activeTheme, contrast]);
   useEffect(() => {
     saveThemeId(themeId);
   }, [themeId]);
@@ -78,6 +77,8 @@ export function PulseApp() {
   const reqSeqRef = useRef(0);
   const fetchedAtRef = useRef(data?.fetchedAtMs || 0);
   fetchedAtRef.current = data?.fetchedAtMs || 0;
+  const isZhRef = useRef(isZh);
+  isZhRef.current = isZh;
 
   const loadData = useCallback(async (urlOverride?: string) => {
     const seq = ++reqSeqRef.current;
@@ -91,14 +92,14 @@ export function PulseApp() {
       }
     } catch (err: any) {
       if (seq === reqSeqRef.current) {
-        setError(err?.message || (isZh ? '网络请求失败' : 'Network request failed'));
+        setError(err?.message || (isZhRef.current ? '网络请求失败' : 'Network request failed'));
       }
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [feedUrl, isZh]);
+  }, [feedUrl]);
 
   useEffect(() => {
     void loadData();
@@ -191,9 +192,11 @@ export function PulseApp() {
   }, [models, incidents, loading]);
 
   const toggleFamily = (fam: string) => {
-    setSelectedFamilies((prev) =>
-      prev.includes(fam) ? (prev.length > 1 ? prev.filter((x) => x !== fam) : prev) : [...prev, fam],
-    );
+    setSelectedFamilies((prev) => {
+      const next = prev.includes(fam) ? (prev.length > 1 ? prev.filter((x) => x !== fam) : prev) : [...prev, fam];
+      if (next.length !== 1) setSplitProviders(false);
+      return next;
+    });
   };
 
   const handleSaveFeed = (e: Event) => {
@@ -291,7 +294,6 @@ export function PulseApp() {
               activeTheme={activeTheme}
               contrast={contrast}
               onSelectTheme={setThemeId}
-              onPreviewTheme={setPreviewThemeId}
               onSelectContrast={setContrast}
             />
 
@@ -404,63 +406,45 @@ export function PulseApp() {
         {/* Hero Workbench: Unified Time Range (2h · 6h · 24h · 7d) + Explicit + Vercel 1h + 5-Row Selector */}
         <section class="mb-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5">
           <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div class="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-1">
-              {(
-                [
-                  ['ttft', isZh ? 'TTFT 首字' : 'TTFT'],
-                  ['e2e', isZh ? 'E2E 总耗' : 'E2E'],
-                  ['tps', isZh ? 'TPS 速度' : 'TPS'],
-                  ['cache', isZh ? '缓存命中' : 'Cache %'],
-                  ['uptime', isZh ? '可用率' : 'Uptime'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setMetric(key)}
-                  class={`cursor-pointer rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
-                    metric === key
-                      ? 'bg-[var(--surface)] text-[var(--fg)] shadow-xs'
-                      : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<PulseChartMetric>
+              ariaLabel={isZh ? '监控指标' : 'Telemetry metric'}
+              options={[
+                { value: 'ttft', label: isZh ? 'TTFT 首字' : 'TTFT' },
+                { value: 'e2e', label: isZh ? 'E2E 总耗' : 'E2E' },
+                { value: 'tps', label: isZh ? 'TPS 速度' : 'TPS' },
+                { value: 'cache', label: isZh ? '缓存命中' : 'Cache %' },
+                { value: 'uptime', label: isZh ? '可用率' : 'Uptime' },
+              ]}
+              value={metric}
+              onChange={setMetric}
+              class="flex-wrap gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-1"
+              indicatorClass="rounded-lg bg-[var(--surface)] shadow-xs ring-1 ring-[var(--border)]"
+              buttonClass="rounded-lg px-3 py-1.5 text-[12px] font-medium text-[var(--muted)] hover:text-[var(--fg)] data-[active=true]:text-[var(--fg)]"
+            />
 
             <div class="flex flex-wrap items-center gap-2">
               {/* Unified single range control: 2h · 6h · 24h · 7d */}
-              <div class="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5 font-mono text-[11px]">
-                {RANGES.map((r) => {
+              <SegmentedControl<PulseRange>
+                ariaLabel={isZh ? '时间范围' : 'Time range'}
+                options={RANGES.map((r): SegmentedOption<PulseRange> => {
                   const disabled = metric === 'e2e' && r !== '7d';
-                  const active = (metric === 'e2e' ? '7d' : range) === r;
-                  return (
-                    <button
-                      key={r}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => setRange(r)}
-                      title={
-                        disabled
-                          ? isZh ? 'E2E 延迟仅 OpenRouter 提供 7 天日线' : 'E2E latency is 7d daily only'
-                          : r === '7d'
-                            ? isZh ? 'OpenRouter 7 天日均 P50' : 'OpenRouter 7d daily P50'
-                            : isZh ? `近 ${r}（30m 滚动窗口，每 5m 采样）` : `Last ${r} (30m rolling, 5m samples)`
-                      }
-                      class={`rounded-md px-2.5 py-1 transition-colors ${
-                        disabled
-                          ? 'cursor-not-allowed opacity-35 text-[var(--muted)]'
-                          : active
-                            ? 'cursor-pointer bg-[var(--surface)] font-semibold text-[var(--fg)]'
-                            : 'cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]'
-                      }`}
-                    >
-                      {r}
-                    </button>
-                  );
+                  return {
+                    value: r,
+                    label: r,
+                    disabled,
+                    title: disabled
+                      ? isZh ? 'E2E 延迟仅 OpenRouter 提供 7 天日线' : 'E2E latency is 7d daily only'
+                      : r === '7d'
+                        ? isZh ? 'OpenRouter 7 天日均 P50' : 'OpenRouter 7d daily P50'
+                        : isZh ? `近 ${r}（30m 滚动窗口，每 5m 采样）` : `Last ${r} (30m rolling, 5m samples)`,
+                  };
                 })}
-              </div>
+                value={metric === 'e2e' ? '7d' : range}
+                onChange={setRange}
+                class="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5 font-mono text-[11px]"
+                indicatorClass="rounded-md bg-[var(--surface)] shadow-2xs ring-1 ring-[var(--border)]"
+                buttonClass="rounded-md px-2.5 py-1 text-[var(--muted)] hover:text-[var(--fg)] data-[active=true]:font-semibold data-[active=true]:text-[var(--fg)]"
+              />
 
               {/* Explicit + Vercel 1h cross-check toggle */}
               <button
@@ -556,8 +540,11 @@ export function PulseApp() {
                 setExpandedFamily(fam);
               }}
               onSoloModel={(fam) => {
+                setSplitProviders(false);
                 setSelectedFamilies([fam]);
-                setShowVercel(true);
+                if (effectiveIsIntraday && (metric === 'ttft' || metric === 'uptime')) {
+                  setShowVercel(true);
+                }
                 setExpandedFamily(fam);
               }}
             />

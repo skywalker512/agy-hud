@@ -538,8 +538,10 @@ export function applyAgyThemeToDocument(theme: AgyTheme, contrast: ContrastMode)
   if (contrast === 'strong') {
     const isDark = theme.mode === 'dark';
     const base = isDark ? theme.siteVars['--fg'] : '#0f172a';
-    root.style.setProperty('--border', rgba(base, isDark ? 0.24 : 0.24));
-    root.style.setProperty('--border-strong', rgba(base, isDark ? 0.36 : 0.36));
+    root.style.setProperty('--border', rgba(base, 0.24));
+    root.style.setProperty('--border-strong', rgba(base, 0.38));
+    root.style.setProperty('--muted', rgba(base, isDark ? 0.78 : 0.76));
+    root.style.setProperty('--faint', rgba(base, isDark ? 0.62 : 0.62));
   }
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');

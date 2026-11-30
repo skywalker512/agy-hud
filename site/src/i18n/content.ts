@@ -146,8 +146,8 @@ export const COPY: Record<Locale, SiteCopy> = {
       eyebrow: 'FOUR QUESTIONS ANSWERED',
       heading: 'Every Antigravity blind spot, visible in one calm pane.',
       subhead:
-        'Scroll or click any question — the real side-pane HUD beside it switches straight to the live view.',
-      tryLive: 'Show in live HUD',
+        'Click any question — the real side-pane HUD beside it switches straight to the live view.',
+      tryLive: 'Inspect',
       questions: [
         {
           id: 'quota',
@@ -353,8 +353,8 @@ export const COPY: Record<Locale, SiteCopy> = {
       eyebrow: '直击四个核心盲区',
       heading: '把 Antigravity 的每个黑盒，变成透明仪表盘。',
       subhead:
-        '向下滚动或点击任意问题——右侧真实侧边栏会同步切到对应视图，直接看活界面。',
-      tryLive: '在右侧面板中查看',
+        '点击任意问题——真实侧边栏会立即切到对应视图，直接看活界面。',
+      tryLive: '查看视图',
       questions: [
         {
           id: 'quota',

@@ -1303,7 +1303,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       {
         id: CONV_ID,
         updatedMs: NOW - 8_000,
-        title: isZh ? 'AGY-HUD v1.2 遥测与发布协作' : 'AGY-HUD v1.2 Telemetry & Launch Swarm',
+        title: isZh ? 'AGY-HUD v1.3 遥测与发布协作' : 'AGY-HUD v1.3 Telemetry & Launch Swarm',
         kind: 'main',
         source: 'app',
         childCount: childSessions.length,
@@ -1328,7 +1328,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
     ],
     sessionInfo: {
       id: CONV_ID,
-      title: isZh ? 'AGY-HUD v1.2 遥测与发布协作' : 'AGY-HUD v1.2 Telemetry & Launch Swarm',
+      title: isZh ? 'AGY-HUD v1.3 遥测与发布协作' : 'AGY-HUD v1.3 Telemetry & Launch Swarm',
       kind: 'main',
       subagentType: '',
       quotaUsage: {
@@ -1358,7 +1358,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       swarm: {
         swarmId: 'swarm-agy-hud-v12',
         coordinatorConvId: CONV_ID,
-        swarmTitle: isZh ? 'AGY-HUD v1.2 遥测与发布协作' : 'AGY-HUD v1.2 Release Swarm',
+        swarmTitle: isZh ? 'AGY-HUD v1.3 遥测与发布协作' : 'AGY-HUD v1.3 Release Swarm',
         goalTitle: isZh ? 'Orchestrator 双模型交替编排与发布' : 'Orchestrator Alternating Handoff & Launch',
         goalLine: isZh ? 'Orchestrator (Neon) 与 Hydrogen 阶段交替接力：规划审校 ↔ 具体执行与验收' : 'Orchestrator (Neon) ↔ Hydrogen phased handoff: plan & review → execute & verify',
         createdAt: '2026-11-24 20:10:00',
@@ -1701,7 +1701,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       windowDays: 14,
       auditedSessions: 18,
       auditedSessionsWithSchema: 17,
-      conversationId: '7f3a1c92-5d4e-4b88-9a21-6e1c8f4b2a90',
+      conversationId: '9a7c4e21-8b3f-4d19-a612-3f8b5e1092c4',
       modelDisplay: 'Gemini 4 Neon',
       pricingInputPerM: 2.0,
       pricingCachedPerM: 0.2,
@@ -1852,7 +1852,7 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
     updating: false,
   };
 
-  // Align contextBreakdown.reportedTotal with latest.totalContext
+  // Align contextBreakdown & contextTax reportedTotal with latest.totalContext
   const ctxDelta = latest.totalContext - 114_620;
   if (ctxDelta !== 0) {
     snapshot.contextBreakdown.reportedTotal = latest.totalContext;
@@ -1860,6 +1860,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
     snapshot.contextBreakdown.chatMessages += ctxDelta;
     snapshot.contextBreakdown.toolResultsByTool[0].tokens += ctxDelta;
   }
+  snapshot.contextTax.overhead.reportedTotal = latest.totalContext;
+  snapshot.contextTax.overhead.pctOfUsed = round(
+    (snapshot.contextTax.overhead.totalFixedTokens / Math.max(1, latest.totalContext)) * 100,
+    2,
+  );
 
   return { snapshot, callDetails, updateStatus, NOW };
 }

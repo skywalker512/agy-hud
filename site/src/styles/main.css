@@ -182,15 +182,145 @@ body {
   outline-offset: 2px;
 }
 
+:root {
+  --demo-h: clamp(560px, calc(100vh - 88px), 1060px);
+}
+@supports (height: 100dvh) {
+  :root {
+    --demo-h: clamp(560px, calc(100dvh - 88px), 1060px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
-  .bento-card,
-  .surface-card {
+  .surface-card,
+  .tactile-btn,
+  .segmented-indicator,
+  .copy-morph-icon,
+  .pulse-tooltip-follow,
+  .apple-reveal,
+  .scroll-chapter-card {
     transition: none !important;
     transform: none !important;
+    animation: none !important;
   }
+  .apple-reveal {
+    opacity: 1 !important;
+  }
+}
+
+/* Apple-grade editorial reveal (one-shot, zero scroll-hijacking) */
+.apple-reveal {
+  opacity: 0;
+  transform: translate3d(0, 22px, 0) scale(0.99);
+  transition:
+    opacity 640ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 680ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+.apple-reveal.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Closing Stage Container */
+.apple-stage {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(68% 62% at 72% 48%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    radial-gradient(46% 42% at 24% 82%, color-mix(in srgb, var(--seg-think) 6%, transparent), transparent 72%),
+    var(--surface);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+/* Apple-style Sticky Scrollytelling Chapter Card (smooth focus / quiet dimming) */
+.scroll-chapter-card {
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  transition:
+    opacity 300ms cubic-bezier(0.25, 1, 0.5, 1),
+    transform 300ms cubic-bezier(0.25, 1, 0.5, 1),
+    border-color 220ms ease,
+    box-shadow 260ms ease;
+}
+.scroll-chapter-card:hover {
+  border-color: var(--border-strong);
+}
+.scroll-chapter-card:active {
+  transform: scale(0.994);
+  transition-duration: 110ms;
+}
+.scroll-chapter-card.is-dimmed {
+  opacity: 0.56;
+  transform: scale(0.99);
+}
+:root[data-theme="light"] .scroll-chapter-card.is-dimmed {
+  opacity: 0.66;
+}
+.scroll-chapter-card.is-dimmed:hover {
+  opacity: 0.92;
+  transform: scale(0.997);
+}
+.scroll-chapter-card.is-active {
+  opacity: 1;
+  transform: scale(1);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--card-shadow-hover);
+}
+
+/* Tactile micro-interactions (Linear / Vercel / Emil Kowalski restraint) */
+.tactile-btn {
+  transition:
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    opacity 140ms ease;
+}
+.tactile-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.segmented-indicator {
+  will-change: transform, width;
+}
+.segmented-indicator.is-animated {
+  transition:
+    transform 240ms cubic-bezier(0.25, 1, 0.5, 1),
+    width 240ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+/* Copy <-> Check icon morph */
+.copy-morph-wrap {
+  position: relative;
+  display: inline-flex;
+  width: 13px;
+  height: 13px;
+  align-items: center;
+  justify-content: center;
+}
+.copy-morph-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease;
+}
+
+.pulse-tooltip-follow {
+  transition: left 90ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Crisp scrollbars inside theme picker & code blocks */
@@ -198,6 +328,19 @@ body {
   box-shadow:
     0 20px 50px -16px rgba(0, 0, 0, 0.55),
     0 4px 14px -4px rgba(0, 0, 0, 0.25);
+  animation: popover-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top right;
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 :root[data-theme="light"] .agy-theme-popover {
@@ -219,24 +362,4 @@ body {
 .hud-scroll::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 9999px;
-}
-
-.bento-card {
-  position: relative;
-  border-radius: 18px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
-  transition: border-color 180ms ease, box-shadow 200ms ease, transform 200ms ease;
-}
-.bento-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--card-shadow-hover);
-  transform: translateY(-1px);
-}
-
-.bento-well {
-  border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-2);
 }

@@ -30,8 +30,14 @@ function syncRealHudPlugin(): Plugin {
     buildStart() {
       syncRealHudBundle();
     },
-    configureServer() {
+    configureServer(server) {
       syncRealHudBundle();
+      server.middlewares.use((req, _res, next) => {
+        if (req.url && /^\/hud-demo\/(?:\?|$)/.test(req.url)) {
+          req.url = req.url.replace(/^\/hud-demo\//, '/hud-demo/index.html');
+        }
+        next();
+      });
     },
     async closeBundle() {
       // Copy canonical installer/uninstaller scripts & AGENTS.md into dist/ so Workers Static Assets can serve h.512.pub at edge

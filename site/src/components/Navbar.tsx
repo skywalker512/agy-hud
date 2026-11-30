@@ -10,7 +10,6 @@ interface NavbarProps {
   copy: SiteCopy;
   onToggleLocale: () => void;
   onSelectTheme: (themeId: string) => void;
-  onPreviewTheme: (themeId: string | null) => void;
   onSelectContrast: (contrast: ContrastMode) => void;
 }
 
@@ -44,7 +43,6 @@ export function Navbar({
   copy,
   onToggleLocale,
   onSelectTheme,
-  onPreviewTheme,
   onSelectContrast,
 }: NavbarProps) {
   const guideHref =
@@ -102,14 +100,13 @@ export function Navbar({
             activeTheme={activeTheme}
             contrast={contrast}
             onSelectTheme={onSelectTheme}
-            onPreviewTheme={onPreviewTheme}
             onSelectContrast={onSelectContrast}
           />
 
           <button
             type="button"
             onClick={onToggleLocale}
-            class="inline-flex h-8 cursor-pointer items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] font-medium text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)] sm:gap-1 sm:px-2.5 sm:text-[11.5px]"
+            class="tactile-btn inline-flex h-8 cursor-pointer items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] font-medium text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)] sm:gap-1 sm:px-2.5 sm:text-[11.5px]"
             title={locale === 'en' ? '切换为简体中文' : 'Switch to English'}
           >
             <span class={locale === 'en' ? 'font-semibold text-[var(--fg)]' : ''}>EN</span>
@@ -122,14 +119,14 @@ export function Navbar({
             target="_blank"
             rel="noopener noreferrer"
             aria-label="GitHub"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[12px] font-medium text-[var(--fg)] no-underline transition-colors hover:border-[var(--border-strong)] sm:px-2.5"
+            class="tactile-btn inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[12px] font-medium text-[var(--fg)] no-underline hover:border-[var(--border-strong)] sm:px-2.5"
           >
             <IconGitHub size={14} />
           </a>
 
           <a
             href="#install"
-            class="hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-fg)] no-underline transition-opacity hover:opacity-90 sm:inline-flex"
+            class="tactile-btn hidden h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-fg)] no-underline hover:opacity-90 sm:inline-flex"
           >
             {copy.nav.install}
           </a>

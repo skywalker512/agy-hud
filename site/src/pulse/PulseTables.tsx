@@ -71,7 +71,11 @@ export function PulseUnifiedTable({
               return (
                 <Fragment key={m.family}>
                   <tr
-                    onClick={() => onToggleExpand(m.family)}
+                    onClick={() => {
+                      const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+                      if (sel && sel.trim().length > 0) return;
+                      onToggleExpand(m.family);
+                    }}
                     class={`cursor-pointer border-b border-[var(--border)]/60 transition-colors hover:bg-[var(--surface-2)]/60 ${
                       isOpen ? 'bg-[var(--surface-2)]/50' : ''
                     }`}

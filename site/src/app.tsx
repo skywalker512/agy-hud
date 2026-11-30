@@ -18,17 +18,15 @@ import {
 
 export function App() {
   const [themeId, setThemeId] = useState<string>(() => getInitialThemeId());
-  const [previewThemeId, setPreviewThemeId] = useState<string | null>(null);
   const [contrast, setContrast] = useState<ContrastMode>(() => getInitialContrast());
   const [locale, setLocale] = useState<Locale>(() => detectInitialLocale());
   const [demoJump, setDemoJump] = useState<DemoJumpCmd | null>(null);
 
   const activeTheme = getThemeById(themeId);
-  const displayTheme = previewThemeId ? getThemeById(previewThemeId) : activeTheme;
 
   useEffect(() => {
-    applyAgyThemeToDocument(displayTheme, contrast);
-  }, [displayTheme, contrast]);
+    applyAgyThemeToDocument(activeTheme, contrast);
+  }, [activeTheme, contrast]);
 
   useEffect(() => {
     saveThemeId(themeId);
@@ -63,12 +61,33 @@ export function App() {
       id: req.id,
     }));
     if (scrollIntoView) {
-      const target = document.getElementById('live-demo');
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const isDesktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
+      if (isDesktop) {
+        // On desktop, #live-demo is pre-pinned at the top of the page; scrolling to top shows it cleanly without crossing Chapter 4
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        const target = document.getElementById('live-demo');
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
       }
     }
   }, []);
+
+  const handleHeroJumpDemo = useCallback(
+    (req: DemoJumpRequest) => {
+      const isDesktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
+      handleJumpDemo(req, !isDesktop);
+    },
+    [handleJumpDemo],
+  );
+
+  const handleSectionJumpDemo = useCallback(
+    (req: DemoJumpRequest) => {
+      handleJumpDemo(req, true);
+    },
+    [handleJumpDemo],
+  );
 
   const copy = COPY[locale];
 
@@ -81,27 +100,25 @@ export function App() {
         copy={copy}
         onToggleLocale={() => setLocale((l) => (l === 'en' ? 'zh' : 'en'))}
         onSelectTheme={setThemeId}
-        onPreviewTheme={setPreviewThemeId}
         onSelectContrast={setContrast}
       />
 
       <main>
         <HeroSection
           locale={locale}
-          theme={displayTheme}
+          theme={activeTheme}
           activeThemeId={activeTheme.id}
           contrast={contrast}
           copy={copy}
           demoJump={demoJump}
           onCycleTheme={handleCycleTheme}
           onSelectTheme={setThemeId}
-          onPreviewTheme={setPreviewThemeId}
-          onJumpDemo={(req) => handleJumpDemo(req, false)}
+          onJumpDemo={handleHeroJumpDemo}
         />
         <HighlightsSection
           locale={locale}
           copy={copy}
-          onJumpDemo={(req) => handleJumpDemo(req, true)}
+          onJumpDemo={handleSectionJumpDemo}
         />
       </main>
 

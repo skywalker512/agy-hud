@@ -81,8 +81,8 @@ export function PulseChart({
   const padTop = 18;
   const padBottom = 30;
   const padLeft = 46;
-  const showEndpointLabels = svgW >= 520 && series.length <= 8;
-  const padRight = showEndpointLabels ? 114 : 18;
+  const showEndpointLabels = svgW >= 540 && series.length <= 8;
+  const padRight = showEndpointLabels ? 128 : 18;
   const plotW = Math.max(120, svgW - padLeft - padRight);
   const chartH = svgH - padTop - padBottom;
   const yBase = padTop + chartH;
@@ -107,13 +107,13 @@ export function PulseChart({
     return [...set].sort((a, b) => a - b);
   }, [series]);
 
-  // De-overlap right-edge endpoint labels
+  // De-overlap right-edge endpoint labels (keep concise so text stays strictly within padRight)
   const endLabels = useMemo(() => {
     if (!showEndpointLabels || !hasPlot) return [];
     const items = series
       .map((s) => ({
         id: s.id,
-        label: s.source === 'vercel' ? `Vercel ${s.label.replace(/^Vercel\s*·\s*/i, '')}` : s.label,
+        label: s.source === 'vercel' ? `V·${s.label.replace(/^Vercel\s*·\s*/i, '')}` : s.label,
         valText: fmtPulseMetricVal(s.latestVal, metric),
         color: s.color,
         dashed: s.dashed,
@@ -221,20 +221,22 @@ export function PulseChart({
           )}
         </div>
       ) : (
-        <>
+        <div class="relative w-full">
           <svg
             tabIndex={0}
             role="img"
             aria-label={isZh ? 'Gemini 大盘趋势图，支持左右方向键巡检' : 'Gemini Pulse trend chart, use Left/Right arrows to inspect'}
             onKeyDown={handleKeyDown}
-            class="block w-full overflow-visible rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
+            class="block w-full overflow-hidden rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
             style={{ height: `${svgH}px` }}
             viewBox={`0 0 ${svgW} ${svgH}`}
             onPointerMove={(e: PointerEvent) => {
-              const el = boxRef.current;
-              if (!el) return;
-              const rect = el.getBoundingClientRect();
-              const frac = clampNum((e.clientX - rect.left - padLeft) / Math.max(1, plotW), 0, 1);
+              const svgEl = e.currentTarget as SVGSVGElement | null;
+              if (!svgEl) return;
+              const rect = svgEl.getBoundingClientRect();
+              const scaleX = rect.width > 0 ? svgW / rect.width : 1;
+              const localX = (e.clientX - rect.left) * scaleX;
+              const frac = clampNum((localX - padLeft) / Math.max(1, plotW), 0, 1);
               setHoverMs(minMs + frac * (maxMs - minMs));
             }}
             onPointerLeave={() => setHoverMs(null)}
@@ -368,7 +370,7 @@ export function PulseChart({
 
           {hoverInfo && (
             <div
-              class="pointer-events-none absolute top-2 z-20 w-[236px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]/95 p-3 shadow-lg backdrop-blur-md"
+              class="pulse-tooltip-follow pointer-events-none absolute top-2 z-20 w-[236px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]/95 p-3 shadow-lg backdrop-blur-md"
               style={{ left: `${popLeft}px` }}
             >
               <div class="mb-1.5 flex items-center justify-between border-b border-[var(--border)] pb-1 font-mono text-[10.5px] font-semibold text-[var(--muted)]">
@@ -402,7 +404,7 @@ export function PulseChart({
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

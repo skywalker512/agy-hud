@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Locale, SiteCopy } from '../i18n/content';
 import { IconCheck, IconCopy } from './Icons';
+import { SegmentedControl, type SegmentedOption } from './SegmentedControl';
 
 export type InstallMethod = 'unix' | 'windows' | 'agent' | 'manual';
 type UninstallOs = 'unix' | 'windows';
@@ -83,29 +84,69 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
       await navigator.clipboard.writeText(active.cmd);
       setCopied(true);
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = active.cmd;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      setCopied(true);
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = active.cmd;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) setCopied(true);
+      } catch {
+        /* ignore */
+      }
     }
   };
 
-  const installTabs: Array<{ id: InstallMethod; label: string }> = [
-    { id: 'unix', label: copy.hero.tabs.unix },
-    { id: 'windows', label: copy.hero.tabs.windows },
-    { id: 'agent', label: copy.hero.tabs.agent },
-    { id: 'manual', label: copy.hero.tabs.manual },
-  ];
+  const installOptions = useMemo<SegmentedOption<InstallMethod>[]>(
+    () => [
+      {
+        value: 'unix',
+        label: (
+          <span class="inline-flex items-center gap-1.5">
+            <span>{copy.hero.tabs.unix}</span>
+            {detected === 'unix' && (
+              <span
+                class="rounded px-1.5 py-px text-[9.5px] font-semibold"
+                style={{ backgroundColor: 'var(--tint-ok)', color: 'var(--seg-cache)' }}
+              >
+                {copy.hero.autoDetected}
+              </span>
+            )}
+          </span>
+        ),
+      },
+      {
+        value: 'windows',
+        label: (
+          <span class="inline-flex items-center gap-1.5">
+            <span>{copy.hero.tabs.windows}</span>
+            {detected === 'windows' && (
+              <span
+                class="rounded px-1.5 py-px text-[9.5px] font-semibold"
+                style={{ backgroundColor: 'var(--tint-ok)', color: 'var(--seg-cache)' }}
+              >
+                {copy.hero.autoDetected}
+              </span>
+            )}
+          </span>
+        ),
+      },
+      { value: 'agent', label: copy.hero.tabs.agent },
+      { value: 'manual', label: copy.hero.tabs.manual },
+    ],
+    [copy.hero.tabs, copy.hero.autoDetected, detected],
+  );
 
-  const uninstallTabs: Array<{ id: UninstallOs; label: string }> = [
-    { id: 'unix', label: copy.hero.tabs.unix },
-    { id: 'windows', label: copy.hero.tabs.windows },
-  ];
+  const uninstallOptions = useMemo<SegmentedOption<UninstallOs>[]>(
+    () => [
+      { value: 'unix', label: copy.hero.tabs.unix },
+      { value: 'windows', label: copy.hero.tabs.windows },
+    ],
+    [copy.hero.tabs],
+  );
 
   const toggleActionMode = () => {
     if (isUninstall) {
@@ -121,75 +162,40 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
 
   return (
     <div class="surface-card overflow-hidden rounded-xl">
-      {/* Tab strip */}
-      <div class="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border)] bg-[var(--surface-2)]/70 px-2 py-1.5">
-        <div
-          class="flex flex-wrap items-center gap-1"
-          role="tablist"
-          aria-label={isUninstall ? 'Uninstall OS' : 'Install method'}
-        >
-          {isUninstall
-            ? uninstallTabs.map((tab) => {
-                const isActive = uninstallOs === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setUninstallOs(tab.id);
-                      setCopied(false);
-                    }}
-                    class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                      isActive
-                        ? 'bg-[var(--surface)] text-[var(--fg)] shadow-2xs ring-1 ring-[var(--border-strong)]'
-                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })
-            : installTabs.map((tab) => {
-                const isActive = method === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setMethod(tab.id);
-                      setCopied(false);
-                    }}
-                    class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                      isActive
-                        ? 'bg-[var(--surface)] text-[var(--fg)] shadow-2xs ring-1 ring-[var(--border-strong)]'
-                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    {tab.id === detected && (
-                      <span
-                        class="rounded px-1.5 py-px text-[9.5px] font-semibold"
-                        style={{
-                          backgroundColor: 'var(--tint-ok)',
-                          color: 'var(--seg-cache)',
-                        }}
-                      >
-                        {copy.hero.autoDetected}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-        </div>
+      {/* Tab strip with sliding segmented indicator */}
+      <div class="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--border)] bg-[var(--surface-2)]/70 px-1.5 py-1.5 sm:px-2">
+        {isUninstall ? (
+          <SegmentedControl
+            ariaLabel="Uninstall OS"
+            options={uninstallOptions}
+            value={uninstallOs}
+            onChange={(next) => {
+              setUninstallOs(next);
+              setCopied(false);
+            }}
+            class="gap-0.5 rounded-lg p-0.5"
+            indicatorClass="rounded-md bg-[var(--surface)] shadow-2xs ring-1 ring-[var(--border-strong)]"
+            buttonClass="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--muted)] hover:text-[var(--fg)] data-[active=true]:text-[var(--fg)] sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
+          />
+        ) : (
+          <SegmentedControl
+            ariaLabel="Install method"
+            options={installOptions}
+            value={method}
+            onChange={(next) => {
+              setMethod(next);
+              setCopied(false);
+            }}
+            class="flex-wrap gap-0.5 rounded-lg p-0.5"
+            indicatorClass="rounded-md bg-[var(--surface)] shadow-2xs ring-1 ring-[var(--border-strong)]"
+            buttonClass="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--muted)] hover:text-[var(--fg)] data-[active=true]:text-[var(--fg)] sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
+          />
+        )}
 
         <button
           type="button"
           onClick={toggleActionMode}
-          class={`cursor-pointer rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
+          class={`tactile-btn cursor-pointer rounded-md px-2 py-1 text-[11.5px] font-medium ${
             isUninstall
               ? 'text-[var(--accent-ink)] hover:opacity-80'
               : 'text-[var(--faint)] hover:text-[var(--fg-2)]'
@@ -200,16 +206,24 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
       </div>
 
       {/* Command or Agent prompt row */}
-      <div class={`flex items-center gap-3 bg-[var(--surface)] ${compact ? 'px-3.5 py-2.5' : 'px-4 py-3.5'}`}>
+      <div class={`flex items-center gap-2.5 bg-[var(--surface)] sm:gap-3 ${compact ? 'px-3 py-2.5 sm:px-3.5' : 'px-3 py-3 sm:px-4 sm:py-3.5'}`}>
+        {isUninstall && (
+          <span
+            class="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+            style={{ backgroundColor: 'var(--tint-out)', color: 'var(--seg-out)' }}
+          >
+            {copy.hero.uninstallToggle}
+          </span>
+        )}
         <span
-          class="shrink-0 select-none font-mono text-[12px] font-semibold"
-          style={{ color: active.isPromptText ? 'var(--accent-ink)' : 'var(--seg-cache)' }}
+          class="shrink-0 select-none font-mono text-[11.5px] font-semibold sm:text-[12px]"
+          style={{ color: isUninstall ? 'var(--seg-out)' : active.isPromptText ? 'var(--accent-ink)' : 'var(--seg-cache)' }}
         >
           {active.prompt}
         </span>
         <div class="hud-scroll min-w-0 flex-1 overflow-x-auto">
           <code
-            class={`block whitespace-nowrap text-[12.5px] leading-relaxed text-[var(--fg)] ${
+            class={`block whitespace-nowrap text-[11.5px] leading-relaxed text-[var(--fg)] sm:text-[12.5px] ${
               active.isPromptText ? 'font-sans' : 'font-mono'
             }`}
           >
@@ -219,7 +233,7 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
         <button
           type="button"
           onClick={handleCopy}
-          class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors"
+          class="tactile-btn inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium"
           style={
             copied
               ? {
@@ -234,17 +248,27 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
                 }
           }
         >
-          {copied ? (
-            <>
-              <IconCheck size={12} />
-              <span>{copy.hero.copied}</span>
-            </>
-          ) : (
-            <>
+          <span class="copy-morph-wrap" aria-hidden="true">
+            <span
+              class="copy-morph-icon"
+              style={{
+                opacity: copied ? 0 : 1,
+                transform: copied ? 'scale(0.55)' : 'scale(1)',
+              }}
+            >
               <IconCopy size={12} />
-              <span>{copy.hero.copy}</span>
-            </>
-          )}
+            </span>
+            <span
+              class="copy-morph-icon"
+              style={{
+                opacity: copied ? 1 : 0,
+                transform: copied ? 'scale(1)' : 'scale(0.55)',
+              }}
+            >
+              <IconCheck size={12} />
+            </span>
+          </span>
+          <span>{copied ? copy.hero.copied : copy.hero.copy}</span>
         </button>
       </div>
 
@@ -253,7 +277,7 @@ export function InstallSwitcher({ locale, copy, compact = false }: InstallSwitch
         <span class={isUninstall || method === 'agent' ? 'font-sans' : 'font-mono text-[10.5px]'}>
           {isUninstall ? copy.hero.uninstallHint : method === 'agent' ? copy.hero.agentHint : copy.hero.doctorTip}
         </span>
-        <span class="text-[var(--faint)]">{copy.hero.licenseTip}</span>
+        <span class="shrink-0 whitespace-nowrap text-[var(--faint)]">{copy.hero.licenseTip}</span>
       </div>
     </div>
   );

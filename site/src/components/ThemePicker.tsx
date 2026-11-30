@@ -14,7 +14,6 @@ interface ThemePickerProps {
   activeTheme: AgyTheme;
   contrast: ContrastMode;
   onSelectTheme: (themeId: string) => void;
-  onPreviewTheme: (themeId: string | null) => void;
   onSelectContrast: (contrast: ContrastMode) => void;
 }
 
@@ -46,7 +45,6 @@ export function ThemePicker({
   activeTheme,
   contrast,
   onSelectTheme,
-  onPreviewTheme,
   onSelectContrast,
 }: ThemePickerProps) {
   const [open, setOpen] = useState(false);
@@ -60,7 +58,6 @@ export function ThemePicker({
   // Reset focused option only when opening or activeTheme changes (never on focusedIdx itself!)
   useEffect(() => {
     if (!open) {
-      onPreviewTheme(null);
       focusedIdxRef.current = -1;
       setFocusedIdx(-1);
       return;
@@ -68,7 +65,7 @@ export function ThemePicker({
     const activeIdx = AGY_THEMES.findIndex((t) => t.id === activeTheme.id);
     focusedIdxRef.current = activeIdx;
     setFocusedIdx(activeIdx);
-  }, [open, activeTheme.id, onPreviewTheme]);
+  }, [open, activeTheme.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,7 +95,6 @@ export function ThemePicker({
         const next = (cur + 1 + AGY_THEMES.length) % AGY_THEMES.length;
         focusedIdxRef.current = next;
         setFocusedIdx(next);
-        onPreviewTheme(AGY_THEMES[next].id);
         scrollOptionIntoView(next);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
@@ -106,7 +102,6 @@ export function ThemePicker({
         const next = (cur - 1 + AGY_THEMES.length) % AGY_THEMES.length;
         focusedIdxRef.current = next;
         setFocusedIdx(next);
-        onPreviewTheme(AGY_THEMES[next].id);
         scrollOptionIntoView(next);
       } else if (e.key === 'Enter') {
         const target = e.target as HTMLElement | null;
@@ -115,7 +110,6 @@ export function ThemePicker({
         if (idx >= 0 && AGY_THEMES[idx]) {
           e.preventDefault();
           onSelectTheme(AGY_THEMES[idx].id);
-          onPreviewTheme(null);
           setOpen(false);
         }
       }
@@ -127,11 +121,10 @@ export function ThemePicker({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onPreviewTheme, onSelectTheme]);
+  }, [open, onSelectTheme]);
 
   const handleChoose = (id: string) => {
     onSelectTheme(id);
-    onPreviewTheme(null);
     setOpen(false);
   };
 
@@ -155,10 +148,9 @@ export function ThemePicker({
               onMouseEnter={() => {
                 focusedIdxRef.current = globalIdx;
                 setFocusedIdx(globalIdx);
-                onPreviewTheme(item.id);
               }}
               onClick={() => handleChoose(item.id)}
-              class={`flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors ${
+              class={`tactile-btn flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-md px-2 py-1.5 text-left text-[12.5px] ${
                 isSelected
                   ? 'bg-[var(--surface-2)] font-medium text-[var(--fg)]'
                   : isFocused
@@ -190,7 +182,7 @@ export function ThemePicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         title={isZh ? '切换 Antigravity 主题' : 'Switch Antigravity Theme'}
-        class="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--fg-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+        class="tactile-btn inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--fg-2)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
       >
         <ThemeSwatch swatches={activeTheme.swatches} size="sm" />
         <span class="hidden max-w-[116px] truncate sm:inline">{activeTheme.name}</span>
@@ -214,15 +206,14 @@ export function ThemePicker({
         <div
           role="listbox"
           aria-label={isZh ? 'Antigravity 主题选择' : 'Antigravity Theme Selector'}
-          class="agy-theme-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[238px] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]"
-          onMouseLeave={() => onPreviewTheme(null)}
+          class="agy-theme-popover absolute -right-14 top-[calc(100%+6px)] z-50 w-[238px] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] sm:right-0"
         >
           <div class="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
             <span class="text-[11px] font-semibold text-[var(--fg)]">
               {isZh ? 'Antigravity 主题' : 'Antigravity Theme'}
             </span>
             <span class="font-mono text-[10px] text-[var(--muted)]">
-              {isZh ? '悬停预览' : 'Hover preview'}
+              {isZh ? `${AGY_THEMES.length} 套官方` : `${AGY_THEMES.length} themes`}
             </span>
           </div>
 
