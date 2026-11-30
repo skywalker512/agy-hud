@@ -27,12 +27,20 @@ import {
   removeCliStatusline,
   renderStatusline,
 } from './lib/statusline-core.ts';
+import { resolveAllAppDataDirs, resolveAppDataDir } from './lib/constants.ts';
+import { listConversations } from './lib/telemetry.ts';
+import {
+  collectRuntimeSnapshot,
+  formatRuntimeMarkdown,
+  triggerNetworkDiagnostics,
+} from './lib/runtime/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 
 interface ParsedArgs {
-  mode: 'statusline' | 'inspect' | 'context-tax' | 'setup' | 'remove' | 'status';
+  mode: 'statusline' | 'inspect' | 'context-tax' | 'runtime' | 'setup' | 'remove' | 'status';
   json: boolean;
+  diagnose: boolean;
   twoLine: boolean;
   noColor: boolean;
   stackWithDefault: boolean;
@@ -51,6 +59,7 @@ Usage:
   node statusline.ts [options]                      Render /statusline (reads CLI JSON from stdin)
   node statusline.ts --inspect [--json] [--calls N] Print full read-only telemetry report
   node statusline.ts --context-tax [--json]         Audit MCP, skill, rule & tool schema Context Tax
+  node statusline.ts --runtime [--diagnose] [--json] Inspect Antigravity processes, RAM, network & subcommands
   node statusline.ts --setup-statusline             Configure ~/.gemini/antigravity-cli/settings.json
   node statusline.ts --remove-statusline            Remove AGY-HUD from CLI settings.json
   node statusline.ts --status                       Show current CLI statusLine configuration
@@ -62,6 +71,7 @@ Options:
   --stack                 Set stack_with_default: true during --setup-statusline
   --conversation <uuid>   Target a specific conversation ID for --inspect
   --calls <n>             Number of recent calls to display in --inspect (default: 8)
+  --diagnose              Run active network/TLS/proxy diagnostics alongside --runtime
   --data-dir <dir>        Override Antigravity app data directory
   --settings <path>       Override Antigravity CLI settings.json path
   --json                  Output machine-readable JSON
@@ -72,6 +82,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   const out: ParsedArgs = {
     mode: 'statusline',
     json: false,
+    diagnose: false,
     twoLine: process.env.AGY_HUD_STATUSLINE_LINES === '2',
     noColor: Boolean(process.env.NO_COLOR),
     stackWithDefault: false,
@@ -87,6 +98,10 @@ function parseArgs(argv: string[]): ParsedArgs {
       out.mode = 'inspect';
     } else if (arg === '--context-tax') {
       out.mode = 'context-tax';
+    } else if (arg === '--runtime') {
+      out.mode = 'runtime';
+    } else if (arg === '--diagnose') {
+      out.diagnose = true;
     } else if (arg === '--setup-statusline') {
       out.mode = 'setup';
     } else if (arg === '--remove-statusline') {
@@ -248,6 +263,36 @@ async function runCli(argv = process.argv.slice(2)): Promise<number> {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {
       process.stdout.write(`${formatContextTaxMarkdown(report)}\n`);
+    }
+    return 0;
+  }
+
+  if (args.mode === 'runtime') {
+    const appDataDir = args.appDataDir || resolveAppDataDir();
+    const conversations = listConversations(resolveAllAppDataDirs(appDataDir));
+    let contextTax: Awaited<ReturnType<typeof buildContextTaxReport>> | null = null;
+    try {
+      contextTax = await buildContextTaxReport({
+        appDataDir,
+        conversationId: args.conversationId,
+      });
+    } catch {
+      contextTax = null;
+    }
+    if (args.diagnose) {
+      await triggerNetworkDiagnostics();
+    }
+    const snap = await collectRuntimeSnapshot({
+      appDataDir,
+      contextTax,
+      conversations,
+      targetConvId: args.conversationId,
+      force: true,
+    });
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(snap, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatRuntimeMarkdown(snap)}\n`);
     }
     return 0;
   }

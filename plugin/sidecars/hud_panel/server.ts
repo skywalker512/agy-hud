@@ -55,6 +55,11 @@ import {
 } from './lib/ls-client.ts';
 import { evaluateHudAdvisories } from './lib/advisories.ts';
 import { buildContextTaxAudit } from './lib/context-tax.ts';
+import {
+  collectRuntimeSnapshot,
+  formatRuntimeMarkdown,
+  triggerNetworkDiagnostics,
+} from './lib/runtime/index.ts';
 import { computeHeadroomFromInvocations } from './lib/statusline/format.ts';
 import {
   createEmptyTelemetry,
@@ -601,6 +606,74 @@ async function startServer() {
     return buildGeminiPulseSnapshot({ appDataDir, triggerRefresh: false });
   }, 'POST');
 
+  app.api('/api/runtime', async (data) => {
+    const force = data?.refresh === '1' || data?.refresh === 'true' || data?.refresh === true;
+    const explicitConvId = typeof data?.conversationId === 'string' && UUID_RE.test(data.conversationId)
+      ? data.conversationId
+      : '';
+    try {
+      const appDataRoots = resolveAllAppDataDirs(appDataDir);
+      const conversations = listConversations(appDataRoots);
+      const graph = conversations.length
+        ? getConversationGraph(conversations, { requiredConvId: explicitConvId, appDataRoots })
+        : null;
+      const targetConv = explicitConvId
+        ? conversations.find((c) => c.id === explicitConvId) || conversations[0] || null
+        : conversations[0] || null;
+      const titleById = new Map<string, string>();
+      if (graph) {
+        for (const [cid, s] of graph.byId.entries()) {
+          const title = graph.sqTitleOverrides.get(cid) || s?.title || '';
+          if (title) titleById.set(cid, title);
+        }
+      }
+      let contextTax: ReturnType<typeof buildContextTaxAudit> | null = null;
+      if (targetConv && graph) {
+        try {
+          const tel = toLightTelemetryPayload(getTelemetryCached(targetConv, conversations).telemetry);
+          contextTax = buildContextTaxAudit({
+            conversations,
+            targetConvId: targetConv.id,
+            telemetry: tel,
+            graph,
+          });
+        } catch {
+          contextTax = null;
+        }
+      }
+      return await collectRuntimeSnapshot({
+        appDataDir,
+        contextTax,
+        conversations,
+        titleById,
+        targetConvId: targetConv?.id || explicitConvId,
+        force,
+      });
+    } catch (err: any) {
+      return {
+        available: false,
+        collectedAtMs: Date.now(),
+        collectDurationMs: 0,
+        platform: process.platform,
+        hostname: '',
+        error: err?.message || String(err),
+      };
+    }
+  }, 'GET');
+
+  app.api('/api/runtime/diagnose', async () => {
+    try {
+      return await triggerNetworkDiagnostics();
+    } catch (err: any) {
+      return {
+        ranAtMs: Date.now(),
+        verdict: 'fail',
+        checks: [],
+        summary: err?.message || 'Diagnostics failed',
+      };
+    }
+  }, 'POST');
+
   app.api('/api/update-apply', async (data) => {
     const force = data?.force === '1' || data?.force === 'true' || data?.force === true;
     const result = await applySelfUpdate({ appDataDir, force });
@@ -639,6 +712,7 @@ export {
   clearSwarmCache,
   clipLiveStreamText,
   clipText,
+  collectRuntimeSnapshot,
   computeBaseReferenceUSD,
   computeCallCost,
   computeSummaryQuotaUsage,
@@ -647,6 +721,7 @@ export {
   evalCacheSurvival,
   extractLiveStepFromTrajectory,
   fitCacheSurvivalModel,
+  formatRuntimeMarkdown,
   getCacheTtlPrior,
   getConversationGraph,
   getConversationSwarmMeta,

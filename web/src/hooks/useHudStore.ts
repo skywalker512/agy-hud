@@ -15,6 +15,9 @@ import type {
   ConvMode,
   HudTab,
   Lang,
+  NetworkDiagnosticsReport,
+  PulseSubTab,
+  RuntimeSnapshot,
   StatsSnapshot,
   UpdateApplyResponse,
   UpdateStatusResponse,
@@ -123,12 +126,22 @@ export interface HudStore {
   setMetric: (m: ChartMetric) => void;
   selectConversationOption: (val: string) => void;
   jumpToConversation: (convId: string) => void;
+  openConversationInHost: (convId: string) => void;
   quotaRefreshing: boolean;
   quotaRefreshStatus: 'idle' | 'ok' | 'error';
   refreshQuota: () => void;
   pulseRefreshing: boolean;
   refreshGeminiPulse: () => Promise<void>;
   toggleGeminiPulse: (enabled: boolean) => Promise<void>;
+  pulseSubTab: PulseSubTab;
+  setPulseSubTab: (next: PulseSubTab) => void;
+  runtimeSnap: RuntimeSnapshot | null;
+  runtimeLoading: boolean;
+  runtimePaused: boolean;
+  runtimeDiagnosing: boolean;
+  refreshRuntime: (force?: boolean) => Promise<void>;
+  toggleRuntimePaused: () => void;
+  runRuntimeDiagnostics: () => Promise<NetworkDiagnosticsReport | null>;
   toggleRecentOpen: () => void;
   toggleCompactOnly: () => void;
   setCompactOnlyValue: (val: boolean) => void;
@@ -190,6 +203,14 @@ export function useHudStore(): HudStore {
   const [quotaRefreshing, setQuotaRefreshing] = useState<boolean>(false);
   const [quotaRefreshStatus, setQuotaRefreshStatus] = useState<'idle' | 'ok' | 'error'>('idle');
   const [pulseRefreshing, setPulseRefreshing] = useState<boolean>(false);
+  const [pulseSubTab, setPulseSubTabState] = useState<PulseSubTab>(() =>
+    readStorage('agy_hud_pulse_sub', ['cloud', 'runtime'] as const, 'cloud'),
+  );
+  const [runtimeSnap, setRuntimeSnap] = useState<RuntimeSnapshot | null>(null);
+  const [runtimeLoading, setRuntimeLoading] = useState<boolean>(false);
+  const [runtimePaused, setRuntimePaused] = useState<boolean>(false);
+  const [runtimeDiagnosing, setRuntimeDiagnosing] = useState<boolean>(false);
+  const runtimeInFlightRef = useRef<boolean>(false);
 
   const etagRef = useRef<string>('');
   const bootIdRef = useRef<string>('');
@@ -645,6 +666,18 @@ export function useHudStore(): HudStore {
     [triggerImmediatePoll],
   );
 
+  const openConversationInHost = useCallback(
+    (convId: string) => {
+      if (!convId) return;
+      if (typeof window !== 'undefined' && typeof window.sidecar?.ui?.toggleConversation === 'function') {
+        window.sidecar.ui.toggleConversation(convId);
+        return;
+      }
+      jumpToConversation(convId);
+    },
+    [jumpToConversation],
+  );
+
   const refreshQuota = useCallback(() => {
     if (refreshQuotaOnceRef.current || document.hidden) return;
     if (quotaRefreshClearTimerRef.current) {
@@ -878,6 +911,86 @@ export function useHudStore(): HudStore {
     }
   }, []);
 
+  const setPulseSubTab = useCallback((next: PulseSubTab) => {
+    setPulseSubTabState(next);
+    try {
+      localStorage.setItem('agy_hud_pulse_sub', next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const refreshRuntime = useCallback(async (force = false) => {
+    if (runtimeInFlightRef.current) return;
+    runtimeInFlightRef.current = true;
+    setRuntimeLoading(true);
+    try {
+      const fetcher = getSidecarFetch();
+      const params = new URLSearchParams();
+      if (force) params.set('refresh', '1');
+      const cid = activeConvIdRef.current || snapRef.current?.conversationId || '';
+      if (cid) params.set('conversationId', cid);
+      const qs = params.toString();
+      const res = await fetcher(qs ? `/api/runtime?${qs}` : '/api/runtime', { method: 'GET' });
+      if (!res.ok) return;
+      const json = (await res.json()) as RuntimeSnapshot;
+      if (!unmountedRef.current) setRuntimeSnap(json);
+    } catch {
+      /* ignore transient sidecar read errors */
+    } finally {
+      runtimeInFlightRef.current = false;
+      if (!unmountedRef.current) setRuntimeLoading(false);
+    }
+  }, []);
+
+  const toggleRuntimePaused = useCallback(() => {
+    setRuntimePaused((p) => !p);
+  }, []);
+
+  const runRuntimeDiagnostics = useCallback(async (): Promise<NetworkDiagnosticsReport | null> => {
+    setRuntimeDiagnosing(true);
+    try {
+      const fetcher = getSidecarFetch();
+      const res = await fetcher('/api/runtime/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!res.ok) return null;
+      const report = (await res.json()) as NetworkDiagnosticsReport;
+      if (!unmountedRef.current) {
+        setRuntimeSnap((prev) =>
+          prev
+            ? {
+                ...prev,
+                network: {
+                  ...prev.network,
+                  lastDiagnostics: report,
+                },
+              }
+            : prev,
+        );
+      }
+      return report;
+    } catch {
+      return null;
+    } finally {
+      if (!unmountedRef.current) setRuntimeDiagnosing(false);
+    }
+  }, []);
+
+  // Strictly lazy runtime polling: ONLY runs while Pulse -> Local Runtime is visible & unpaused.
+  useEffect(() => {
+    if (tab !== 'pulse' || pulseSubTab !== 'runtime') return;
+    void refreshRuntime(false);
+    if (runtimePaused) return;
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshRuntime(false);
+    }, 4000);
+    return () => clearInterval(id);
+  }, [tab, pulseSubTab, runtimePaused, refreshRuntime]);
+
   useEffect(() => {
     void checkForUpdates(false);
   }, [checkForUpdates]);
@@ -910,12 +1023,22 @@ export function useHudStore(): HudStore {
     setMetric,
     selectConversationOption,
     jumpToConversation,
+    openConversationInHost,
     quotaRefreshing,
     quotaRefreshStatus,
     refreshQuota,
     pulseRefreshing,
     refreshGeminiPulse,
     toggleGeminiPulse,
+    pulseSubTab,
+    setPulseSubTab,
+    runtimeSnap,
+    runtimeLoading,
+    runtimePaused,
+    runtimeDiagnosing,
+    refreshRuntime,
+    toggleRuntimePaused,
+    runRuntimeDiagnostics,
     toggleRecentOpen,
     toggleCompactOnly,
     setCompactOnlyValue,

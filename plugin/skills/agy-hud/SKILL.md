@@ -33,6 +33,11 @@ node scripts/inspect.mjs --inspect --conversation <conversation-uuid>
 # Audit MCP, skill, rule & tool schema Context Tax (honest cached + cold-start cost)
 node scripts/inspect.mjs --context-tax
 node scripts/inspect.mjs --context-tax --json
+
+# Inspect Antigravity processes, RAM footprint, orphan/idle MCPs, network endpoints & subcommands
+node scripts/inspect.mjs --runtime
+node scripts/inspect.mjs --runtime --diagnose
+node scripts/inspect.mjs --runtime --json
 ```
 
 ### How to Present Results
@@ -41,6 +46,7 @@ node scripts/inspect.mjs --context-tax --json
 - **Context Window & Headroom**: Report current token usage vs. cap, `%` used, estimated headroom turns (`~Nt`), and top context consumers (especially `Tool Results` / `Tool Defs` bloat if present).
 - **Prompt Cache, Pre-Flight Quote & TTL**: Report latest & session cache hit rate, estimated `P80` / `P50` survival window, live survival probability, **expected next-turn prefill quote** (warm vs. cold multiplier), and any active Flight Advisories (quota wall switch math or cold-cache `/compact` sweet spot).
 - **Context Tax Audit (`--context-tax`)**: Report total fixed prefix (`System Prompt + Skills + Rules + Tool Defs`), group MCP tools by server, show `14d calls / loaded sessions` alongside honest **cached + cold-start** cost (never exaggerate by multiplying schemas by full uncached rate), and suggest concrete unused MCP servers or heavy rules to trim.
+- **Local Runtime & Network (`--runtime`, `--runtime --diagnose`)**: Report total Antigravity RAM (RSS) grouped by role (UI / LS / MCP / Subcommands / Sidecars), highlight orphan or idle-heavy MCP servers (cross-referenced with 14d Context Tax calls), summarize active remote endpoints / local listening ports / proxy routing consistency, and include active TLS/ALPN/DNS/LS diagnostics when `--diagnose` is requested.
 - **Quota & Spend**: Report session spend (and recursive subagent/Swarm tree rollup when present), local history totals, and live 5h/7d quota pools + runway if available from the Language Server.
 - **Actionable Recommendation**: End with 1–2 concise takeaways (e.g., whether to `/compact`, continue before cache TTL expires, switch to a lighter model before a quota wall, or disable an unused MCP server).
 

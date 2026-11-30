@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import pluginManifest from '../../../../plugin/plugin.json';
 import type { Translations } from '../../i18n';
 import type {
+  PulseSubTab,
+  RuntimeSnapshot,
   StatsSnapshot,
   UpdateApplyResponse,
   UpdateStatusResponse,
@@ -9,6 +11,7 @@ import type {
 import { copyText } from '../../utils/clipboard';
 import { fmtClock, fmtNum, fmtUsd, fmtUsdWithBand } from '../../utils/format';
 import { IconArrowRight, IconCheck, IconCopy, IconDownload, IconExternalLink, IconRefresh } from '../common/Icons';
+import { RuntimePanel } from '../runtime/RuntimePanel';
 import { ActivityHeatmapCard } from './ActivityHeatmapCard';
 import { CacheTtlCard } from './CacheTtlCard';
 import { GeminiPulseCard } from './GeminiPulseCard';
@@ -29,6 +32,16 @@ interface AccountTabProps {
   quotaRefreshing: boolean;
   quotaRefreshStatus?: 'idle' | 'ok' | 'error';
   pulseRefreshing: boolean;
+  pulseSubTab: PulseSubTab;
+  runtimeSnap: RuntimeSnapshot | null;
+  runtimeLoading: boolean;
+  runtimePaused: boolean;
+  runtimeDiagnosing: boolean;
+  onSelectPulseSubTab: (next: PulseSubTab) => void;
+  onRefreshRuntime: () => void;
+  onToggleRuntimePaused: () => void;
+  onRunRuntimeDiagnostics: () => void;
+  onJumpConversation: (convId: string) => void;
   onRefreshQuota: () => void;
   onRefreshPulse: () => void;
   onTogglePulse: (enabled: boolean) => void;
@@ -59,6 +72,16 @@ export function AccountTab({
   quotaRefreshing,
   quotaRefreshStatus = 'idle',
   pulseRefreshing,
+  pulseSubTab,
+  runtimeSnap,
+  runtimeLoading,
+  runtimePaused,
+  runtimeDiagnosing,
+  onSelectPulseSubTab,
+  onRefreshRuntime,
+  onToggleRuntimePaused,
+  onRunRuntimeDiagnostics,
+  onJumpConversation,
   onRefreshQuota,
   onRefreshPulse,
   onTogglePulse,
@@ -173,15 +196,62 @@ export function AccountTab({
   );
 
   if (view === 'pulse') {
+    const rtAlertBad = runtimeSnap?.alerts?.some((a) => a.severity === 'bad');
+    const rtAlertWarn = runtimeSnap?.alerts?.some((a) => a.severity === 'warn');
+    const rtRamBadge =
+      runtimeSnap?.available && runtimeSnap.totals.totalRssBytes > 0
+        ? runtimeSnap.totals.totalRssBytes >= 1024 * 1024 * 1024
+          ? `${(runtimeSnap.totals.totalRssBytes / (1024 * 1024 * 1024)).toFixed(1)}G`
+          : `${Math.round(runtimeSnap.totals.totalRssBytes / (1024 * 1024))}M`
+        : '';
     return (
       <section id="tab-pulse" role="tabpanel" className="flex flex-col gap-2.5 min-w-0">
-        <GeminiPulseCard
-          pulse={snap?.geminiPulse}
-          refreshing={pulseRefreshing}
-          onRefresh={onRefreshPulse}
-          onToggleEnabled={onTogglePulse}
-          t={t}
-        />
+        <div className="pulse-sub-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pulseSubTab === 'cloud'}
+            className={`pulse-sub-btn${pulseSubTab === 'cloud' ? ' is-active' : ''}`}
+            onClick={() => onSelectPulseSubTab('cloud')}
+          >
+            <span>{t.pulseSubCloud}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pulseSubTab === 'runtime'}
+            className={`pulse-sub-btn${pulseSubTab === 'runtime' ? ' is-active' : ''}`}
+            onClick={() => onSelectPulseSubTab('runtime')}
+          >
+            <span>{t.pulseSubRuntime}</span>
+            {rtRamBadge && <span className="micro-badge">{rtRamBadge}</span>}
+            {(rtAlertBad || rtAlertWarn) && (
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${rtAlertBad ? 'bg-hud-bad' : 'bg-hud-warn'}`} />
+            )}
+          </button>
+        </div>
+
+        {pulseSubTab === 'cloud' ? (
+          <GeminiPulseCard
+            pulse={snap?.geminiPulse}
+            refreshing={pulseRefreshing}
+            onRefresh={onRefreshPulse}
+            onToggleEnabled={onTogglePulse}
+            t={t}
+          />
+        ) : (
+          <RuntimePanel
+            snap={runtimeSnap}
+            loading={runtimeLoading}
+            paused={runtimePaused}
+            diagnosing={runtimeDiagnosing}
+            onRefresh={onRefreshRuntime}
+            onTogglePaused={onToggleRuntimePaused}
+            onRunDiagnostics={onRunRuntimeDiagnostics}
+            onJumpConversation={onJumpConversation}
+            t={t}
+          />
+        )}
       </section>
     );
   }

@@ -1,0 +1,217 @@
+@layer components {
+  /* ── Pulse Cloud / Local Runtime Sub-Tab Switcher ── */
+  .pulse-sub-tabs {
+    @apply grid grid-cols-2 gap-1 p-[3px] rounded-[9px] bg-hud-tab-track min-w-0;
+    border: 1px solid var(--hud-hairline);
+  }
+  .pulse-sub-btn {
+    @apply border border-transparent rounded-[6.5px] bg-transparent text-hud-muted font-hud font-medium py-[5px] px-2 cursor-pointer inline-flex items-center justify-center gap-1.5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap transition-all duration-150;
+    font-size: calc(11px * var(--hud-font-scale, 1));
+  }
+  .pulse-sub-btn:hover {
+    @apply text-hud-fg;
+  }
+  .pulse-sub-btn.is-active {
+    @apply bg-hud-tab-active-bg text-hud-fg font-semibold;
+    border-color: var(--hud-tab-active-border);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
+  /* ── Runtime Inner 3-Tab Bar ── */
+  .rt-inner-tabs {
+    @apply grid grid-cols-3 gap-0.5 p-[2.5px] rounded-[8px] bg-hud-tab-track min-w-0;
+    border: 1px solid var(--hud-hairline);
+  }
+  .rt-inner-btn {
+    @apply border border-transparent rounded-[5.5px] bg-transparent text-hud-muted font-hud font-medium py-[4px] px-1.5 cursor-pointer inline-flex items-center justify-center gap-1 min-w-0 whitespace-nowrap transition-all duration-150;
+    font-size: calc(10.5px * var(--hud-font-scale, 1));
+  }
+  .rt-inner-btn:hover {
+    @apply text-hud-fg;
+  }
+  .rt-inner-btn.is-active {
+    @apply bg-hud-tab-active-bg text-hud-fg font-semibold;
+    border-color: var(--hud-tab-active-border);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
+  /* ── Runtime Memory Stacked Bar ── */
+  .rt-mem-bar {
+    @apply w-full h-[8px] rounded-full overflow-hidden flex gap-[1.5px] bg-hud-fill;
+  }
+  .rt-mem-seg {
+    @apply h-full transition-all duration-300 cursor-pointer;
+    min-width: 3px;
+  }
+
+  .rt-chip {
+    @apply inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md font-hud text-hud-muted bg-hud-fill border border-transparent cursor-pointer transition-colors;
+    font-size: calc(10px * var(--hud-font-scale, 1));
+  }
+  .rt-chip:hover {
+    @apply text-hud-fg;
+    border-color: var(--hud-border);
+  }
+  .rt-chip.is-active {
+    @apply text-hud-fg bg-tint-accent;
+    border-color: var(--tint-accent-border);
+  }
+
+  .rt-row {
+    @apply flex flex-col gap-1 py-1.5 px-2 rounded-lg transition-colors min-w-0;
+    border-bottom: 1px solid var(--hud-hairline);
+  }
+  .rt-row:last-child {
+    border-bottom: 0;
+  }
+  .rt-row-btn {
+    @apply w-full text-left bg-transparent border-0 p-0 cursor-pointer flex items-center justify-between gap-2 min-w-0 text-hud-fg;
+  }
+  .rt-row:hover {
+    background: var(--hud-surface-2);
+  }
+  .rt-row.is-inspected {
+    background: var(--hud-surface-2);
+  }
+
+  /* ── Process Tree Rails & Branch Toggle (16px grid) ── */
+  .rt-tree-prefix {
+    @apply inline-flex items-center shrink-0 self-stretch;
+  }
+  .rt-tree-rail {
+    @apply inline-block w-[16px] self-stretch relative shrink-0;
+  }
+  .rt-tree-rail.is-active::before {
+    content: '';
+    position: absolute;
+    left: 7.5px;
+    top: -7px;
+    bottom: -7px;
+    width: 1px;
+    background: var(--hud-hairline);
+  }
+  .rt-tree-branch {
+    @apply inline-block w-[16px] self-stretch relative shrink-0;
+  }
+  .rt-tree-branch::before {
+    content: '';
+    position: absolute;
+    left: 7.5px;
+    top: -7px;
+    width: 8.5px;
+    height: calc(50% + 7px);
+    border-left: 1px solid var(--hud-hairline);
+    border-bottom: 1px solid var(--hud-hairline);
+    border-bottom-left-radius: 3px;
+  }
+  .rt-tree-branch.is-mid::after {
+    content: '';
+    position: absolute;
+    left: 7.5px;
+    top: 50%;
+    bottom: -7px;
+    width: 1px;
+    background: var(--hud-hairline);
+  }
+  .rt-tree-toggle {
+    @apply inline-flex items-center justify-center w-[16px] h-[16px] rounded-[4px] bg-transparent border-0 p-0 text-hud-muted hover:text-hud-fg hover:bg-hud-fill cursor-pointer shrink-0 transition-colors;
+  }
+  .rt-tree-leaf-slot {
+    @apply inline-block w-[16px] h-[16px] relative shrink-0;
+  }
+  .rt-tree-leaf-slot.has-parent::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 11px;
+    height: 1px;
+    background: var(--hud-hairline);
+  }
+
+  .rt-tag {
+    @apply inline-flex items-center px-1.5 py-[0.5px] rounded-full font-hud-mono font-semibold whitespace-nowrap shrink-0;
+    font-size: calc(9px * var(--hud-font-scale, 1));
+  }
+  .rt-tag.is-ok {
+    @apply text-hud-ok bg-tint-ok;
+    border: 1px solid var(--tint-ok-border);
+  }
+  .rt-tag.is-warn {
+    @apply text-hud-warn bg-tint-warn;
+    border: 1px solid var(--tint-warn-border);
+  }
+  .rt-tag.is-bad {
+    @apply text-hud-bad bg-tint-bad;
+    border: 1px solid var(--tint-bad-border);
+  }
+  .rt-tag.is-accent {
+    @apply text-hud-accent-ink bg-tint-accent;
+    border: 1px solid var(--tint-accent-border);
+  }
+  .rt-tag.is-muted {
+    @apply text-hud-muted bg-hud-fill;
+    border: 1px solid var(--hud-hairline);
+  }
+
+  .rt-search-wrap {
+    @apply flex items-center gap-1.5 px-2 py-[3.5px] rounded-lg bg-hud-surface-2 flex-1 min-w-0;
+    border: 1px solid var(--hud-hairline);
+  }
+  .rt-search-wrap:focus-within {
+    border-color: color-mix(in srgb, var(--hud-accent) 50%, var(--hud-border));
+  }
+  .rt-search-input {
+    @apply bg-transparent border-0 outline-none text-hud-fg font-hud w-full min-w-0 p-0;
+    font-size: calc(10.5px * var(--hud-font-scale, 1));
+  }
+  .rt-search-input::placeholder {
+    @apply text-hud-faint;
+  }
+
+  .rt-chat-chip {
+    @apply inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full font-hud text-hud-accent-ink bg-tint-accent cursor-pointer max-w-[140px] truncate transition-opacity;
+    border: 1px solid var(--tint-accent-border);
+    font-size: calc(9.5px * var(--hud-font-scale, 1));
+  }
+  .rt-chat-chip:hover {
+    opacity: 0.85;
+  }
+
+  /* ── Interactive KPI Cell & Multi-Metric Trend Box ── */
+  .rt-kpi-btn {
+    @apply cursor-pointer transition-colors text-left;
+  }
+  .rt-kpi-btn:hover {
+    background: var(--hud-surface-2);
+  }
+  .rt-kpi-btn.is-active {
+    background: var(--hud-surface-2);
+    box-shadow: inset 0 -2px 0 var(--hud-accent);
+  }
+
+  .rt-trend-box {
+    @apply flex flex-col gap-1.5 p-2 rounded-lg bg-hud-surface-2 min-w-0;
+    border: 1px solid var(--hud-hairline);
+  }
+  .rt-trend-tabs {
+    @apply inline-flex items-center gap-0.5 p-[2px] rounded-md bg-hud-tab-track;
+    border: 1px solid var(--hud-hairline);
+  }
+  .rt-trend-tab {
+    @apply px-1.5 py-[1.5px] rounded text-[9.5px] font-hud cursor-pointer border-0 bg-transparent text-hud-muted transition-colors whitespace-nowrap;
+  }
+  .rt-trend-tab:hover {
+    @apply text-hud-fg;
+  }
+  .rt-trend-tab.is-active {
+    @apply bg-hud-card text-hud-fg font-semibold;
+  }
+
+  /* ── Full Untruncated Command Display ── */
+  .rt-cmd-code {
+    @apply block m-0 font-hud-mono text-[9.5px] leading-[1.45] text-hud-fg-2 bg-hud-card px-2 py-1.5 rounded border border-hud-hairline whitespace-pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}

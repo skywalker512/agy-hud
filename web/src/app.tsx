@@ -173,6 +173,9 @@ export function App() {
         handleSwitchTab('quota');
       } else if (e.key === '4') {
         handleSwitchTab('pulse');
+      } else if (e.key === '5') {
+        store.setPulseSubTab('runtime');
+        handleSwitchTab('pulse');
       } else if (e.key === '/') {
         e.preventDefault();
         if (store.tab !== 'calls') {
@@ -313,6 +316,16 @@ export function App() {
           quotaRefreshing={store.quotaRefreshing}
           quotaRefreshStatus={store.quotaRefreshStatus}
           pulseRefreshing={store.pulseRefreshing}
+          pulseSubTab={store.pulseSubTab}
+          runtimeSnap={store.runtimeSnap}
+          runtimeLoading={store.runtimeLoading}
+          runtimePaused={store.runtimePaused}
+          runtimeDiagnosing={store.runtimeDiagnosing}
+          onSelectPulseSubTab={store.setPulseSubTab}
+          onRefreshRuntime={() => void store.refreshRuntime(true)}
+          onToggleRuntimePaused={store.toggleRuntimePaused}
+          onRunRuntimeDiagnostics={() => void store.runRuntimeDiagnostics()}
+          onJumpConversation={store.openConversationInHost}
           onRefreshQuota={store.refreshQuota}
           onRefreshPulse={store.refreshGeminiPulse}
           onTogglePulse={store.toggleGeminiPulse}
