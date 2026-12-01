@@ -7,6 +7,8 @@
  * - `plugin/install.mjs` (CLI installer / updater / doctor)
  */
 import {
+  chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -825,13 +827,149 @@ export function renameWithRetry(src: string, dst: string, maxAttempts = 5): void
   throw lastErr;
 }
 
+function isRetryableFsError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && RETRYABLE_FS_CODES.has(code);
+}
+
+function normalizeEntryName(name: string): string {
+  return process.platform === 'win32' || process.platform === 'darwin' ? name.toLowerCase() : name;
+}
+
+function filesAreIdentical(srcPath: string, dstPath: string): boolean {
+  try {
+    const srcStat = lstatSync(srcPath);
+    const dstStat = lstatSync(dstPath);
+    if (!srcStat.isFile() || !dstStat.isFile()) return false;
+    if (srcStat.size !== dstStat.size) return false;
+    if (process.platform !== 'win32' && (srcStat.mode & 0o777) !== (dstStat.mode & 0o777)) {
+      return false;
+    }
+    return readFileSync(srcPath).equals(readFileSync(dstPath));
+  } catch {
+    return false;
+  }
+}
+
+function copyFileWithRetry(srcPath: string, dstPath: string, maxAttempts = 5): void {
+  if (filesAreIdentical(srcPath, dstPath)) return;
+  let lastErr: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      copyFileSync(srcPath, dstPath);
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(dstPath, lstatSync(srcPath).mode & 0o777);
+        } catch {
+          /* best-effort mode sync */
+        }
+      }
+      return;
+    } catch (err: any) {
+      lastErr = err;
+      if (err?.code === 'EPERM' && pathExists(dstPath)) {
+        try {
+          chmodSync(dstPath, 0o666);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!isRetryableFsError(err) || attempt === maxAttempts) {
+        throw err;
+      }
+      sleepSync(attempt * 60);
+    }
+  }
+  throw lastErr;
+}
+
+function pruneDirectoryBestEffort(dirPath: string): void {
+  let entries;
+  try {
+    entries = readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = join(dirPath, entry.name);
+    try {
+      removeWithRetry(full);
+    } catch (err) {
+      if (entry.isDirectory() && isRetryableFsError(err)) {
+        pruneDirectoryBestEffort(full);
+        try {
+          removeWithRetry(full, 1);
+        } catch {
+          /* locked directory (e.g. Windows process CWD); contents already pruned */
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+export function syncDirectoryInPlace(srcDir: string, dstDir: string): void {
+  mkdirSync(dstDir, { recursive: true });
+  const srcEntries = readdirSync(srcDir, { withFileTypes: true });
+  const srcNames = new Set(srcEntries.map((e) => normalizeEntryName(e.name)));
+
+  // Phase 1: create or overwrite all files and directories from srcDir into dstDir.
+  for (const entry of srcEntries) {
+    const srcPath = join(srcDir, entry.name);
+    const dstPath = join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      if (pathExists(dstPath) && !lstatSync(dstPath).isDirectory()) {
+        removeWithRetry(dstPath);
+      }
+      syncDirectoryInPlace(srcPath, dstPath);
+    } else if (entry.isSymbolicLink()) {
+      removeWithRetry(dstPath);
+      cpSync(srcPath, dstPath, { verbatimSymlinks: true });
+    } else {
+      if (pathExists(dstPath) && lstatSync(dstPath).isDirectory()) {
+        removeWithRetry(dstPath);
+      }
+      copyFileWithRetry(srcPath, dstPath);
+    }
+  }
+
+  // Phase 2: remove stale entries in dstDir that are no longer present in srcDir.
+  const dstEntries = readdirSync(dstDir, { withFileTypes: true });
+  for (const entry of dstEntries) {
+    if (srcNames.has(normalizeEntryName(entry.name))) continue;
+    const dstPath = join(dstDir, entry.name);
+    try {
+      removeWithRetry(dstPath);
+    } catch (err) {
+      if (entry.isDirectory() && isRetryableFsError(err)) {
+        pruneDirectoryBestEffort(dstPath);
+        try {
+          removeWithRetry(dstPath, 1);
+        } catch {
+          /* locked stale directory (e.g. Windows process CWD); contents already pruned */
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
 export function swapDirectoryAtomically(params: {
   sourcePayloadDir: string;
   targetDir: string;
   tempPrefix?: string;
   beforeSwapHook?: (ctx: { targetDir: string; stagedDir: string; backupDir: string }) => void;
-}): { swapped: boolean; ok: boolean; rolledBack: boolean; error?: string } {
-  const { sourcePayloadDir, targetDir, tempPrefix = `.${PLUGIN_NAME}-update-`, beforeSwapHook } = params;
+  renameImpl?: (src: string, dst: string) => void;
+}): { swapped: boolean; ok: boolean; rolledBack: boolean; inPlace?: boolean; error?: string } {
+  const {
+    sourcePayloadDir,
+    targetDir,
+    tempPrefix = `.${PLUGIN_NAME}-update-`,
+    beforeSwapHook,
+    renameImpl = renameWithRetry,
+  } = params;
   const parent = dirname(targetDir);
   mkdirSync(parent, { recursive: true });
 
@@ -841,6 +979,8 @@ export function swapDirectoryAtomically(params: {
   const existed = pathExists(targetDir);
   const wasSymlink = isSymlinkPath(targetDir);
   let backedUp = false;
+  let inPlaceMode = false;
+  let inPlaceBackedUp = false;
 
   try {
     cpSync(sourcePayloadDir, stagedDir, {
@@ -852,8 +992,21 @@ export function swapDirectoryAtomically(params: {
       if (wasSymlink) {
         removeWithRetry(targetDir);
       } else {
-        renameWithRetry(targetDir, backupDir);
-        backedUp = true;
+        try {
+          renameImpl(targetDir, backupDir);
+          backedUp = true;
+        } catch (renameErr: any) {
+          // On Windows, renaming targetDir fails with EPERM/EBUSY whenever the running
+          // Antigravity sidecar (or another process) holds a CWD/directory handle inside
+          // targetDir. Fall back to a backed-up in-place sync so updates succeed live.
+          if (isRetryableFsError(renameErr) && lstatSync(targetDir).isDirectory()) {
+            inPlaceMode = true;
+            cpSync(targetDir, backupDir, { recursive: true });
+            inPlaceBackedUp = true;
+          } else {
+            throw renameErr;
+          }
+        }
       }
     }
 
@@ -861,11 +1014,23 @@ export function swapDirectoryAtomically(params: {
       beforeSwapHook({ targetDir, stagedDir, backupDir });
     }
 
-    renameWithRetry(stagedDir, targetDir);
+    if (inPlaceMode) {
+      syncDirectoryInPlace(stagedDir, targetDir);
+      return { swapped: true, ok: true, rolledBack: false, inPlace: true };
+    }
+
+    renameImpl(stagedDir, targetDir);
     return { swapped: true, ok: true, rolledBack: false };
   } catch (err: any) {
     let rolledBack = false;
-    if (backedUp && pathExists(backupDir)) {
+    if (inPlaceBackedUp && pathExists(backupDir)) {
+      try {
+        syncDirectoryInPlace(backupDir, targetDir);
+        rolledBack = true;
+      } catch {
+        rolledBack = false;
+      }
+    } else if (backedUp && pathExists(backupDir)) {
       try {
         removeWithRetry(targetDir);
         renameWithRetry(backupDir, targetDir);

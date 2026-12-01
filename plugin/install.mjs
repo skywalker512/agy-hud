@@ -49,6 +49,7 @@ import {
   REQUIRED_UI_FILES,
   SKIP_INSTALL_NAMES,
   swapDirectoryAtomically,
+  syncDirectoryInPlace,
   validatePluginPayload,
 } from './sidecars/hud_panel/lib/release-core.ts';
 
@@ -67,6 +68,7 @@ export {
   readPluginManifest,
   removeWithRetry,
   renameWithRetry,
+  syncDirectoryInPlace,
   validatePluginPayload,
 };
 
@@ -86,15 +88,16 @@ export function isNodeVersionSupported(nodeVersion = process.versions.node) {
   return major > MIN_NODE[0] || (major === MIN_NODE[0] && minor >= MIN_NODE[1]);
 }
 
-export function swapPluginAtomically({ sourcePayloadDir, targetDir, beforeSwapHook }) {
+export function swapPluginAtomically({ sourcePayloadDir, targetDir, beforeSwapHook, renameImpl }) {
   const res = swapDirectoryAtomically({
     sourcePayloadDir,
     targetDir,
     tempPrefix: `.${PLUGIN_NAME}-stage-`,
     beforeSwapHook,
+    renameImpl,
   });
   return res.ok
-    ? { ok: true, rolledBack: false }
+    ? { ok: true, rolledBack: false, inPlace: Boolean(res.inPlace) }
     : { ok: false, rolledBack: res.rolledBack, error: res.error };
 }
 

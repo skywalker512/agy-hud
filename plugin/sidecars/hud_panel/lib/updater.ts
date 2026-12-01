@@ -48,6 +48,7 @@ import {
   renameWithRetry,
   SKIP_INSTALL_NAMES,
   swapDirectoryAtomically,
+  syncDirectoryInPlace,
   validatePluginPayload,
   type FetchLike,
   type ParsedSemver,
@@ -78,6 +79,7 @@ export {
   renameWithRetry,
   SKIP_INSTALL_NAMES,
   swapDirectoryAtomically,
+  syncDirectoryInPlace,
   validatePluginPayload,
 };
 export type { FetchLike, ParsedSemver, PayloadValidationResult };

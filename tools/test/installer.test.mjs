@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
@@ -364,3 +364,50 @@ test('CLI subprocess end-to-end: --install, --doctor --json, --uninstall on isol
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test(
+  'runInstall succeeds on Windows even while a running sidecar process holds a CWD lock inside targetDir',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-hud-win-lock-'));
+    let holder = null;
+    try {
+      const targetDir = join(root, 'agy-hud');
+      const first = runInstall({ targetDir });
+      assert.equal(first.ok, true);
+
+      // Hold a real Windows CWD lock inside sidecars/hud_panel, matching Antigravity's sidecar
+      const sidecarDir = join(targetDir, 'sidecars', 'hud_panel');
+      holder = spawn(process.execPath, ['-e', 'process.stdout.write("LOCKED"); setInterval(() => {}, 1000);'], {
+        cwd: sidecarDir,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      await new Promise((resolveReady, rejectReady) => {
+        const timer = setTimeout(() => rejectReady(new Error('Timed out waiting for lock holder')), 5000);
+        holder.stdout.once('data', () => {
+          clearTimeout(timer);
+          resolveReady();
+        });
+        holder.once('exit', (code) => {
+          clearTimeout(timer);
+          rejectReady(new Error(`Lock holder exited early with code ${code}`));
+        });
+      });
+
+      // Plant a stale file and corrupt plugin.json version to confirm re-install really syncs
+      writeFileSync(join(targetDir, 'stale-win-file.txt'), 'old');
+      writeFileSync(join(targetDir, 'plugin.json'), JSON.stringify({ name: 'agy-hud', version: '0.0.1' }));
+
+      const second = runInstall({ targetDir });
+      assert.equal(second.ok, true, second.message);
+      assert.notEqual(JSON.parse(readFileSync(join(targetDir, 'plugin.json'), 'utf8')).version, '0.0.1');
+      assert.equal(existsSync(join(targetDir, 'stale-win-file.txt')), false);
+    } finally {
+      if (holder && holder.exitCode === null) {
+        holder.kill();
+        await new Promise((r) => holder.once('exit', r));
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

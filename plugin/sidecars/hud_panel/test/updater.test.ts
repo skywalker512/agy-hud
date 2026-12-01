@@ -25,6 +25,7 @@ import {
   isAllowedDownloadUrl,
   parseSemver,
   resetUpdaterStateForTests,
+  swapDirectoryAtomically,
   validatePluginPayload,
 } from '../lib/updater.ts';
 
@@ -672,6 +673,76 @@ test('applySelfUpdate rejects untrusted redirects, invalid payloads, and automat
     assert.equal(validatePluginPayload(pluginDir).valid, true);
   } finally {
     resetUpdaterStateForTests();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('swapDirectoryAtomically falls back to backed-up in-place sync on EPERM directory locks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-hud-inplace-swap-'));
+  try {
+    const targetDir = join(root, 'agy-hud');
+    const sourceV2 = join(root, 'src-v2');
+
+    // Existing v1.3.0 install with a stale file and stale subdirectory
+    mkdirSync(join(targetDir, 'sidecars', 'hud_panel', 'ui'), { recursive: true });
+    mkdirSync(join(targetDir, 'obsolete-dir'), { recursive: true });
+    writeFileSync(join(targetDir, 'plugin.json'), JSON.stringify({ name: 'agy-hud', version: '1.3.0' }));
+    writeFileSync(join(targetDir, 'sidecars', 'hud_panel', 'sidecar.json'), JSON.stringify({ command: 'node' }));
+    writeFileSync(join(targetDir, 'sidecars', 'hud_panel', 'server.ts'), '// v1.3.0');
+    writeFileSync(join(targetDir, 'sidecars', 'hud_panel', 'ui', 'index.html'), '<h1>v1.3.0</h1>');
+    writeFileSync(join(targetDir, 'sidecars', 'hud_panel', 'ui', 'app.js'), 'console.log("1.3.0");');
+    writeFileSync(join(targetDir, 'sidecars', 'hud_panel', 'ui', 'styles.css'), 'body{}');
+    writeFileSync(join(targetDir, 'stale.txt'), 'remove me');
+    writeFileSync(join(targetDir, 'obsolete-dir', 'old.txt'), 'remove me too');
+
+    // New v1.4.0 payload with updated files and a new nested file
+    mkdirSync(join(sourceV2, 'sidecars', 'hud_panel', 'ui'), { recursive: true });
+    mkdirSync(join(sourceV2, 'skills', 'agy-hud'), { recursive: true });
+    writeFileSync(join(sourceV2, 'plugin.json'), JSON.stringify({ name: 'agy-hud', version: '1.4.0' }));
+    writeFileSync(join(sourceV2, 'sidecars', 'hud_panel', 'sidecar.json'), JSON.stringify({ command: 'node' }));
+    writeFileSync(join(sourceV2, 'sidecars', 'hud_panel', 'server.ts'), '// v1.4.0');
+    writeFileSync(join(sourceV2, 'sidecars', 'hud_panel', 'ui', 'index.html'), '<h1>v1.4.0</h1>');
+    writeFileSync(join(sourceV2, 'sidecars', 'hud_panel', 'ui', 'app.js'), 'console.log("1.4.0");');
+    writeFileSync(join(sourceV2, 'sidecars', 'hud_panel', 'ui', 'styles.css'), 'body{color:#fff}');
+    writeFileSync(join(sourceV2, 'skills', 'agy-hud', 'SKILL.md'), '# skill');
+
+    const epermRename = () => {
+      const err: NodeJS.ErrnoException = new Error('EPERM: operation not permitted, rename');
+      err.code = 'EPERM';
+      throw err;
+    };
+
+    // 1. Failure during hook in in-place mode rolls back cleanly
+    const failedSwap = swapDirectoryAtomically({
+      sourcePayloadDir: sourceV2,
+      targetDir,
+      renameImpl: epermRename,
+      beforeSwapHook: () => {
+        writeFileSync(join(targetDir, 'plugin.json'), JSON.stringify({ name: 'agy-hud', version: 'corrupt' }));
+        throw new Error('Simulated mid-swap failure');
+      },
+    });
+    assert.equal(failedSwap.ok, false);
+    assert.equal(failedSwap.rolledBack, true);
+    assert.equal(JSON.parse(readFileSync(join(targetDir, 'plugin.json'), 'utf8')).version, '1.3.0');
+    assert.equal(existsSync(join(targetDir, 'stale.txt')), true);
+
+    // 2. Successful in-place fallback updates files, adds new dirs, and prunes stale entries
+    const okSwap = swapDirectoryAtomically({
+      sourcePayloadDir: sourceV2,
+      targetDir,
+      renameImpl: epermRename,
+    });
+    assert.equal(okSwap.ok, true);
+    assert.equal(okSwap.swapped, true);
+    assert.equal(okSwap.inPlace, true);
+    assert.equal(JSON.parse(readFileSync(join(targetDir, 'plugin.json'), 'utf8')).version, '1.4.0');
+    assert.equal(readFileSync(join(targetDir, 'sidecars', 'hud_panel', 'server.ts'), 'utf8'), '// v1.4.0');
+    assert.equal(readFileSync(join(targetDir, 'skills', 'agy-hud', 'SKILL.md'), 'utf8'), '# skill');
+    assert.equal(existsSync(join(targetDir, 'stale.txt')), false);
+    assert.equal(existsSync(join(targetDir, 'obsolete-dir')), false);
+    assert.equal(validatePluginPayload(targetDir).valid, true);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
