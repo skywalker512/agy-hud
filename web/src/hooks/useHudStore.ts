@@ -11,8 +11,11 @@ import {
 import type {
   CallDetailPayload,
   CallDetailResponse,
+  CallsScope,
   ChartMetric,
   ConvMode,
+  GlobalCallsReport,
+  GlobalCallsWindow,
   HudTab,
   Lang,
   NetworkDiagnosticsReport,
@@ -135,6 +138,15 @@ export interface HudStore {
   toggleGeminiPulse: (enabled: boolean) => Promise<void>;
   pulseSubTab: PulseSubTab;
   setPulseSubTab: (next: PulseSubTab) => void;
+  callsScope: CallsScope;
+  setCallsScope: (next: CallsScope) => void;
+  globalCallsWindow: GlobalCallsWindow;
+  setGlobalCallsWindow: (next: GlobalCallsWindow) => void;
+  globalCallsFamily: string;
+  setGlobalCallsFamily: (next: string) => void;
+  globalCallsSnap: GlobalCallsReport | null;
+  globalCallsLoading: boolean;
+  refreshGlobalCalls: (forceSync?: boolean) => Promise<void>;
   runtimeSnap: RuntimeSnapshot | null;
   runtimeLoading: boolean;
   runtimePaused: boolean;
@@ -206,6 +218,20 @@ export function useHudStore(): HudStore {
   const [pulseSubTab, setPulseSubTabState] = useState<PulseSubTab>(() =>
     readStorage('agy_hud_pulse_sub', ['cloud', 'runtime'] as const, 'cloud'),
   );
+  const [callsScope, setCallsScopeState] = useState<CallsScope>(() =>
+    readStorage('agy_hud_calls_scope', ['session', 'global'] as const, 'session'),
+  );
+  const [globalCallsWindow, setGlobalCallsWindowState] = useState<GlobalCallsWindow>(() =>
+    readStorage('agy_hud_global_calls_win', ['24h', '7d', '30d'] as const, '7d'),
+  );
+  const [globalCallsFamily, setGlobalCallsFamilyState] = useState<string>('all');
+  const [globalCallsSnap, setGlobalCallsSnap] = useState<GlobalCallsReport | null>(null);
+  const [globalCallsLoading, setGlobalCallsLoading] = useState<boolean>(false);
+  const globalCallsSeqRef = useRef<number>(0);
+  const globalCallsWinRef = useRef<GlobalCallsWindow>(globalCallsWindow);
+  globalCallsWinRef.current = globalCallsWindow;
+  const globalCallsFamRef = useRef<string>(globalCallsFamily);
+  globalCallsFamRef.current = globalCallsFamily;
   const [runtimeSnap, setRuntimeSnap] = useState<RuntimeSnapshot | null>(null);
   const [runtimeLoading, setRuntimeLoading] = useState<boolean>(false);
   const [runtimePaused, setRuntimePaused] = useState<boolean>(false);
@@ -920,6 +946,57 @@ export function useHudStore(): HudStore {
     }
   }, []);
 
+  const setCallsScope = useCallback((next: CallsScope) => {
+    setCallsScopeState(next);
+    try {
+      localStorage.setItem('agy_hud_calls_scope', next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const setGlobalCallsWindow = useCallback((next: GlobalCallsWindow) => {
+    globalCallsWinRef.current = next;
+    setGlobalCallsWindowState(next);
+    try {
+      localStorage.setItem('agy_hud_global_calls_win', next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const setGlobalCallsFamily = useCallback((next: string) => {
+    const clean = next && next !== 'all' ? next : 'all';
+    globalCallsFamRef.current = clean;
+    setGlobalCallsFamilyState(clean);
+  }, []);
+
+  const refreshGlobalCalls = useCallback(async (forceSync = false) => {
+    const seq = ++globalCallsSeqRef.current;
+    setGlobalCallsLoading(true);
+    try {
+      const fetcher = getSidecarFetch();
+      const params = new URLSearchParams();
+      params.set('window', globalCallsWinRef.current);
+      if (globalCallsFamRef.current && globalCallsFamRef.current !== 'all') {
+        params.set('family', globalCallsFamRef.current);
+      }
+      if (forceSync) params.set('sync', '1');
+      const res = await fetcher(`/api/global-calls?${params.toString()}`, { method: 'GET' });
+      if (!res.ok) return;
+      const json = (await res.json()) as GlobalCallsReport;
+      if (!unmountedRef.current && seq === globalCallsSeqRef.current) {
+        setGlobalCallsSnap(json);
+      }
+    } catch {
+      /* ignore transient sidecar read errors */
+    } finally {
+      if (!unmountedRef.current && seq === globalCallsSeqRef.current) {
+        setGlobalCallsLoading(false);
+      }
+    }
+  }, []);
+
   const refreshRuntime = useCallback(async (force = false) => {
     if (runtimeInFlightRef.current) return;
     runtimeInFlightRef.current = true;
@@ -979,6 +1056,24 @@ export function useHudStore(): HudStore {
     }
   }, []);
 
+  // Strictly lazy global calls polling: ONLY runs while Calls -> Global is visible.
+  const historyTotalCalls = snap?.accountHistory?.totalCalls || 0;
+  const globalIndexing = Boolean(globalCallsSnap?.indexing);
+  useEffect(() => {
+    if (tab !== 'calls' || callsScope !== 'global') return;
+    void refreshGlobalCalls(false);
+  }, [tab, callsScope, globalCallsWindow, globalCallsFamily, historyTotalCalls, refreshGlobalCalls]);
+
+  useEffect(() => {
+    if (tab !== 'calls' || callsScope !== 'global') return;
+    const intervalMs = globalIndexing ? 900 : 15_000;
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshGlobalCalls(false);
+    }, intervalMs);
+    return () => clearInterval(id);
+  }, [tab, callsScope, globalIndexing, refreshGlobalCalls]);
+
   // Strictly lazy runtime polling: ONLY runs while Pulse -> Local Runtime is visible & unpaused.
   useEffect(() => {
     if (tab !== 'pulse' || pulseSubTab !== 'runtime') return;
@@ -1032,6 +1127,15 @@ export function useHudStore(): HudStore {
     toggleGeminiPulse,
     pulseSubTab,
     setPulseSubTab,
+    callsScope,
+    setCallsScope,
+    globalCallsWindow,
+    setGlobalCallsWindow,
+    globalCallsFamily,
+    setGlobalCallsFamily,
+    globalCallsSnap,
+    globalCallsLoading,
+    refreshGlobalCalls,
     runtimeSnap,
     runtimeLoading,
     runtimePaused,

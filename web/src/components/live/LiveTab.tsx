@@ -89,7 +89,7 @@ function buildModelMix(invocations: Invocation[]): ModelMixRow[] {
       quotaPct5h: 0,
     };
     cur.calls += 1;
-    if (!r.isBuffered && r.genSec > 0) {
+    if (!r.isBuffered && !r.isSafetyBlocked && r.genSec > 0) {
       cur.sustTok += r.outputTokens;
       cur.sustSec += r.genSec;
     }

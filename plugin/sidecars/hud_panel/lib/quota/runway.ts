@@ -15,6 +15,9 @@ const HIST_EWMA_HALF_LIFE_7D_DAYS = 14.0;
 const REMOTE_ACTIVITY_LOOKBACK_MS = 14 * 86_400_000;
 const RUNWAY_SHRINKAGE_TAU_7D_HR = 24.0;
 const RUNWAY_SHRINKAGE_TAU_5H_HR = 1.0;
+const CIRCADIAN_MIN_DAYS = 2;
+const CIRCADIAN_DIRICHLET_PRIOR_DAYS = 2.0;
+const CIRCADIAN_MIN_BURN_PCT = 0.5;
 const TOKEN_CAP_7D_MIN_CALLS = 5;
 const TOKEN_CAP_7D_MIN_TOKENS = 50_000;
 
@@ -69,6 +72,173 @@ function computeAccountActiveHoursPerDay(ps: QuotaPoolState | undefined, startMs
   return Number((sumDailyHours / hoursByDay.size).toFixed(2));
 }
 
+function buildCircadianProfile({
+  ps,
+  histCalls,
+  nowMs,
+  callPct,
+  allowLocalFallback,
+}: {
+  ps: QuotaPoolState | undefined;
+  histCalls: any[];
+  nowMs: number;
+  callPct: (c: any) => number;
+  allowLocalFallback: boolean;
+}): number[] | null {
+  const minTs = nowMs - HIST_LOOKBACK_DAYS * 86_400_000;
+  const gamma = ps?.fit?.gamma || ps?.gamma || 4.0;
+
+  const finalize = (hourly: number[], daysCount: number, minMass: number): number[] | null => {
+    const total = hourly.reduce((acc, v) => acc + v, 0);
+    if (daysCount < CIRCADIAN_MIN_DAYS || !(total >= minMass)) return null;
+    // Dirichlet-smoothed 24h intensity phi(h) with sum(phi) === 24 (mean 1.0 / hr).
+    const empWeight = daysCount / (daysCount + CIRCADIAN_DIRICHLET_PRIOR_DAYS);
+    const phi = new Array<number>(24);
+    for (let h = 0; h < 24; h++) {
+      const emp = (hourly[h] / total) * 24;
+      phi[h] = empWeight * emp + (1 - empWeight) * 1.0;
+    }
+    return phi;
+  };
+
+  // 1) Prefer account-wide burnLog intervals (<= 2h so offline/sleep gaps never smear into sleep hours).
+  const burnLog = ps?.burnLog;
+  if (Array.isArray(burnLog) && burnLog.length > 0) {
+    const hourly = new Array<number>(24).fill(0);
+    const days = new Set<string>();
+    for (const e of burnLog) {
+      if (!(e?.t1 > e?.t0) || e.t1 > nowMs || e.t1 < minTs) continue;
+      if (e.t1 - e.t0 > 2 * 3_600_000) continue;
+      const du = typeof e.du7 === 'number' && e.du7 > 0
+        ? e.du7
+        : (e.du5 > 0 && gamma > 0 ? e.du5 / gamma : 0);
+      if (!(du > 0)) continue;
+      const mid = Math.floor((e.t0 + e.t1) / 2);
+      const d = new Date(mid);
+      hourly[d.getHours()] += du;
+      const dk = localDayKey(mid);
+      if (dk) days.add(dk);
+    }
+    const acctPhi = finalize(hourly, days.size, CIRCADIAN_MIN_BURN_PCT);
+    if (acctPhi) return acctPhi;
+  }
+
+  // 2) Fall back to local call timestamps only on single-device accounts.
+  if (!allowLocalFallback || !Array.isArray(histCalls) || !histCalls.length) return null;
+  const hourly = new Array<number>(24).fill(0);
+  const days = new Set<string>();
+  for (const c of histCalls) {
+    if (!(c?.ts > 0) || c.ts > nowMs || c.ts < minTs) continue;
+    const pct = callPct(c);
+    if (!(pct > 0)) continue;
+    const d = new Date(c.ts);
+    hourly[d.getHours()] += pct;
+    const dk = localDayKey(c.ts);
+    if (dk) days.add(dk);
+  }
+  return finalize(hourly, days.size, CIRCADIAN_MIN_BURN_PCT);
+}
+
+/**
+ * Exact integral of piecewise-constant 24h intensity phi(h) over [t0, t1] in effective hours.
+ * Since sum(phi) === 24, every full 24h calendar day contributes exactly 24 effective hours.
+ */
+function integrateCircadianHours(t0: number, t1: number, phi: number[] | null): number {
+  if (!(t1 > t0)) return 0;
+  if (!phi) return (t1 - t0) / 3_600_000;
+  const fullDays = Math.floor((t1 - t0) / 86_400_000);
+  let effHr = fullDays * 24;
+  let cur = t0 + fullDays * 86_400_000;
+  let guard = 0;
+  while (cur < t1 && guard++ < 30) {
+    const d = new Date(cur);
+    const h = d.getHours();
+    const nextHour = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h + 1, 0, 0, 0).getTime();
+    const segEnd = Math.min(t1, nextHour > cur ? nextHour : cur + 3_600_000);
+    effHr += ((segEnd - cur) / 3_600_000) * phi[h];
+    cur = segEnd;
+  }
+  return effHr;
+}
+
+/**
+ * Inverse of integrateCircadianHours: find wall-clock timestamp t >= startMs such that
+ * integrateCircadianHours(startMs, t, phi) === targetEffHr.
+ */
+function advanceCircadianHours(startMs: number, targetEffHr: number, phi: number[] | null): number {
+  if (!(targetEffHr > 0)) return startMs;
+  if (!phi) return Math.round(startMs + targetEffHr * 3_600_000);
+  const fullDays = Math.floor(targetEffHr / 24);
+  let remEff = targetEffHr - fullDays * 24;
+  let cur = startMs + fullDays * 86_400_000;
+  let guard = 0;
+  while (remEff > 1e-6 && guard++ < 48) {
+    const d = new Date(cur);
+    const h = d.getHours();
+    const nextHour = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h + 1, 0, 0, 0).getTime();
+    const segEnd = nextHour > cur ? nextHour : cur + 3_600_000;
+    const segWallHr = (segEnd - cur) / 3_600_000;
+    const rate = Math.max(1e-6, phi[h]);
+    const segEff = segWallHr * rate;
+    if (remEff <= segEff + 1e-9) {
+      return Math.round(cur + (remEff / rate) * 3_600_000);
+    }
+    remEff -= segEff;
+    cur = segEnd;
+  }
+  return Math.round(cur + remEff * 3_600_000);
+}
+
+function computeDailyBurnFallbackPace(ps: QuotaPoolState | undefined, startMs: number): HistoricalPace | null {
+  const daily = ps?.dailyBurn;
+  if (!daily || typeof daily !== 'object') return null;
+  const startDayKey = localDayKey(startMs);
+  const minDayKey = localDayKey(startMs - HIST_LOOKBACK_DAYS * 86_400_000);
+  if (!startDayKey || !minDayKey) return null;
+  const gamma = ps?.fit?.gamma || ps?.gamma || 0;
+
+  const priorDays: Array<{ dk: string; dayMs: number; pct7d: number }> = [];
+  for (const [dk, entry] of Object.entries(daily)) {
+    if (!entry || dk >= startDayKey || dk < minDayKey) continue;
+    const pct7 = entry.pct7d > 0 ? entry.pct7d : (entry.pct5h > 0 && gamma > 0 ? entry.pct5h / gamma : 0);
+    if (!(pct7 > 0)) continue;
+    const [y, m, d] = dk.split('-').map(Number);
+    const dayMs = new Date(y, m - 1, d, 0, 0, 0).getTime();
+    if (!Number.isFinite(dayMs)) continue;
+    priorDays.push({ dk, dayMs, pct7d: pct7 });
+  }
+  if (priorDays.length < HIST_MIN_ACTIVE_DAYS) return null;
+  priorDays.sort((a, b) => a.dayMs - b.dayMs);
+
+  const [sy, sm, sd] = startDayKey.split('-').map(Number);
+  const startDayMs = new Date(sy, sm - 1, sd, 0, 0, 0).getTime();
+  const earliestDayMs = priorDays[0].dayMs;
+  const byDay = new Map(priorDays.map((d) => [d.dk, d.pct7d]));
+  let weightedPct = 0;
+  let weightedDays = 0;
+  let cursorMs = earliestDayMs;
+  let guard = 0;
+  while (cursorMs < startDayMs && guard++ < HIST_LOOKBACK_DAYS + 2) {
+    const dk = localDayKey(cursorMs);
+    const ageDays = Math.max(0, (startDayMs - cursorMs) / 86_400_000 - 0.5);
+    const decay = Math.pow(0.5, ageDays / HIST_EWMA_HALF_LIFE_7D_DAYS);
+    weightedPct += decay * (byDay.get(dk) || 0);
+    weightedDays += decay;
+    const nextD = new Date(cursorMs);
+    cursorMs = new Date(nextD.getFullYear(), nextD.getMonth(), nextD.getDate() + 1, 0, 0, 0).getTime();
+  }
+  if (!(weightedDays >= HIST_MIN_ACTIVE_DAYS) || !(weightedPct > 0)) return null;
+  const histRatePerHr = (weightedPct / weightedDays) / 24;
+  if (!Number.isFinite(histRatePerHr) || !(histRatePerHr > 0.005)) return null;
+  return {
+    histRatePerHr,
+    activeHoursPerDay: computeAccountActiveHoursPerDay(ps, startMs),
+    activeDays: priorDays.length,
+    activeHours: Math.round(weightedDays * 24),
+    source: 'account',
+  };
+}
+
 function computeAccountHistoricalPace({
   ps,
   spanKey,
@@ -85,37 +255,43 @@ function computeAccountHistoricalPace({
 
   if (spanKey === '7d') {
     const peaks = ps.winPeaks7d;
-    if (!Array.isArray(peaks) || !peaks.length) return null;
-    let weightedPct = 0;
-    let weightedHr = 0;
-    let totalCoveredHr = 0;
-    let windowCount = 0;
-    for (const p of peaks) {
-      if (!(p?.resetAtMs > 0) || !(p.maxUsedPct > 0)) continue;
-      if (Math.abs(p.resetAtMs - resetAtMs) <= 60_000) continue;
-      if (p.resetAtMs > startMs + 60_000 || p.resetAtMs < lookbackStartMs) continue;
-      const wStart = p.resetAtMs - 7 * 24 * 3_600_000;
-      const endObs = p.maxUsedPct >= 99.5 && p.peakReachedAtMs ? p.peakReachedAtMs : p.lastSeenMs;
-      const coveredHr = Math.min(168, Math.max(1, (endObs - wStart) / 3_600_000));
-      const ageDays = Math.max(0, (startMs - p.resetAtMs) / 86_400_000);
-      const decay = Math.pow(0.5, ageDays / HIST_EWMA_HALF_LIFE_7D_DAYS);
-      weightedPct += decay * p.maxUsedPct;
-      weightedHr += decay * coveredHr;
-      totalCoveredHr += coveredHr;
-      windowCount++;
+    if (Array.isArray(peaks) && peaks.length > 0) {
+      let weightedPct = 0;
+      let weightedHr = 0;
+      let totalCoveredHr = 0;
+      let windowCount = 0;
+      for (const p of peaks) {
+        if (!(p?.resetAtMs > 0) || !(p.maxUsedPct > 0)) continue;
+        if (Math.abs(p.resetAtMs - resetAtMs) <= 60_000) continue;
+        const wStart = p.resetAtMs - 7 * 24 * 3_600_000;
+        // Support early_window_shift: a prior window may have an original planned resetAtMs > startMs,
+        // so identify strictly prior windows by planned reset < current reset and window start < current start.
+        if (p.resetAtMs >= resetAtMs - 60_000 || wStart >= startMs - 60_000) continue;
+        const endObs = p.maxUsedPct >= 99.5 && p.peakReachedAtMs ? p.peakReachedAtMs : p.lastSeenMs;
+        const refEndMs = Math.min(p.resetAtMs, endObs);
+        if (refEndMs < lookbackStartMs) continue;
+        const coveredHr = Math.min(168, Math.max(1, (endObs - wStart) / 3_600_000));
+        const ageDays = Math.max(0, (startMs - refEndMs) / 86_400_000);
+        const decay = Math.pow(0.5, ageDays / HIST_EWMA_HALF_LIFE_7D_DAYS);
+        weightedPct += decay * p.maxUsedPct;
+        weightedHr += decay * coveredHr;
+        totalCoveredHr += coveredHr;
+        windowCount++;
+      }
+      if (windowCount >= 1 && totalCoveredHr >= ACCOUNT_HIST_MIN_7D_COVERED_HR && weightedPct > 0 && weightedHr > 0) {
+        const histRatePerHr = weightedPct / weightedHr;
+        if (Number.isFinite(histRatePerHr) && histRatePerHr > 0.005) {
+          return {
+            histRatePerHr,
+            activeHoursPerDay: computeAccountActiveHoursPerDay(ps, startMs),
+            activeDays: Math.max(1, Math.round(totalCoveredHr / 24)),
+            activeHours: Math.round(totalCoveredHr),
+            source: 'account',
+          };
+        }
+      }
     }
-    if (windowCount < 1 || totalCoveredHr < ACCOUNT_HIST_MIN_7D_COVERED_HR || !(weightedPct > 0) || !(weightedHr > 0)) {
-      return null;
-    }
-    const histRatePerHr = weightedPct / weightedHr;
-    if (!Number.isFinite(histRatePerHr) || !(histRatePerHr > 0.005)) return null;
-    return {
-      histRatePerHr,
-      activeHoursPerDay: computeAccountActiveHoursPerDay(ps, startMs),
-      activeDays: Math.max(1, Math.round(totalCoveredHr / 24)),
-      activeHours: Math.round(totalCoveredHr),
-      source: 'account',
-    };
+    return computeDailyBurnFallbackPace(ps, startMs);
   }
 
   const peaks = ps.winPeaks5h;
@@ -127,13 +303,15 @@ function computeAccountHistoricalPace({
   for (const p of peaks) {
     if (!(p?.resetAtMs > 0) || !(p.maxUsedPct > 0)) continue;
     if (Math.abs(p.resetAtMs - resetAtMs) <= 60_000) continue;
-    if (p.resetAtMs > startMs + 60_000 || p.resetAtMs < lookbackStartMs) continue;
     const wStart = p.resetAtMs - 5 * 3_600_000;
+    if (p.resetAtMs >= resetAtMs - 60_000 || wStart >= startMs - 60_000) continue;
     const rawElapsedMs = p.lastSeenMs - wStart;
     if (rawElapsedMs < 15 * 60_000 && p.maxUsedPct < 1.0) continue;
     const endObs = p.maxUsedPct >= 99.5 && p.peakReachedAtMs ? p.peakReachedAtMs : p.lastSeenMs;
+    const refEndMs = Math.min(p.resetAtMs, endObs);
+    if (refEndMs < lookbackStartMs) continue;
     const coveredHr = Math.min(5, Math.max(0.5, (endObs - wStart) / 3_600_000));
-    const ageDays = Math.max(0, (startMs - p.resetAtMs) / 86_400_000);
+    const ageDays = Math.max(0, (startMs - refEndMs) / 86_400_000);
     const decay = Math.pow(0.5, ageDays / HIST_EWMA_HALF_LIFE_5H_DAYS);
     weightedPct += decay * p.maxUsedPct;
     weightedHr += decay * coveredHr;
@@ -334,13 +512,8 @@ export function computeWindowRunway({
   if (effectiveUsedPct < minUsedForRunway) return null;
 
   const elapsedHr = Math.max(1 / 60, (nowMs - startMs) / 3_600_000);
-  const minAvgHr = w.spanKey === '7d' ? 4.0 : 0.25;
-  const avgRatePerHr = effectiveUsedPct / Math.max(minAvgHr, elapsedHr);
-
   const lookbackMs = w.spanKey === '7d' ? 24 * 3_600_000 : 45 * 60_000;
-  const minRecentHr = w.spanKey === '7d' ? 6.0 : 0.25;
   const tRecent0 = Math.max(startMs, nowMs - lookbackMs);
-  const recentSpanHr = Math.max(minRecentHr, (nowMs - tRecent0) / 3_600_000);
   const recentLocalPct = sumCallsPct(callsInNow.filter((c) => c.ts >= tRecent0 && c.ts <= nowMs));
 
   let recentObsPct = 0;
@@ -390,13 +563,6 @@ export function computeWindowRunway({
     }
   }
 
-  const recentBurnPct = Math.min(effectiveUsedPct, Math.max(recentLocalPct, recentObsPct));
-  const recentRatePerHr = recentBurnPct / recentSpanHr;
-  const isRecentActive = recentBurnPct >= (w.spanKey === '7d' ? 0.15 : 0.05);
-  const curRate = isRecentActive
-    ? (0.6 * recentRatePerHr + 0.4 * avgRatePerHr)
-    : avgRatePerHr;
-
   const hasRemoteActivity = remoteUSD > 0
     || burnLog.some((e) => (
       e.remoteOnly === true
@@ -406,6 +572,7 @@ export function computeWindowRunway({
   const localWindowPct = sumCallsPct(callsInNow);
   const isProvisionalLocalInflated = !hasTrustedPoolFit(ps?.fit, 2)
     && localWindowPct > Math.max(effectiveUsedPct * 1.35, effectiveUsedPct + 1.0);
+  const allowLocalFallback = !hasRemoteActivity && !isProvisionalLocalInflated;
 
   const histPace = computeHistoricalPace({
     ps,
@@ -414,8 +581,39 @@ export function computeWindowRunway({
     startMs,
     resetAtMs: w.resetAtMs,
     callPct,
-    allowLocalFallback: !hasRemoteActivity && !isProvisionalLocalInflated,
+    allowLocalFallback,
   });
+
+  // For 7d windows, model diurnal (24h) intensity via NHPP effective-hour integration so active
+  // afternoon/evening hours are not extrapolated as 24/7 continuous burn across sleep hours.
+  const circadianPhi = w.spanKey === '7d'
+    ? buildCircadianProfile({
+        ps,
+        histCalls,
+        nowMs,
+        callPct,
+        allowLocalFallback: allowLocalFallback && histPace?.source !== 'account',
+      })
+    : null;
+
+  const minAvgHr = w.spanKey === '7d' ? 12.0 : 0.25;
+  const minRecentHr = w.spanKey === '7d' ? 12.0 : 0.25;
+  const effElapsedHr = w.spanKey === '7d' ? integrateCircadianHours(startMs, nowMs, circadianPhi) : elapsedHr;
+  const effRecentHr = w.spanKey === '7d'
+    ? integrateCircadianHours(tRecent0, nowMs, circadianPhi)
+    : (nowMs - tRecent0) / 3_600_000;
+  const avgRatePerHr = effectiveUsedPct / Math.max(minAvgHr, effElapsedHr);
+  const recentSpanHr = Math.max(minRecentHr, effRecentHr);
+
+  const recentBurnPct = Math.min(effectiveUsedPct, Math.max(recentLocalPct, recentObsPct));
+  const recentRatePerHr = recentBurnPct / recentSpanHr;
+  const isRecentActive = recentBurnPct >= (w.spanKey === '7d' ? 0.15 : 0.05);
+  // 5h is intra-session (60/40 reactive); 7d spans a week so anchor 70% on cumulative window pace
+  // to avoid single-day busy/quiet whipsaws.
+  const recentWeight = w.spanKey === '7d' ? 0.3 : 0.6;
+  const curRate = isRecentActive
+    ? (recentWeight * recentRatePerHr + (1 - recentWeight) * avgRatePerHr)
+    : avgRatePerHr;
 
   let burnPctPerHour = curRate;
   let habitBlended = false;
@@ -430,12 +628,16 @@ export function computeWindowRunway({
 
   if (!(burnPctPerHour > 0.005)) return null;
 
-  const hoursToExhaust = remainingPct / burnPctPerHour;
-  const exhaustInSec = Math.max(1, Math.round(hoursToExhaust * 3600));
-  const exhaustAtMs = Math.round(nowMs + hoursToExhaust * 3_600_000);
-  const remToResetHr = remToResetMs / 3_600_000;
+  const effHoursToExhaust = remainingPct / burnPctPerHour;
+  const exhaustAtMs = w.spanKey === '7d'
+    ? advanceCircadianHours(nowMs, effHoursToExhaust, circadianPhi)
+    : Math.round(nowMs + effHoursToExhaust * 3_600_000);
+  const exhaustInSec = Math.max(1, Math.round((exhaustAtMs - nowMs) / 1000));
+  const effRemToResetHr = w.spanKey === '7d'
+    ? integrateCircadianHours(nowMs, w.resetAtMs, circadianPhi)
+    : remToResetMs / 3_600_000;
   const willExhaustBeforeReset = exhaustAtMs < w.resetAtMs;
-  const projectedRemAtResetPct = Math.max(0, Math.min(100, remainingPct - burnPctPerHour * remToResetHr));
+  const projectedRemAtResetPct = Math.max(0, Math.min(100, remainingPct - burnPctPerHour * effRemToResetHr));
 
   return {
     status: willExhaustBeforeReset ? 'warning' : 'safe',

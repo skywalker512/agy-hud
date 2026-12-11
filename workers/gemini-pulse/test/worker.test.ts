@@ -26,12 +26,55 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
   assert.equal(putCount, 0);
   assert.deepEqual(skipped.models, []);
 
-  // 2) Valid fetch writes snapshot and populates 5m intraday + 7d series + Vercel dual-source + routes
+  // 2) Valid fetch writes snapshot and populates 5m intraday + 7d series + Vercel dual-source/7d + routes
   let comparisonFetches = 0;
   let vercelFetches = 0;
+  let vercel7dFetches = 0;
   const okFetch = (async (url: string) => {
     if (url.includes('status.cloud.google.com')) {
       return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.includes('vercel.com/api/ai/gateway-model-metrics/history')) {
+      vercel7dFetches += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          window: '1w',
+          granularity: 'daily',
+          results: [
+            {
+              model: 'google/gemini-4-neon',
+              provider: 'vertex',
+              buckets: [
+                { timestamp: '2026-11-23 00:00:00', latency: { p50: 3600 } },
+                { timestamp: '2026-11-24 00:00:00', latency: { p50: 3800 } },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+    if (url.includes('vercel.com/api/ai/gateway-model-uptime/history')) {
+      vercel7dFetches += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          window: '1w',
+          granularity: 'hourly',
+          results: [
+            {
+              model: 'google/gemini-4-neon',
+              provider: 'vertex',
+              buckets: [
+                { timestamp: '2026-11-23 00:00:00', uptime: 99.8 },
+                { timestamp: '2026-11-24 00:00:00', uptime: 99.9 },
+              ],
+            },
+          ],
+        }),
+      };
     }
     if (url.includes('ai-gateway.vercel.sh')) {
       vercelFetches += 1;
@@ -97,16 +140,25 @@ test('Worker collectAndStore skips KV put on empty OpenRouter responses and reus
   assert.equal((snap1.models as any[]).length, 5);
   assert.equal(comparisonFetches, 25); // 5 models × 5 comparison endpoints
   assert.equal(vercelFetches, 5); // 5 models × 1 Vercel endpoint call
+  assert.equal(vercel7dFetches, 2); // 2 batched calls (metrics daily + uptime hourly) across all 5 models
   assert.equal((snap1.models as any[])[0].sources.vercel.p50TtftSec, 3.8);
   assert.equal((snap1.models as any[])[0].sources.vercel.p50Tps, 125);
   assert.equal((snap1.models as any[])[0].routes.length, 1);
   assert.equal((snap1.models as any[])[0].series.intraday30m[0].vercelTtftSec, 3.8);
+  assert.equal((snap1.models as any[])[0].series.intraday30m[0].vercelUptime15mPct, 99.8);
+  assert.equal((snap1.models as any[])[0].series.intraday30m[0].vercelUptime1hPct, 99.9);
+  assert.equal((snap1.models as any[])[0].series.vercelTtft7d.length, 2);
+  assert.equal((snap1.models as any[])[0].series.vercelTtft7d[1].value, 3.8);
+  assert.equal((snap1.models as any[])[0].series.vercelUptime7d.length, 2);
+  assert.equal((snap1.models as any[])[0].series.vercelUptime7d[1].value, 99.9);
 
-  // 3) Tick 5m later reuses 7d series (0 comparison fetches) and appends second 5m intraday point
+  // 3) Tick 5m later reuses 7d series (0 comparison or Vercel 7d fetches) and appends second 5m intraday point
   const snap2 = await collectAndStore(fakeEnv, { fetchImpl: okFetch, nowMs: t1 + 5 * 60_000 });
   assert.equal(putCount, 2);
   assert.equal(comparisonFetches, 25); // reused!
+  assert.equal(vercel7dFetches, 2); // reused!
   assert.equal((snap2.models as any[])[0].series.intraday30m.length, 2);
+  assert.equal((snap2.models as any[])[0].series.vercelTtft7d.length, 2);
 
   // 4) Subsequent blocked tick preserves existing KV snapshot without overwriting
   const snap3 = await collectAndStore(fakeEnv, { fetchImpl: blockedFetch, nowMs: t1 + 10 * 60_000 });

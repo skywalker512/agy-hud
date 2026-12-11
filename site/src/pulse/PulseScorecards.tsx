@@ -43,7 +43,7 @@ export function PulseModelSelector({
           {isZh ? '模型切换 · 双源对比' : 'Models · Dual Source'}
         </span>
         <span class="font-mono text-[10.5px] text-[var(--faint)]">
-          {orTag} · Vercel 1h
+          {orTag} · Vercel 1h/15m
         </span>
       </div>
 
@@ -71,7 +71,7 @@ export function PulseModelSelector({
             aria-pressed={isSel}
             onClick={() => onToggleModel(m.family)}
             onDblClick={() => onSoloModel(m.family)}
-            title={isZh ? '单击切换曲线显示；双击独显并叠加 Vercel 1h' : 'Click to toggle on chart; double-click to solo with Vercel 1h'}
+            title={isZh ? '单击切换曲线显示；双击独显并叠加 Vercel 旁证' : 'Click to toggle on chart; double-click to solo with Vercel overlay'}
             class={`flex cursor-pointer flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition-all ${
               isSel
                 ? 'bg-[var(--surface-2)]/75 shadow-xs'
@@ -109,15 +109,15 @@ export function PulseModelSelector({
               </span>
             </div>
 
-            {/* Vercel AI Gateway 1h side-by-side (TTFT + Uptime; TPS omitted as different definition) */}
-            {vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null) && (
+            {/* Vercel AI Gateway side-by-side (1h hourly TTFT bucket + 15m rolling uptime; TPS omitted as different definition) */}
+            {vercel && (vercel.p50TtftSec !== null || (vercel.uptime15mPct ?? vercel.uptime1hPct) !== null) && (
               <div class="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
-                <span class="text-[10px] text-[var(--faint)]">Vercel 1h</span>
+                <span class="text-[10px] text-[var(--faint)]">{isZh ? 'Vercel 1h桶' : 'Vercel 1h'}</span>
                 <span class="font-medium text-[var(--fg-2)]">
                   {vercel.p50TtftSec !== null ? `${vercel.p50TtftSec.toFixed(vercel.p50TtftSec >= 10 ? 1 : 2)}s` : '--'}
                 </span>
-                <span class="text-[10px] text-[var(--faint)]">
-                  {isZh ? '可用' : 'Up'} {fmtUptime(vercel.uptime1hPct ?? vercel.uptime15mPct)}
+                <span class="text-[10px] text-[var(--faint)]" title={isZh ? 'Vercel 15m 实时可用率' : 'Vercel 15m rolling uptime'}>
+                  {isZh ? '15m可用' : '15m'} {fmtUptime(vercel.uptime15mPct ?? vercel.uptime1hPct)}
                 </span>
               </div>
             )}

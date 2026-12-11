@@ -8,6 +8,7 @@
  */
 import {
   GEMINI_PULSE_MODELS,
+  buildVercelHistoryUrl,
   classifyModelPulseWithReason,
   computeSeriesMedian,
   hasAnyLiveMetric,
@@ -18,6 +19,8 @@ import {
   parseOpenRouterEndpointsJson,
   parseOpenRouterModelHtml,
   parseVercelEndpointsJson,
+  parseVercelMetricsHistoryDaily,
+  parseVercelUptimeHistoryDaily,
   type GeminiIntradayPoint,
   type GeminiModelSources,
   type GeminiTimeSeriesPoint,
@@ -269,6 +272,7 @@ export async function collectAndStore(
     fetchedAtMs?: number;
     series7dFetchedAtMs?: number;
     series7dFetchedAtByFamily?: Record<string, number>;
+    vercelSeries7dFetchedAtMs?: number;
     models?: Array<Record<string, any>>;
     incidents?: unknown[];
   } | null;
@@ -278,6 +282,8 @@ export async function collectAndStore(
   );
   const prev7dByFamily: Record<string, number> = { ...(prevRaw?.series7dFetchedAtByFamily || {}) };
   const legacy7dAt = typeof prevRaw?.series7dFetchedAtMs === 'number' ? prevRaw.series7dFetchedAtMs : 0;
+  const prevVercel7dAt = typeof prevRaw?.vercelSeries7dFetchedAtMs === 'number' ? prevRaw.vercelSeries7dFetchedAtMs : 0;
+  const needsVercel7d = !prevVercel7dAt || nowMs - prevVercel7dAt >= SERIES_7D_TTL_MS;
 
   const gcpPromise = fetchJsonSafe<Array<Record<string, any>>>(
     'https://status.cloud.google.com/incidents.json',
@@ -285,7 +291,33 @@ export async function collectAndStore(
     fetchImpl,
   ).then((raw) => (raw ? parseGcpGeminiIncidents(raw) : null));
 
-  // Fetch all 5 Gemini models concurrently (OpenRouter + Vercel AI Gateway; max 41/50 CF subrequests)
+  // Batched 7d daily Vercel TTFT & uptime across all 5 Gemini models (only 2 subrequests every 30m -> max 43/50 CF limit)
+  const allSlugs = GEMINI_PULSE_MODELS.map((m) => m.slug);
+  const vercel7dPromise: Promise<{
+    ttftBySlug: Record<string, GeminiTimeSeriesPoint[]>;
+    uptimeBySlug: Record<string, GeminiTimeSeriesPoint[]>;
+    refreshed: boolean;
+  }> = needsVercel7d
+    ? Promise.all([
+        fetchJsonSafe<any>(
+          buildVercelHistoryUrl('metrics', allSlugs, '1w', 'daily'),
+          { 'User-Agent': 'agy-hud-worker/1.0', Accept: 'application/json' },
+          fetchImpl,
+        ),
+        fetchJsonSafe<any>(
+          buildVercelHistoryUrl('uptime', allSlugs, '1w', 'hourly'),
+          { 'User-Agent': 'agy-hud-worker/1.0', Accept: 'application/json' },
+          fetchImpl,
+        ),
+      ]).then(([metricsRaw, uptimeRaw]) => {
+        const ttftBySlug = metricsRaw ? parseVercelMetricsHistoryDaily(metricsRaw) : {};
+        const uptimeBySlug = uptimeRaw ? parseVercelUptimeHistoryDaily(uptimeRaw) : {};
+        const refreshed = Object.keys(ttftBySlug).length > 0 || Object.keys(uptimeBySlug).length > 0;
+        return { ttftBySlug, uptimeBySlug, refreshed };
+      })
+    : Promise.resolve({ ttftBySlug: {}, uptimeBySlug: {}, refreshed: false });
+
+  // Fetch all 5 Gemini models concurrently (OpenRouter + Vercel AI Gateway; max 43/50 CF subrequests)
   const modelTasks = GEMINI_PULSE_MODELS.map(async (spec) => {
     const [htmlRes, epJson, vercelJson] = await Promise.all([
       fetchImpl(`https://openrouter.ai/${spec.slug}`, {
@@ -383,7 +415,11 @@ export async function collectAndStore(
     };
   });
 
-  const [gcpIncidents, results] = await Promise.all([gcpPromise, Promise.all(modelTasks)]);
+  const [gcpIncidents, vercel7dRes, results] = await Promise.all([
+    gcpPromise,
+    vercel7dPromise,
+    Promise.all(modelTasks),
+  ]);
   const anyFreshModel = results.some((r) => r.hasFreshData);
 
   // If OpenRouter failed/blocked for every model, do NOT overwrite healthy KV state with empty/null junk
@@ -445,6 +481,9 @@ export async function collectAndStore(
         p90TtftSec,
         vercel: r.vercel,
         baseline7dTtftSec: computeSeriesMedian(r.ttft7d),
+        recentIntraday: Array.isArray(r.prev?.series?.intraday30m)
+          ? (r.prev.series.intraday30m as GeminiIntradayPoint[])
+          : undefined,
       },
       incidents,
     );
@@ -480,6 +519,7 @@ export async function collectAndStore(
       requestCount30m,
       vercelTtftSec: r.vercel?.p50TtftSec ?? null,
       vercelTps: r.vercel?.p50Tps ?? null,
+      vercelUptime15mPct: r.vercel?.uptime15mPct ?? null,
       vercelUptime1hPct: r.vercel?.uptime1hPct ?? r.vercel?.uptime15mPct ?? null,
       endpoints: r.ssr.endpoints,
     };
@@ -492,6 +532,15 @@ export async function collectAndStore(
     const uptime24h = r.ssr.uptime24h.length > 0
       ? r.ssr.uptime24h
       : (Array.isArray(r.prev?.series?.uptime24h) ? r.prev.series.uptime24h : []);
+
+    const vercelTtft7d =
+      vercel7dRes.ttftBySlug[r.spec.slug]?.length
+        ? vercel7dRes.ttftBySlug[r.spec.slug]
+        : (Array.isArray(r.prev?.series?.vercelTtft7d) ? (r.prev.series.vercelTtft7d as GeminiTimeSeriesPoint[]) : []);
+    const vercelUptime7d =
+      vercel7dRes.uptimeBySlug[r.spec.slug]?.length
+        ? vercel7dRes.uptimeBySlug[r.spec.slug]
+        : (Array.isArray(r.prev?.series?.vercelUptime7d) ? (r.prev.series.vercelUptime7d as GeminiTimeSeriesPoint[]) : []);
 
     models.push({
       family: r.spec.family,
@@ -528,10 +577,12 @@ export async function collectAndStore(
       ...(Object.keys(sources).length > 0 ? { sources } : {}),
       series: {
         ttft7d: r.ttft7d,
+        ...(vercelTtft7d.length > 0 ? { vercelTtft7d } : {}),
         e2e7d: r.e2e7d,
         tps7d: r.tps7d,
         cache7d: r.cache7d,
         uptime7d: r.uptime7d,
+        ...(vercelUptime7d.length > 0 ? { vercelUptime7d } : {}),
         uptime24h,
         intraday30m,
       },
@@ -545,6 +596,7 @@ export async function collectAndStore(
     fetchedAtMs: nowMs,
     series7dFetchedAtMs: anyRefreshed7d ? nowMs : legacy7dAt,
     series7dFetchedAtByFamily: next7dByFamily,
+    vercelSeries7dFetchedAtMs: vercel7dRes.refreshed ? nowMs : prevVercel7dAt,
     models,
     incidents,
   };

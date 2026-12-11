@@ -20,6 +20,8 @@ import {
   parseOpenRouterModelHtml,
   parseOpenRouterUptimeBuckets,
   parseVercelEndpointsJson,
+  parseVercelMetricsHistoryDaily,
+  parseVercelUptimeHistoryDaily,
   refreshGeminiPulse,
   sanitizeGcpIncidentUrl,
   setGeminiPulseEnabled,
@@ -133,15 +135,15 @@ test('computeLocalGeminiBaselines stratifies hit vs cold-miss TTFT and evaluateT
   });
   assert.equal(vNormal?.verdict, 'normal');
 
-  // 2) Account / local slow while global is fast (1.4s P50, 3.0s P90, 100% uptime), high cache hit, no concurrency
-  const vAccount = evaluateTtftAttribution({
+  // 2) Slow local call with healthy global pool & high cache hit does NOT guess account/network throttling
+  const vUnexplained = evaluateTtftAttribution({
     latest: { modelId: 'gemini-4-hydrogen', ttftSec: 9.2, newInput: 3000, cachedInput: 95000, genTps: 120 },
     globalModel: healthyGlobal,
     localBaseline: hb,
     activeIncidents: [],
     inFlightCount: 0,
   });
-  assert.equal(vAccount?.verdict, 'account_or_network');
+  assert.equal(vUnexplained?.verdict, 'normal');
 
   // 3) Cold prefill cache miss (120k uncached input)
   const vCold = evaluateTtftAttribution({
@@ -153,7 +155,7 @@ test('computeLocalGeminiBaselines stratifies hit vs cold-miss TTFT and evaluateT
   });
   assert.equal(vCold?.verdict, 'cache_miss');
 
-  // 4) Local concurrency queuing (3 parallel conversations)
+  // 4) Multiple active local sessions do NOT fabricate a concurrency-queue verdict
   const vConc = evaluateTtftAttribution({
     latest: { modelId: 'gemini-4-hydrogen', ttftSec: 6.5, newInput: 4000, cachedInput: 90000, genTps: 110 },
     globalModel: healthyGlobal,
@@ -161,7 +163,7 @@ test('computeLocalGeminiBaselines stratifies hit vs cold-miss TTFT and evaluateT
     activeIncidents: [],
     inFlightCount: 3,
   });
-  assert.equal(vConc?.verdict, 'local_concurrency');
+  assert.equal(vConc?.verdict, 'normal');
 
   // 5) Upstream degraded / global pool slow
   const vUpstream = evaluateTtftAttribution({
@@ -732,15 +734,17 @@ test('AGY_HUD_PULSE_FEED_URL=none enforces strict offline mode and remote feed m
             cacheHitPct: 82,
             uptime30mPct: 100,
             sources: {
-              vercel: { p50TtftSec: 3.9, p50Tps: 128, uptime1hPct: 99.7, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+              vercel: { p50TtftSec: 3.9, p50Tps: 128, uptime15mPct: 99.4, uptime1hPct: 99.7, windowMinutes: 60, primaryProvider: 'Google Vertex' },
             },
             series: {
               ttft7d: [],
+              vercelTtft7d: [{ x: '2027-01-14', tsMs: now - 86_400_000, value: 3.7 }],
               tps7d: [],
               cache7d: [],
+              vercelUptime7d: [{ x: '2027-01-14', tsMs: now - 86_400_000, value: 99.8 }],
               uptime24h: [],
               intraday30m: [
-                { bucketMs: Math.floor((now - 30_000) / 300_000) * 300_000, x: '2027-01-15 08:00', p50TtftSec: 4.5, p50Tps: 76, cacheHitPct: 82, uptime30mPct: 100, vercelTtftSec: 3.9, vercelTps: 128, vercelUptime1hPct: 99.7 },
+                { bucketMs: Math.floor((now - 30_000) / 300_000) * 300_000, x: '2027-01-15 08:00', p50TtftSec: 4.5, p50Tps: 76, cacheHitPct: 82, uptime30mPct: 100, vercelTtftSec: 3.9, vercelTps: 128, vercelUptime15mPct: 99.4, vercelUptime1hPct: 99.7 },
               ],
             },
           },
@@ -752,8 +756,131 @@ test('AGY_HUD_PULSE_FEED_URL=none enforces strict offline mode and remote feed m
     const latestPt = synced.models[0]?.series?.intraday30m?.slice(-1)[0];
     assert.equal(latestPt?.vercelTtftSec, 3.9);
     assert.equal(latestPt?.vercelTps, 128);
+    assert.equal(latestPt?.vercelUptime15mPct, 99.4);
     assert.equal(latestPt?.vercelUptime1hPct, 99.7);
+    assert.equal(synced.models[0]?.series?.vercelTtft7d?.[0]?.value, 3.7);
+    assert.equal(synced.models[0]?.series?.vercelUptime7d?.[0]?.value, 99.8);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('parseVercelMetricsHistoryDaily, parseVercelUptimeHistoryDaily, sparse outlier fallback, and hourly-lag consensus guard', () => {
+  // 1) Metrics 7d daily parser: prefers well-covered vertex, falls back to google for sparse vertex, filters >180s spikes
+  const dailyMetrics = parseVercelMetricsHistoryDaily({
+    window: '1w',
+    granularity: 'daily',
+    results: [
+      {
+        model: 'google/gemini-4-neon',
+        provider: 'vertex',
+        buckets: [
+          { timestamp: '2026-11-28 00:00:00', latency: { p50: 4310 } },
+          { timestamp: '2026-11-29 00:00:00', latency: { p50: 4595 } },
+          { timestamp: '2026-11-30 00:00:00', latency: { p50: 4653 } },
+          { timestamp: '2026-12-01 00:00:00', latency: { p50: 4806 } },
+        ],
+      },
+      {
+        model: 'google/gemini-4-argon',
+        provider: 'vertex',
+        buckets: [
+          { timestamp: '2026-12-01 00:00:00', latency: { p50: 670390 } }, // >180s outlier filtered
+        ],
+      },
+      {
+        model: 'google/gemini-4-argon',
+        provider: 'google',
+        buckets: [
+          { timestamp: '2026-11-29 00:00:00', latency: { p50: 3910 } },
+          { timestamp: '2026-11-30 00:00:00', latency: { p50: 1880 } },
+          { timestamp: '2026-12-01 00:00:00', latency: { p50: 1640 } },
+        ],
+      },
+    ],
+  });
+  assert.equal(dailyMetrics['google/gemini-4-neon']?.length, 4);
+  assert.equal(dailyMetrics['google/gemini-4-neon']?.[3]?.value, 4.81);
+  assert.equal(dailyMetrics['google/gemini-4-argon']?.length, 3);
+  assert.equal(dailyMetrics['google/gemini-4-argon']?.[2]?.value, 1.64);
+
+  // 2) Uptime 7d hourly -> daily average aggregation
+  const dailyUptime = parseVercelUptimeHistoryDaily({
+    window: '1w',
+    granularity: 'hourly',
+    results: [
+      {
+        model: 'google/gemini-4-neon',
+        provider: 'vertex',
+        buckets: [
+          { timestamp: '2026-11-30 00:00:00', uptime: 100 },
+          { timestamp: '2026-11-30 01:00:00', uptime: 99.6 },
+          { timestamp: '2026-12-01 00:00:00', uptime: 99.9 },
+        ],
+      },
+    ],
+  });
+  assert.equal(dailyUptime['google/gemini-4-neon']?.length, 2);
+  assert.equal(dailyUptime['google/gemini-4-neon']?.[0]?.value, 99.8);
+  assert.equal(dailyUptime['google/gemini-4-neon']?.[1]?.value, 99.9);
+
+  // 3) parseVercelEndpointsJson skips sparse >180s vertex hung outlier when healthy google sibling exists
+  const saneFallback = parseVercelEndpointsJson({
+    data: {
+      endpoints: [
+        { name: 'google | google/gemini-4-argon', provider_name: 'google', status: 0, uptime_last_15m: 100, uptime_last_1h: 100, latency_last_1h: { p50: 1800 } },
+        { name: 'vertex | google/gemini-4-argon', provider_name: 'vertex', status: 0, uptime_last_15m: 98, uptime_last_1h: 98, latency_last_1h: { p50: 670390 } },
+      ],
+    },
+  });
+  assert.equal(saneFallback?.primaryProvider, 'Google AI');
+  assert.equal(saneFallback?.p50TtftSec, 1.8);
+
+  // 4) Fresh 15m Vercel uptime dip vetoes openrouter_routing even when 1h uptime & TTFT look fine
+  const dip15m = classifyModelPulseWithReason(
+    {
+      uptime30mPct: 100,
+      degradedProviders: [],
+      p50TtftSec: 11.5,
+      p90TtftSec: 22,
+      vercel: { p50TtftSec: 2.5, p50Tps: 120, uptime15mPct: 98.4, uptime1hPct: 99.6, windowMinutes: 60, primaryProvider: 'Google Vertex' },
+    },
+    [],
+  );
+  assert.equal(dip15m.status, 'degraded');
+  assert.equal(dip15m.reason, 'high_p50');
+
+  // 5) Hourly-bucket lag guard: fresh 15m OR spike while Vercel 1h hasn't rolled over stays degraded;
+  //    once spike persists >= 60m (or Vercel refreshes and stays healthy), classifies openrouter_routing
+  const vcFast = { p50TtftSec: 2.6, p50Tps: 120, uptime15mPct: 99.9, uptime1hPct: 99.9, windowMinutes: 60, primaryProvider: 'Google Vertex' };
+  const freshSpikeHist = [
+    ...Array.from({ length: 10 }, () => ({ p50TtftSec: 2.8, vercelTtftSec: 2.6 })),
+    ...Array.from({ length: 3 }, () => ({ p50TtftSec: 11.2, vercelTtftSec: 2.6 })),
+  ];
+  const freshRes = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 11.5, p90TtftSec: 18, vercel: vcFast, recentIntraday: freshSpikeHist },
+    [],
+  );
+  assert.equal(freshRes.status, 'degraded');
+  assert.equal(freshRes.reason, 'high_p50');
+
+  const sustainedHist = Array.from({ length: 12 }, () => ({ p50TtftSec: 11.2, vercelTtftSec: 2.6 }));
+  const sustainedRes = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 11.5, p90TtftSec: 18, vercel: vcFast, recentIntraday: sustainedHist },
+    [],
+  );
+  assert.equal(sustainedRes.status, 'ok');
+  assert.equal(sustainedRes.reason, 'openrouter_routing');
+
+  const refreshedDuringSpikeHist = [
+    ...Array.from({ length: 10 }, () => ({ p50TtftSec: 2.8, vercelTtftSec: 2.9 })),
+    { p50TtftSec: 10.5, vercelTtftSec: 2.9 },
+    { p50TtftSec: 11.1, vercelTtftSec: 2.6 },
+  ];
+  const refreshedRes = classifyModelPulseWithReason(
+    { uptime30mPct: 100, degradedProviders: [], p50TtftSec: 11.5, p90TtftSec: 18, vercel: vcFast, recentIntraday: refreshedDuringSpikeHist },
+    [],
+  );
+  assert.equal(refreshedRes.status, 'ok');
+  assert.equal(refreshedRes.reason, 'openrouter_routing');
 });

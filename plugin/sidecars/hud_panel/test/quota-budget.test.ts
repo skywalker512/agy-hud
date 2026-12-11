@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -18,6 +18,7 @@ import {
   resetAccountProbeStateForTests,
 } from '../lib/ls-client.ts';
 import { resolveAccountTierMeta } from '../lib/quota-budget.ts';
+import { buildAccountTierKey } from '../lib/quota-fitter.ts';
 
 test('attachQuotaBudgetEstimates supports low-sample cold start, Bayesian prior smoothing across resets, and unpriced pollution guard', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-hud-quota-cal-'));
@@ -1347,5 +1348,222 @@ test('getUserStatusCached probes lightweight GetUserStatus to detect account/tie
     quotaCache.inFlight = prevCache.inFlight;
     quotaCache.inFlightForce = prevCache.inFlightForce;
     resetAccountProbeStateForTests();
+  }
+});
+
+test('computeWindowRunway retains early_window_shift history, falls back to dailyBurn, and normalizes 24h circadian exposure', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-runway-nhpp-'));
+  try {
+    const HR_MS = 3_600_000;
+    const DAY_MS = 24 * HR_MS;
+    const calPath = join(dir, 'cal.json');
+    const fitPath = join(dir, 'fit.json');
+
+    // Exact reproduction of an early_window_shift:
+    // Prior 7d window started 11/28 21:30 (planned reset 12/05 21:30), ran 64.7h and used 32.5% (~12.1%/day).
+    // At 12/01 14:17 server shifted to a new 7d window starting 12/01 14:05 (reset 12/08 14:05),
+    // while prior peak's lastSeenMs was 12/01 14:13 (8m after new startMs, and planned reset 12/05 > 12/01).
+    const prevStart = new Date(2026, 10, 28, 21, 30, 0).getTime();
+    const prevReset = prevStart + 7 * DAY_MS;
+    const curStart = new Date(2026, 11, 1, 14, 5, 0).getTime();
+    const curReset = curStart + 7 * DAY_MS;
+    const prevLastSeen = curStart + 8 * 60_000;
+
+    // Build 3 prior days of realistic circadian burnLog (concentrated in 14:00-23:59, 0% during 03:00-07:59 sleep)
+    // plus remoteOnly entries so local fallback is disabled (testing account-wide path).
+    const burnLog: any[] = [];
+    for (const dayOff of [-3, -2, -1]) {
+      const baseDay = new Date(2026, 11, 1 + dayOff, 0, 0, 0).getTime();
+      for (let h = 14; h <= 23; h++) {
+        burnLog.push({
+          t0: baseDay + h * HR_MS,
+          t1: baseDay + h * HR_MS + 30 * 60_000,
+          du5: 4.8,
+          du7: 1.2,
+          w7ResetAtMs: prevReset,
+          remoteOnly: true,
+        });
+      }
+    }
+
+    const tierKey = buildAccountTierKey({
+      planName: 'Pro',
+      tierName: 'Ultra',
+      teamsTier: 'ULTRA',
+      email: 'shift@example.com',
+    });
+    const seedStore = {
+      version: 1,
+      pools: {
+        [`${tierKey}|gemini`]: {
+          gamma: 4,
+          gammaHistory: [4, 4, 4, 4],
+          lastSnap: {
+            fetchedAtMs: prevLastSeen,
+            boundaryClean: true,
+            w5ResetAtMs: prevLastSeen + 3 * HR_MS,
+            w5UsedPct: 10,
+            w7ResetAtMs: prevReset,
+            w7UsedPct: 32.5,
+          },
+          samples: [],
+          burnLog,
+          winPeaks7d: [
+            {
+              resetAtMs: prevReset,
+              maxUsedPct: 32.5,
+              firstSeenMs: prevStart + 30 * 60_000,
+              lastSeenMs: prevLastSeen,
+              peakReachedAtMs: prevLastSeen,
+            },
+          ],
+          fit: null,
+        },
+      },
+    };
+    writeFileSync(fitPath, JSON.stringify(seedStore));
+
+    // At 12/01 20:05 (6h into new window, purely during peak afternoon/evening hours), 6.7% used.
+    const now6h = curStart + 6 * HR_MS;
+    const out6h = attachQuotaBudgetEstimates(
+      {
+        available: true,
+        planName: 'Pro',
+        tierName: 'Ultra',
+        teamsTier: 'ULTRA',
+        email: 'shift@example.com',
+        fetchedAtMs: now6h,
+        pools: [
+          {
+            label: 'Gemini',
+            remainingPct: 93.3,
+            resetAtMs: now6h + 3 * HR_MS,
+            windows: [
+              { spanKey: '5h', label: '5h', remainingPct: 73.2, resetTime: '', resetAtMs: now6h + 3 * HR_MS },
+              { spanKey: '7d', label: '7d', remainingPct: 93.3, resetTime: '', resetAtMs: curReset },
+            ],
+          },
+        ],
+      },
+      { indexing: false, summaries: [] },
+      { calibrationPath: calPath, fitPath, nowMs: now6h, readOnly: true },
+    );
+
+    const rw6h = out6h.pools[0].windows[1].runway;
+    assert.ok(rw6h, '7d runway should exist at 6h');
+    assert.equal(rw6h.habitBlended, true, 'early_window_shift prior peak must still activate habit blending');
+    assert.equal(rw6h.habitSource, 'account');
+    assert.ok(
+      rw6h.histBurnPctPerHour > 0.45 && rw6h.histBurnPctPerHour < 0.55,
+      `expected ~0.50%/hr prior pace from shifted window, got ${rw6h.histBurnPctPerHour}`,
+    );
+    assert.equal(rw6h.status, 'safe', '6.7% in 6 peak afternoon hours must NOT trigger false 7d exhaustion warning');
+    assert.ok(rw6h.projectedRemAtResetPct > 5, `expected positive headroom, got ${rw6h.projectedRemAtResetPct}`);
+    assert.equal(rw6h.willExhaustBeforeReset, rw6h.exhaustAtMs < curReset);
+
+    // 2) dailyBurn fallback when winPeaks7d is empty (e.g. multiple early shifts before 24h coverage)
+    const dbFitPath = join(dir, 'fit-dailyburn.json');
+    const dbStore = {
+      version: 1,
+      pools: {
+        [`${tierKey}|gemini`]: {
+          gamma: 4,
+          gammaHistory: [4, 4, 4],
+          lastSnap: null,
+          samples: [],
+          burnLog: [],
+          winPeaks7d: [],
+          dailyBurn: {
+            '2026-11-28': { pct5h: 40, pct7d: 10 },
+            '2026-11-29': { pct5h: 48, pct7d: 12 },
+            '2026-11-30': { pct5h: 44, pct7d: 11 },
+          },
+          fit: null,
+        },
+      },
+    };
+    writeFileSync(dbFitPath, JSON.stringify(dbStore));
+    const outDb = attachQuotaBudgetEstimates(
+      {
+        available: true,
+        planName: 'Pro',
+        tierName: 'Ultra',
+        teamsTier: 'ULTRA',
+        email: 'shift@example.com',
+        fetchedAtMs: now6h,
+        pools: [
+          {
+            label: 'Gemini',
+            remainingPct: 93.3,
+            resetAtMs: now6h + 3 * HR_MS,
+            windows: [
+              { spanKey: '7d', label: '7d', remainingPct: 93.3, resetTime: '', resetAtMs: curReset },
+            ],
+          },
+        ],
+      },
+      { indexing: false, summaries: [] },
+      { calibrationPath: calPath, fitPath: dbFitPath, nowMs: now6h, readOnly: true },
+    );
+    const rwDb = outDb.pools[0].windows[0].runway;
+    assert.ok(rwDb && rwDb.habitBlended === true && rwDb.habitSource === 'account');
+    assert.ok(
+      rwDb.histBurnPctPerHour > 0.42 && rwDb.histBurnPctPerHour < 0.50,
+      `expected ~11%/day (~0.46%/hr) from dailyBurn fallback, got ${rwDb.histBurnPctPerHour}`,
+    );
+
+    // 3) Quiet-day damping at 48h: 19.3% cumulative (~9.65%/d), quiet trailing 24h (5.5%/d)
+    //    With 30/70 blend + prior, projected remaining stays reasonable (< 40%) instead of jumping to ~48%.
+    const now48h = curStart + 48 * HR_MS;
+    const quietFitPath = join(dir, 'fit-quiet.json');
+    const quietBurnLog = [
+      ...burnLog,
+      // First 24h of current window: 13.8%
+      { t0: curStart + 2 * HR_MS, t1: curStart + 3 * HR_MS, du5: 55.2, du7: 13.8, w7ResetAtMs: curReset, remoteOnly: true },
+      // Trailing 24h of current window: 5.5%
+      { t0: curStart + 36 * HR_MS, t1: curStart + 37 * HR_MS, du5: 22.0, du7: 5.5, w7ResetAtMs: curReset, remoteOnly: true },
+    ];
+    writeFileSync(
+      quietFitPath,
+      JSON.stringify({
+        ...seedStore,
+        pools: {
+          [`${tierKey}|gemini`]: {
+            ...seedStore.pools[`${tierKey}|gemini`],
+            burnLog: quietBurnLog,
+          },
+        },
+      }),
+    );
+    const out48h = attachQuotaBudgetEstimates(
+      {
+        available: true,
+        planName: 'Pro',
+        tierName: 'Ultra',
+        teamsTier: 'ULTRA',
+        email: 'shift@example.com',
+        fetchedAtMs: now48h,
+        pools: [
+          {
+            label: 'Gemini',
+            remainingPct: 80.7,
+            resetAtMs: now48h + 3 * HR_MS,
+            windows: [
+              { spanKey: '7d', label: '7d', remainingPct: 80.7, resetTime: '', resetAtMs: curReset },
+            ],
+          },
+        ],
+      },
+      { indexing: false, summaries: [] },
+      { calibrationPath: calPath, fitPath: quietFitPath, nowMs: now48h, readOnly: true },
+    );
+    const rw48h = out48h.pools[0].windows[0].runway;
+    assert.ok(rw48h && rw48h.status === 'safe');
+    assert.ok(
+      rw48h.projectedRemAtResetPct > 28 && rw48h.projectedRemAtResetPct < 39,
+      `expected damped projectedRemAtResetPct in (28, 39), got ${rw48h.projectedRemAtResetPct}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

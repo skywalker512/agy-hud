@@ -92,8 +92,23 @@
   .model-mix-hide-xs {
     display: none !important;
   }
+  .global-models-grid {
+    grid-template-columns: minmax(70px, 1.4fr) 36px 46px 42px 38px !important;
+  }
+  .global-models-hide-xs {
+    display: none !important;
+  }
   .narrow-grid-2 {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 330px) {
+  .global-models-grid {
+    grid-template-columns: minmax(66px, 1.4fr) 34px 44px 36px !important;
+  }
+  .global-models-hide-xxs {
+    display: none !important;
   }
 }
 

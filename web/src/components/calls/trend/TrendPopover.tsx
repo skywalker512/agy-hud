@@ -49,8 +49,26 @@ function TrendPopoverImpl({
           <span>{shortModelName(inv)}</span>
           {inv.timestampMs > 0 && <span>· {fmtClock(inv.timestampMs)}</span>}
         </span>
-        {(inv.isBuffered || inv.isToolStall) && (
+        {(inv.isLive || inv.isSafetyBlocked || inv.isBuffered || inv.isToolStall) && (
           <span className="inline-flex items-center gap-[3px] shrink-0">
+            {inv.isLive && (
+              <span
+                className={`trend-pop-badge px-1 rounded-[3px] font-bold leading-[1.4] border ${
+                  inv.errorKind === 'safety_filter'
+                    ? 'text-hud-bad bg-tint-bad border-hud-bad/35'
+                    : inv.isLiveStreaming
+                      ? 'text-hud-ok bg-tint-ok border-hud-ok/35'
+                      : 'text-hud-warn bg-tint-warn border-hud-warn/35'
+                }`}
+              >
+                LIVE
+              </span>
+            )}
+            {inv.isSafetyBlocked && (
+              <span className="trend-pop-badge px-1 rounded-[3px] font-bold leading-[1.4] text-hud-bad bg-tint-bad border border-hud-bad/35">
+                SAFETY
+              </span>
+            )}
             {inv.isBuffered && (
               <span className="trend-pop-badge px-1 rounded-[3px] font-bold leading-[1.4] text-hud-muted bg-hud-fill border border-hud-border">
                 {tt.popBadgeBuf}

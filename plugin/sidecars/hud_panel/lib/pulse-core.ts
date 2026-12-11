@@ -186,16 +186,19 @@ export interface GeminiIntradayPoint {
   requestCount30m?: number;
   vercelTtftSec?: number | null;
   vercelTps?: number | null;
+  vercelUptime15mPct?: number | null;
   vercelUptime1hPct?: number | null;
   byProvider?: Record<string, { ttft?: number | null; tps?: number | null; cache?: number | null }>;
 }
 
 export interface GeminiModelTimeSeries {
   ttft7d: GeminiTimeSeriesPoint[];
+  vercelTtft7d?: GeminiTimeSeriesPoint[];
   e2e7d?: GeminiTimeSeriesPoint[];
   tps7d: GeminiTimeSeriesPoint[];
   cache7d: GeminiTimeSeriesPoint[];
   uptime7d?: GeminiTimeSeriesPoint[];
+  vercelUptime7d?: GeminiTimeSeriesPoint[];
   uptime24h: GeminiUptimeBucket[];
   intraday30m?: GeminiIntradayPoint[];
 }
@@ -777,21 +780,26 @@ export function parseVercelEndpointsJson(raw: any): GeminiSourcePulse | null {
 
   if (!parsedEps.length) return null;
 
-  // Prefer Vertex when it carries live 1h latency/throughput; otherwise first endpoint with live latency/TPS
+  // Prefer Vertex when it carries sane live 1h latency/throughput (avoid sparse-route >180s hung outliers when a healthy sibling exists)
+  const MAX_SANE_TTFT_SEC = 180;
+  const withSaneTtft = parsedEps.filter((e) => e.p50TtftSec !== null && e.p50TtftSec <= MAX_SANE_TTFT_SEC);
   const withPerf = parsedEps.filter((e) => e.p50TtftSec !== null || e.p50Tps !== null);
   const primary =
+    withSaneTtft.find((e) => e.providerSlug === 'vertex') ||
+    withSaneTtft[0] ||
     withPerf.find((e) => e.providerSlug === 'vertex') ||
     withPerf[0] ||
     parsedEps.find((e) => e.providerSlug === 'vertex') ||
     parsedEps[0];
 
-  // Track primary endpoint uptime & degradation (avoid letting a secondary/idle endpoint falsely degrade Vertex)
+  // Track primary endpoint uptime & degradation (prefer 15m fine-grained uptime; avoid letting a secondary/idle endpoint falsely degrade Vertex)
   const uptime15mPct = primary.uptime15mPct ?? (up15s.length > 0 ? roundNum(Math.min(...up15s), 1) : null);
   const uptime1hPct = primary.uptime1hPct ?? (up1hs.length > 0 ? roundNum(Math.min(...up1hs), 1) : null);
   const uptime1dPct = primary.uptime1dPct ?? (up1ds.length > 0 ? roundNum(Math.min(...up1ds), 1) : null);
+  const primaryUptime = primary.uptime15mPct ?? primary.uptime1hPct;
   if (
-    (primary.uptime1hPct !== null && primary.uptime1hPct < 95) ||
-    (primary.status < 0 && (primary.uptime1hPct === null || primary.uptime1hPct < 99))
+    (primaryUptime !== null && primaryUptime < 95) ||
+    (primary.status < 0 && (primaryUptime === null || primaryUptime < 99))
   ) {
     degradedProviders.push(primary.provider);
   }
@@ -818,6 +826,186 @@ export function parseVercelEndpointsJson(raw: any): GeminiSourcePulse | null {
     ...(degradedProviders.length > 0 ? { degradedProviders } : {}),
     endpoints: parsedEps,
   };
+}
+
+/**
+ * Build a batched multi-model URL for Vercel AI Gateway public history APIs
+ * (`gateway-model-metrics/history` or `gateway-model-uptime/history`).
+ */
+export function buildVercelHistoryUrl(
+  kind: 'metrics' | 'uptime',
+  slugs: readonly string[],
+  window: '1w' | '1d' | '1h',
+  granularity: 'daily' | 'hourly' | 'quarterly' | 'minute',
+): string {
+  const params = new URLSearchParams();
+  for (const slug of slugs) {
+    if (slug) params.append('model', slug);
+  }
+  params.append('window', window);
+  params.append('granularity', granularity);
+  const path = kind === 'metrics'
+    ? 'https://vercel.com/api/ai/gateway-model-metrics/history'
+    : 'https://vercel.com/api/ai/gateway-model-uptime/history';
+  return `${path}?${params.toString()}`;
+}
+
+/**
+ * Parse Vercel AI Gateway `/api/ai/gateway-model-metrics/history?window=1w&granularity=daily`
+ * into per-model 7d daily P50 TTFT series (keyed by model slug, e.g. `google/gemini-4-neon`).
+ * Prefers `vertex` when well-covered, otherwise picks the highest-coverage provider so sparse
+ * Vertex models still get clean 7d curves. Filters out extreme >180s sparse-sample outliers.
+ */
+export function parseVercelMetricsHistoryDaily(raw: any): Record<string, GeminiTimeSeriesPoint[]> {
+  const results = Array.isArray(raw?.results) ? raw.results : [];
+  if (!results.length) return {};
+
+  const MAX_SANE_MS = 180_000;
+  const byModel = new Map<string, Map<string, Map<string, { tsMs: number; val: number }>>>();
+
+  for (const row of results) {
+    if (!row || typeof row.model !== 'string' || typeof row.provider !== 'string') continue;
+    const provRaw = row.provider.trim().toLowerCase();
+    if (!provRaw || provRaw === 'gateway') continue;
+    const buckets = Array.isArray(row.buckets) ? row.buckets : [];
+    for (const b of buckets) {
+      if (!b || typeof b.timestamp !== 'string') continue;
+      const p50Ms = finiteNum(b?.latency?.p50);
+      if (p50Ms === null || p50Ms <= 0 || p50Ms > MAX_SANE_MS) continue;
+      const x = b.timestamp.slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(x)) continue;
+      const val = roundNum(p50Ms / 1000, 2);
+      if (val === null || val <= 0) continue;
+      let provMap = byModel.get(row.model);
+      if (!provMap) {
+        provMap = new Map();
+        byModel.set(row.model, provMap);
+      }
+      let dayMap = provMap.get(provRaw);
+      if (!dayMap) {
+        dayMap = new Map();
+        provMap.set(provRaw, dayMap);
+      }
+      dayMap.set(x, { tsMs: parseUtcTimestampMs(x), val });
+    }
+  }
+
+  const out: Record<string, GeminiTimeSeriesPoint[]> = {};
+  for (const [modelSlug, provMap] of byModel.entries()) {
+    const provs = [...provMap.entries()].sort((a, b) => b[1].size - a[1].size);
+    if (!provs.length) continue;
+    const vertexEntry = provs.find(([p]) => p === 'vertex');
+    const bestEntry = provs[0];
+    const primarySlug =
+      vertexEntry && (vertexEntry[1].size >= 4 || vertexEntry[1].size >= bestEntry[1].size)
+        ? 'vertex'
+        : bestEntry[0];
+
+    const primaryDays = provMap.get(primarySlug)!;
+    const allDates = [...primaryDays.keys()].sort();
+    const series: GeminiTimeSeriesPoint[] = [];
+    for (const x of allDates) {
+      const hit = primaryDays.get(x);
+      if (!hit) continue;
+      const byProvider: Record<string, number> = {};
+      for (const [pSlug, dMap] of provMap.entries()) {
+        const pv = dMap.get(x);
+        if (!pv) continue;
+        const label = pSlug === 'vertex' ? 'Google Vertex' : pSlug === 'google' ? 'Google AI' : normalizeProviderLabel(pSlug);
+        byProvider[label] = pv.val;
+      }
+      series.push({
+        x,
+        tsMs: hit.tsMs,
+        value: hit.val,
+        ...(Object.keys(byProvider).length > 0 ? { byProvider } : {}),
+      });
+    }
+    if (series.length > 0) {
+      out[modelSlug] = series.length > 8 ? series.slice(-8) : series;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Parse Vercel AI Gateway `/api/ai/gateway-model-uptime/history?window=1w&granularity=hourly`
+ * and aggregate hourly uptime buckets into daily 7d averages per model slug (trimmed to latest 8 days).
+ */
+export function parseVercelUptimeHistoryDaily(raw: any): Record<string, GeminiTimeSeriesPoint[]> {
+  const results = Array.isArray(raw?.results) ? raw.results : [];
+  if (!results.length) return {};
+
+  const byModel = new Map<string, Map<string, Map<string, { sum: number; count: number }>>>();
+
+  for (const row of results) {
+    if (!row || typeof row.model !== 'string' || typeof row.provider !== 'string') continue;
+    const provRaw = row.provider.trim().toLowerCase();
+    if (!provRaw) continue;
+    const buckets = Array.isArray(row.buckets) ? row.buckets : [];
+    for (const b of buckets) {
+      if (!b || typeof b.timestamp !== 'string') continue;
+      const up = clampPct(b.uptime, 2);
+      if (up === null) continue;
+      const x = b.timestamp.slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(x)) continue;
+      let provMap = byModel.get(row.model);
+      if (!provMap) {
+        provMap = new Map();
+        byModel.set(row.model, provMap);
+      }
+      let dayMap = provMap.get(provRaw);
+      if (!dayMap) {
+        dayMap = new Map();
+        provMap.set(provRaw, dayMap);
+      }
+      const acc = dayMap.get(x) || { sum: 0, count: 0 };
+      acc.sum += up;
+      acc.count += 1;
+      dayMap.set(x, acc);
+    }
+  }
+
+  const out: Record<string, GeminiTimeSeriesPoint[]> = {};
+  for (const [modelSlug, provMap] of byModel.entries()) {
+    const primarySlug = provMap.has('vertex')
+      ? 'vertex'
+      : provMap.has('ai-gateway')
+        ? 'ai-gateway'
+        : [...provMap.keys()][0];
+    if (!primarySlug) continue;
+    const primaryDays = provMap.get(primarySlug)!;
+    const allDates = [...primaryDays.keys()].sort();
+    const series: GeminiTimeSeriesPoint[] = [];
+    for (const x of allDates) {
+      const acc = primaryDays.get(x);
+      if (!acc || acc.count <= 0) continue;
+      const val = clampPct(acc.sum / acc.count, 2);
+      if (val === null) continue;
+      const byProvider: Record<string, number> = {};
+      for (const [pSlug, dMap] of provMap.entries()) {
+        if (pSlug === 'ai-gateway') continue;
+        const pAcc = dMap.get(x);
+        if (!pAcc || pAcc.count <= 0) continue;
+        const pVal = clampPct(pAcc.sum / pAcc.count, 2);
+        if (pVal === null) continue;
+        const label = pSlug === 'vertex' ? 'Google Vertex' : pSlug === 'google' ? 'Google AI' : normalizeProviderLabel(pSlug);
+        byProvider[label] = pVal;
+      }
+      series.push({
+        x,
+        tsMs: parseUtcTimestampMs(x),
+        value: val,
+        ...(Object.keys(byProvider).length > 0 ? { byProvider } : {}),
+      });
+    }
+    if (series.length > 0) {
+      out[modelSlug] = series.length > 8 ? series.slice(-8) : series;
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -863,6 +1051,13 @@ export function classifyModelPulseWithReason(
     p90TtftSec: number | null;
     vercel?: GeminiSourcePulse | null;
     baseline7dTtftSec?: number | null;
+    /** Optional trailing 5m intraday history to guard against Vercel's hourly latency bucket lag */
+    recentIntraday?: ReadonlyArray<{
+      bucketMs?: number;
+      p50TtftSec?: number | null;
+      p90TtftSec?: number | null;
+      vercelTtftSec?: number | null;
+    }>;
   },
   activeIncidents: GcpActiveIncident[],
 ): { status: PulseHealthStatus; reason: PulseStatusReason } {
@@ -871,7 +1066,9 @@ export function classifyModelPulseWithReason(
     return { status: 'outage', reason: 'gcp_incident' };
   }
   const v = params.vercel ?? null;
-  const vUptime = v?.uptime1hPct ?? v?.uptime15mPct ?? null;
+  const vUptime15 = v?.uptime15mPct ?? null;
+  const vUptime1h = v?.uptime1hPct ?? null;
+  const vUptime = vUptime15 ?? vUptime1h;
   if (
     (params.uptime30mPct !== null && params.uptime30mPct < PULSE_TTFT_THRESHOLDS.outageUptimePct) ||
     (vUptime !== null && vUptime < PULSE_TTFT_THRESHOLDS.outageUptimePct)
@@ -904,14 +1101,42 @@ export function classifyModelPulseWithReason(
   const orSlowP50 = params.p50TtftSec !== null && params.p50TtftSec >= p50Limit;
   const orSlowP90 = params.p90TtftSec !== null && params.p90TtftSec >= p90Limit;
   if (orSlowP50 || orSlowP90) {
-    // Dual-source consensus: if Vercel Vertex stays within normal baseline & >=99% uptime,
-    // attribute the spike to OpenRouter routing rather than full upstream Gemini degradation.
+    // Dual-source consensus: require BOTH 15m and 1h Vercel uptime >= 99% (so a fresh 15m dip vetoes consensus)
+    // and, when >= 60m of intraday history is available, verify Vercel's hourly latency bucket has actually
+    // had time to cover the slowdown (either OR stayed slow >= 60m or Vercel refreshed during the slow streak).
+    const vUptimeMin =
+      vUptime15 !== null && vUptime1h !== null
+        ? Math.min(vUptime15, vUptime1h)
+        : vUptime;
     const vercelHealthy =
       v !== null &&
       v.p50TtftSec !== null &&
       v.p50TtftSec <= vercelHealthyCap &&
-      (vUptime === null || vUptime >= 99);
-    if (vercelHealthy) {
+      (vUptimeMin === null || vUptimeMin >= 99);
+
+    let vercelFreshForSpike = true;
+    const hist = params.recentIntraday;
+    if (vercelHealthy && hist && hist.length >= 12) {
+      const tail = hist.slice(-13);
+      let slowStreak = 1; // include current observation
+      let vcRefreshedDuringStreak = false;
+      let prevVc = v.p50TtftSec;
+      for (let i = tail.length - 1; i >= 0; i--) {
+        const pt = tail[i];
+        const ptSlow =
+          (typeof pt?.p50TtftSec === 'number' && pt.p50TtftSec >= p50Limit) ||
+          (typeof pt?.p90TtftSec === 'number' && pt.p90TtftSec >= p90Limit);
+        if (!ptSlow) break;
+        slowStreak += 1;
+        if (typeof pt?.vercelTtftSec === 'number' && prevVc !== null && pt.vercelTtftSec !== prevVc) {
+          vcRefreshedDuringStreak = true;
+        }
+        if (typeof pt?.vercelTtftSec === 'number') prevVc = pt.vercelTtftSec;
+      }
+      vercelFreshForSpike = slowStreak >= 12 || vcRefreshedDuringStreak;
+    }
+
+    if (vercelHealthy && vercelFreshForSpike) {
       return { status: 'ok', reason: 'openrouter_routing' };
     }
     return { status: 'degraded', reason: orSlowP50 ? 'high_p50' : 'high_p90' };
@@ -975,6 +1200,7 @@ export function mergeIntradayHistory(
     requestCount30m?: number;
     vercelTtftSec?: number | null;
     vercelTps?: number | null;
+    vercelUptime15mPct?: number | null;
     vercelUptime1hPct?: number | null;
     endpoints?: Array<{
       providerName?: string;
@@ -1024,6 +1250,7 @@ export function mergeIntradayHistory(
         : {}),
       ...(finiteNum(current.vercelTtftSec) !== null ? { vercelTtftSec: finiteNum(current.vercelTtftSec) } : {}),
       ...(finiteNum(current.vercelTps) !== null ? { vercelTps: finiteNum(current.vercelTps) } : {}),
+      ...(clampPct(current.vercelUptime15mPct, 1) !== null ? { vercelUptime15mPct: clampPct(current.vercelUptime15mPct, 1) } : {}),
       ...(clampPct(current.vercelUptime1hPct, 1) !== null ? { vercelUptime1hPct: clampPct(current.vercelUptime1hPct, 1) } : {}),
       ...(Object.keys(byProvider).length > 0 ? { byProvider } : {}),
     });
@@ -1107,6 +1334,7 @@ export function sanitizeIntradayPoints(raw: unknown, maxLen = INTRADAY_MAX_POINT
         : {}),
       ...(finiteNum(r.vercelTtftSec) !== null ? { vercelTtftSec: finiteNum(r.vercelTtftSec) } : {}),
       ...(finiteNum(r.vercelTps) !== null ? { vercelTps: finiteNum(r.vercelTps) } : {}),
+      ...(clampPct(r.vercelUptime15mPct, 1) !== null ? { vercelUptime15mPct: clampPct(r.vercelUptime15mPct, 1) } : {}),
       ...(clampPct(r.vercelUptime1hPct, 1) !== null ? { vercelUptime1hPct: clampPct(r.vercelUptime1hPct, 1) } : {}),
     };
     if (r.byProvider && typeof r.byProvider === 'object' && !Array.isArray(r.byProvider)) {

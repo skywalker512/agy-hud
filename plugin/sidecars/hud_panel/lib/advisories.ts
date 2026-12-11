@@ -12,7 +12,7 @@ import { computePreFlightQuote, type CacheTtlOverview } from './cache-ttl.ts';
 import { resolveModelPricing } from './pricing.ts';
 import { resolveModelFamily } from './quota-fitter.ts';
 
-export type AdvisoryKind = 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind = 'safety_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
 export interface AdvisoryAction {
@@ -266,12 +266,180 @@ function evaluateQuotaWallAdvisory(
   };
 }
 
+function evaluateSafetyRetryAdvisory(
+  telemetry: any,
+  nowMs: number,
+): HudAdvisory | null {
+  const activeStep = telemetry?.activeStep;
+  const retryInfo = activeStep?.stepType === 15 ? activeStep?.retryInfo : null;
+
+  // 1. Actively retrying after a content safety filter block (highest priority — explains why user is waiting!)
+  if (retryInfo && retryInfo.kind === 'safety_filter') {
+    const blocked = Math.max(1, Number(retryInfo.blockedCount || 1));
+    const attempt = Math.max(blocked + 1, Number(retryInfo.attemptNumber || blocked + 1));
+    const rem = typeof retryInfo.retriesRemaining === 'number' ? retryInfo.retriesRemaining : null;
+    const wastedSec = Math.max(0, Number(retryInfo.wastedSec || 0));
+    const wastedCost = Math.max(0, Number(retryInfo.wastedCostUSD || 0));
+    const liveStepWaitSec = activeStep?.createdAtMs > 0
+      ? Math.max(0, (nowMs - activeStep.createdAtMs) / 1000)
+      : 0;
+    const totalWaitSec = retryInfo.firstBlockedAtMs > 0
+      ? Math.max(wastedSec + liveStepWaitSec, (nowMs - retryInfo.firstBlockedAtMs) / 1000)
+      : wastedSec + liveStepWaitSec;
+
+    const severity: AdvisorySeverity = (rem === 0 || blocked >= 2) ? 'bad' : 'warn';
+    const titleEn = rem === 0
+      ? `Safety filter blocked ${blocked}× · final retry running`
+      : rem !== null
+        ? `Safety filter blocked · auto-retrying (${blocked}× blocked, ${rem} left)`
+        : `Safety filter blocked · auto-retrying (attempt #${attempt})`;
+    const titleZh = rem === 0
+      ? `安全分类器已连续拦截 ${blocked} 次 · 正在进行最后一次重试`
+      : rem !== null
+        ? `安全分类器拦截 · 后台自动重试中（已拦 ${blocked} 次，余 ${rem} 次）`
+        : `安全分类器拦截 · 后台自动重试中（第 ${attempt} 次尝试）`;
+
+    const evEnBits: string[] = [];
+    const evZhBits: string[] = [];
+    if (totalWaitSec >= 1) {
+      evEnBits.push(`waiting ${fmtSecShort(totalWaitSec)}`);
+      evZhBits.push(`已等 ${fmtSecShort(totalWaitSec)}`);
+    }
+    if (wastedCost >= 0.005) {
+      evEnBits.push(`${fmtUsdShort(wastedCost)} burned`);
+      evZhBits.push(`已白耗 ${fmtUsdShort(wastedCost)}`);
+    }
+
+    const tipEn = [
+      `Why it is taking long: the model output was blocked by content safety filters (${blocked}×) and Antigravity is silently retrying in the background.`,
+      rem !== null ? `Retries remaining: ${rem} (running attempt #${attempt}).` : `Running attempt #${attempt}.`,
+      wastedSec > 0 ? `Prior blocked attempts burned ${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? ` (${fmtUsdShort(wastedCost)})` : ''}.` : '',
+      retryInfo.shortMessage ? `Filter reason: ${retryInfo.shortMessage}` : '',
+    ].filter(Boolean).join('\n');
+
+    const tipZh = [
+      `正在等什么：模型前序输出被内容安全分类器拦截（已连续拦截 ${blocked} 次），Antigravity 正在后台静默重新生成。`,
+      rem !== null ? `剩余重试次数：${rem}（当前为第 ${attempt} 次尝试）。` : `当前为第 ${attempt} 次尝试。`,
+      wastedSec > 0 ? `前序被拦截请求已白耗 ${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? `（${fmtUsdShort(wastedCost)}）` : ''}。` : '',
+      retryInfo.shortMessage ? `拦截原文：${retryInfo.shortMessage}` : '',
+    ].filter(Boolean).join('\n');
+
+    return {
+      id: 'safety_retry',
+      severity,
+      sig: `live:${blocked}:${rem ?? 'u'}`,
+      titleEn,
+      titleZh,
+      evidenceEn: evEnBits.join(' · '),
+      evidenceZh: evZhBits.join(' · '),
+      tipEn,
+      tipZh,
+      meta: {
+        active: true,
+        blockedCount: blocked,
+        attemptNumber: attempt,
+        retriesRemaining: rem,
+        maxRetries: retryInfo.maxRetries ?? null,
+        wastedSec: Number(wastedSec.toFixed(1)),
+        wastedCostUSD: Number(wastedCost.toFixed(4)),
+      },
+    };
+  }
+
+  // 2. Idle / finished turn that suffered safety blocks
+  const latestSafety = telemetry?.latestTurnSafety;
+  if (!latestSafety || !(latestSafety.blockedCount > 0)) return null;
+
+  const blocked = Number(latestSafety.blockedCount || 0);
+  const wastedSec = Math.max(0, Number(latestSafety.wastedSec || 0));
+  const wastedCost = Math.max(0, Number(latestSafety.wastedCostUSD || 0));
+  const turnKey = latestSafety.turnIndex ?? 'last';
+
+  if (!latestSafety.recovered) {
+    const exhausted = Boolean(latestSafety.retriesExhausted);
+    return {
+      id: 'safety_retry',
+      severity: 'bad',
+      sig: `ended:${turnKey}:${blocked}:${exhausted ? 1 : 0}`,
+      titleEn: exhausted
+        ? `Blocked by safety filter (${blocked}×) · retries exhausted`
+        : `Latest response blocked by safety filter (${blocked}×)`,
+      titleZh: exhausted
+        ? `响应被安全分类器拦截（共 ${blocked} 次）· 自动重试已耗尽`
+        : `最新响应被安全分类器拦截（${blocked} 次）`,
+      evidenceEn: [
+        wastedSec >= 1 ? `${fmtSecShort(wastedSec)} burned` : '',
+        wastedCost >= 0.005 ? fmtUsdShort(wastedCost) : '',
+      ].filter(Boolean).join(' · '),
+      evidenceZh: [
+        wastedSec >= 1 ? `白耗 ${fmtSecShort(wastedSec)}` : '',
+        wastedCost >= 0.005 ? fmtUsdShort(wastedCost) : '',
+      ].filter(Boolean).join(' · '),
+      tipEn: [
+        `The latest turn hit Google's content safety filter ${blocked} time(s)${exhausted ? ' and exhausted automatic retries' : ''}.`,
+        wastedSec > 0 ? `Time & cost burned on blocked attempts: ${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? ` / ${fmtUsdShort(wastedCost)}` : ''}.` : '',
+        latestSafety.shortMessage ? `Reason: ${latestSafety.shortMessage}` : '',
+      ].filter(Boolean).join('\n'),
+      tipZh: [
+        `本轮触发了 ${blocked} 次内容安全分类器拦截${exhausted ? '，且自动重试次数已耗尽' : ''}。`,
+        wastedSec > 0 ? `被拦截调用累计白耗：${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? ` / ${fmtUsdShort(wastedCost)}` : ''}。` : '',
+        latestSafety.shortMessage ? `拦截原因：${latestSafety.shortMessage}` : '',
+      ].filter(Boolean).join('\n'),
+      meta: {
+        active: false,
+        recovered: false,
+        retriesExhausted: exhausted,
+        blockedCount: blocked,
+        wastedSec: Number(wastedSec.toFixed(1)),
+        wastedCostUSD: Number(wastedCost.toFixed(4)),
+      },
+    };
+  }
+
+  // Recovered after multiple retries or significant delay (>= 2 blocks or >= 20s burned)
+  if (blocked >= 2 || wastedSec >= 20) {
+    return {
+      id: 'safety_retry',
+      severity: 'warn',
+      sig: `rec:${turnKey}:${blocked}`,
+      titleEn: `Recovered after ${blocked} safety-filter retries this turn`,
+      titleZh: `本轮触发 ${blocked} 次安全拦截重试后恢复`,
+      evidenceEn: [
+        wastedSec >= 1 ? `+${fmtSecShort(wastedSec)} extra wait` : '',
+        wastedCost >= 0.005 ? `${fmtUsdShort(wastedCost)} burned` : '',
+      ].filter(Boolean).join(' · '),
+      evidenceZh: [
+        wastedSec >= 1 ? `多等 ${fmtSecShort(wastedSec)}` : '',
+        wastedCost >= 0.005 ? `多耗 ${fmtUsdShort(wastedCost)}` : '',
+      ].filter(Boolean).join(' · '),
+      tipEn: [
+        `This turn succeeded after ${blocked} blocked attempt(s) were silently retried by Antigravity.`,
+        `Extra latency & cost from retries: ${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? ` / ${fmtUsdShort(wastedCost)}` : ''}.`,
+      ].join('\n'),
+      tipZh: [
+        `本轮在后台静默经历了 ${blocked} 次内容安全分类器拦截重试后最终生成成功。`,
+        `因重试额外增加的等待与费用：${fmtSecShort(wastedSec)}${wastedCost >= 0.005 ? ` / ${fmtUsdShort(wastedCost)}` : ''}。`,
+      ].join('\n'),
+      meta: {
+        active: false,
+        recovered: true,
+        blockedCount: blocked,
+        wastedSec: Number(wastedSec.toFixed(1)),
+        wastedCostUSD: Number(wastedCost.toFixed(4)),
+      },
+    };
+  }
+
+  return null;
+}
+
 function evaluateTtftAttributionAdvisory(
   telemetry: any,
   geminiPulse: any,
 ): HudAdvisory | null {
   const attr = geminiPulse?.attribution;
   if (!attr || attr.verdict === 'normal') return null;
+  if (telemetry?.latest?.isSafetyBlocked) return null;
 
   // Suppress while actively waiting for the very first token of a new call
   const activeStep = telemetry?.activeStep;
@@ -359,32 +527,7 @@ function evaluateTtftAttributionAdvisory(
       meta: { verdict: attr.verdict, currentTtftSec: attr.currentTtftSec },
     };
   }
-  if (attr.verdict === 'local_concurrency') {
-    return {
-      id: 'ttft_attribution',
-      severity: 'warn',
-      sig,
-      titleEn: `Slow TTFT from local concurrency (${attr.inFlightCount} parallel calls)`,
-      titleZh: `本机并行请求排队（${attr.inFlightCount} 路并发）`,
-      evidenceEn: evEn,
-      evidenceZh: evZh,
-      tipEn,
-      tipZh,
-      meta: { verdict: attr.verdict, currentTtftSec: attr.currentTtftSec },
-    };
-  }
-  return {
-    id: 'ttft_attribution',
-    severity: 'info',
-    sig,
-    titleEn: `Local/account slow while upstream is normal${gP50 ? ` (Global ${gP50})` : ''}`,
-    titleZh: `大盘正常但本机偏慢${gP50 ? `（大盘 ${gP50}）` : ''} · 疑似网络或队列波动`,
-    evidenceEn: evEn,
-    evidenceZh: evZh,
-    tipEn,
-    tipZh,
-    meta: { verdict: attr.verdict, currentTtftSec: attr.currentTtftSec },
-  };
+  return null;
 }
 
 function resolveCompactionKeepRatio(compactions: any[]): number {
@@ -496,6 +639,9 @@ function evaluateColdCompactAdvisory(
 export function evaluateHudAdvisories(input: EvaluateAdvisoriesInput): HudAdvisory[] {
   const nowMs = input.nowMs ?? Date.now();
   const out: HudAdvisory[] = [];
+
+  const safety = evaluateSafetyRetryAdvisory(input.telemetry, nowMs);
+  if (safety) out.push(safety);
 
   const qWall = evaluateQuotaWallAdvisory(input.telemetry, input.accountQuota, nowMs);
   if (qWall) out.push(qWall);

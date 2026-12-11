@@ -270,8 +270,17 @@ export function PulseChart({
             })}
 
             {series.map((s) => {
-              const paths = buildSegmentedSvgPaths(s.points, s.maxConnectGapMs, timeX, valY, padTop, yBase);
+              const paths = buildSegmentedSvgPaths(
+                s.points,
+                s.maxConnectGapMs,
+                timeX,
+                valY,
+                padTop,
+                yBase,
+                s.stepped ? 'step' : 'monotone',
+              );
               const hoveredPt = hoverInfo?.rows.find((r) => r.id === s.id);
+              const isRef = Boolean(s.isReference);
               return (
                 <g key={s.id}>
                   {paths.map((d, pi) => (
@@ -280,33 +289,53 @@ export function PulseChart({
                       d={d}
                       fill="none"
                       stroke={s.color}
-                      stroke-width={s.dashed ? '1.9' : '2.3'}
-                      stroke-dasharray={s.dashed ? '5 3' : undefined}
+                      stroke-width={isRef ? '1.6' : s.dashed ? '1.9' : '2.3'}
+                      stroke-dasharray={isRef ? '4 4' : s.dashed ? '5 3' : undefined}
                       stroke-linecap="round"
                       stroke-linejoin="round"
-                      opacity={s.dashed ? '0.86' : '0.94'}
+                      opacity={isRef ? '0.68' : s.dashed ? '0.86' : '0.94'}
                     />
                   ))}
                   {s.points.map((pt, pi) => {
                     const isHov = hoveredPt?.tsMs === pt.tsMs;
                     const isLast = pi === s.points.length - 1;
-                    if (isIntraday && s.points.length > 24 && !isHov && !isLast) return null;
+                    const isStepTransition = Boolean(s.stepped && pi > 0 && pt.val !== s.points[pi - 1].val);
+                    if (s.stepped) {
+                      if (!isHov && !isLast && !isStepTransition) return null;
+                    } else if (isIntraday && s.points.length > 24 && !isHov && !isLast) {
+                      return null;
+                    }
                     const cx = timeX(pt.tsMs);
-                    const cy = valY(pt.val);
+                    const isClampedHigh = pt.val > yMax;
+                    const cy = isClampedHigh ? padTop + 2 : valY(pt.val);
                     if (s.source === 'vercel') {
                       const sz = isHov ? 4.5 : 3.2;
                       return (
-                        <rect
-                          key={`${s.id}-${pt.tsMs}`}
-                          x={(cx - sz).toFixed(1)}
-                          y={(cy - sz).toFixed(1)}
-                          width={(sz * 2).toFixed(1)}
-                          height={(sz * 2).toFixed(1)}
-                          transform={`rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})`}
-                          fill={s.color}
-                          stroke="var(--surface)"
-                          stroke-width="1.2"
-                        />
+                        <g key={`${s.id}-${pt.tsMs}`}>
+                          <rect
+                            x={(cx - sz).toFixed(1)}
+                            y={(cy - sz).toFixed(1)}
+                            width={(sz * 2).toFixed(1)}
+                            height={(sz * 2).toFixed(1)}
+                            transform={`rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})`}
+                            fill={s.color}
+                            stroke="var(--surface)"
+                            stroke-width="1.2"
+                          />
+                          {isClampedHigh && (
+                            <text
+                              x={cx.toFixed(1)}
+                              y={(padTop - 4).toFixed(1)}
+                              text-anchor="middle"
+                              fill="var(--seg-out)"
+                              font-size="10"
+                              font-weight="700"
+                              font-family="var(--font-mono)"
+                            >
+                              ↑
+                            </text>
+                          )}
+                        </g>
                       );
                     }
                     return (

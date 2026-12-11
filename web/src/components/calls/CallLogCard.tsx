@@ -111,6 +111,9 @@ function matchesSearch(
   if (think && think.toLowerCase().includes(q)) return true;
   const reply = cached?.replyPreview || r.replyPreview || '';
   if (reply && reply.toLowerCase().includes(q)) return true;
+  if (r.isSafetyBlocked && (q.includes('safety') || q.includes('安全') || q.includes('拦截'))) return true;
+  const errSummary = cached?.errorMessage || r.errorSummary || '';
+  if (errSummary && errSummary.toLowerCase().includes(q)) return true;
 
   return false;
 }
@@ -187,6 +190,7 @@ export function CallLogCard({
   const [slowTtftOnly, setSlowTtftOnly] = useState(false);
   const [lowCacheOnly, setLowCacheOnly] = useState(false);
   const [stallBufOnly, setStallBufOnly] = useState(false);
+  const [safetyBlockedOnly, setSafetyBlockedOnly] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
@@ -203,6 +207,7 @@ export function CallLogCard({
     setSlowTtftOnly(false);
     setLowCacheOnly(false);
     setStallBufOnly(false);
+    setSafetyBlockedOnly(false);
     setHighlightedIdx(null);
     setShowInherited(false);
     setExportMenuOpen(false);
@@ -240,18 +245,20 @@ export function CallLogCard({
     let slowTtft = 0;
     let lowCache = 0;
     let stallBuf = 0;
+    let safetyBlocked = 0;
     for (const r of modelScopedInvs) {
       if (r.ttftSec > 3) slowTtft += 1;
       if (r.cacheHitPct !== null && r.cacheHitPct < 60) lowCache += 1;
       if (r.isToolStall || r.isBuffered) stallBuf += 1;
+      if (r.isSafetyBlocked) safetyBlocked += 1;
     }
-    return { slowTtft, lowCache, stallBuf };
+    return { slowTtft, lowCache, stallBuf, safetyBlocked };
   }, [modelScopedInvs]);
 
   const trimmedSearch = searchQuery.trim().toLowerCase();
   const hasInvFilter =
     isFull &&
-    (Boolean(trimmedSearch) || Boolean(activeModelFilter) || slowTtftOnly || lowCacheOnly || stallBufOnly);
+    (Boolean(trimmedSearch) || Boolean(activeModelFilter) || slowTtftOnly || lowCacheOnly || stallBufOnly || safetyBlockedOnly);
   const isFlatMode = isFull && !compactOnly && (sortBy !== 'timeline' || hasInvFilter);
   const hasAnyActiveFilter = isFull && (hasInvFilter || compactOnly || sortBy !== 'timeline');
 
@@ -261,6 +268,7 @@ export function CallLogCard({
     setSlowTtftOnly(false);
     setLowCacheOnly(false);
     setStallBufOnly(false);
+    setSafetyBlockedOnly(false);
     if (compactOnly) onSetCompactOnly ? onSetCompactOnly(false) : onToggleCompactOnly();
     onClearModel?.();
   };
@@ -273,6 +281,7 @@ export function CallLogCard({
       if (slowTtftOnly && !(r.ttftSec > 3)) return false;
       if (lowCacheOnly && !(r.cacheHitPct !== null && r.cacheHitPct < 60)) return false;
       if (stallBufOnly && !(r.isToolStall || r.isBuffered)) return false;
+      if (safetyBlockedOnly && !r.isSafetyBlocked) return false;
       if (trimmedSearch && !matchesSearch(r, trimmedSearch, convId, turnByIdx, detailCache)) return false;
       return true;
     });
@@ -303,6 +312,7 @@ export function CallLogCard({
     slowTtftOnly,
     lowCacheOnly,
     stallBufOnly,
+    safetyBlockedOnly,
     trimmedSearch,
     convId,
     turnByIdx,
@@ -326,6 +336,7 @@ export function CallLogCard({
     if (slowTtftOnly && !(target.ttftSec > 3)) setSlowTtftOnly(false);
     if (lowCacheOnly && !(target.cacheHitPct !== null && target.cacheHitPct < 60)) setLowCacheOnly(false);
     if (stallBufOnly && !(target.isToolStall || target.isBuffered)) setStallBufOnly(false);
+    if (safetyBlockedOnly && !target.isSafetyBlocked) setSafetyBlockedOnly(false);
     if (trimmedSearch && !matchesSearch(target, trimmedSearch, convId, turnByIdx, detailCache)) {
       setSearchQuery('');
     }
@@ -343,7 +354,7 @@ export function CallLogCard({
       }
     }
 
-    const hasDetail = Boolean(target.hasThinking || target.hasReply || (target.toolCount || 0) > 0);
+    const hasDetail = Boolean(target.hasThinking || target.hasReply || (target.toolCount || 0) > 0 || target.isSafetyBlocked || target.hasError);
     if (onEnsureInvocationExpanded) {
       onEnsureInvocationExpanded(target.idx, hasDetail);
     } else if (!expandedRows.has(target.idx)) {
@@ -714,11 +725,12 @@ export function CallLogCard({
 
   const shouldScrollInline = isRecent && (showAllHistory || (compactOnly && effectiveCompactions.length > limit));
 
+  const showSafetyChip = anomalyCounts.safetyBlocked > 0 || safetyBlockedOnly;
   const showSlowChip = anomalyCounts.slowTtft > 0 || slowTtftOnly;
   const showLowCacheChip = anomalyCounts.lowCache > 0 || lowCacheOnly;
   const showStallChip = anomalyCounts.stallBuf > 0 || stallBufOnly;
   const showCompactChip = effectiveCompactions.length > 0 || compactOnly;
-  const hasChipRow = Boolean(activeModelFilter) || showSlowChip || showLowCacheChip || showStallChip || showCompactChip;
+  const hasChipRow = Boolean(activeModelFilter) || showSafetyChip || showSlowChip || showLowCacheChip || showStallChip || showCompactChip;
 
   return (
     <section id={isRecent ? undefined : 'call-log-card'} className="hud-card">
@@ -879,6 +891,18 @@ export function CallLogCard({
                 >
                   <span>{t.chipModelFilter(activeModelFilter)}</span>
                   <IconX size={10} />
+                </button>
+              )}
+              {showSafetyChip && (
+                <button
+                  type="button"
+                  className={`anomaly-chip is-bad${safetyBlockedOnly ? ' is-active' : ''}`}
+                  onClick={() => {
+                    if (compactOnly) onSetCompactOnly ? onSetCompactOnly(false) : onToggleCompactOnly();
+                    setSafetyBlockedOnly((p) => !p);
+                  }}
+                >
+                  {t.chipSafetyBlocked(anomalyCounts.safetyBlocked)}
                 </button>
               )}
               {showSlowChip && (

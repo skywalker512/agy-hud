@@ -102,7 +102,9 @@ function InvocationRowImpl({
   );
 
   const safeGenSec = Math.max(0, Number.isFinite(r.genSec) ? r.genSec : 0);
-  const hasDetail = Boolean(r.hasThinking || r.hasReply || (r.toolCount || 0) > 0);
+  const isSafetyBlocked = Boolean(r.isSafetyBlocked || r.errorKind === 'safety_filter');
+  const hasErrorDetail = Boolean(isSafetyBlocked || r.hasError || r.errorSummary || r.errorMessage);
+  const hasDetail = Boolean(r.hasThinking || r.hasReply || (r.toolCount || 0) > 0 || hasErrorDetail);
   const primary = r.isBuffered ? t.histBuf((safeGenSec * 1000).toFixed(0)) : `${fmtTps(r.genTps)} tok/s`;
 
   const inlineContent =
@@ -252,10 +254,25 @@ function InvocationRowImpl({
       })
     : undefined;
 
+  const fullErrorText = cached?.errorMessage || r.errorMessage || r.errorSummary || '';
+  const safetyTip = isSafetyBlocked
+    ? [
+        t.safetyBlockedBannerTitle,
+        typeof r.retriesRemaining === 'number'
+          ? r.retriesRemaining === 0
+            ? t.safetyBlockedBannerExhausted
+            : t.safetyBlockedBannerLeft(r.retriesRemaining)
+          : '',
+        r.errorSummary || '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : undefined;
+
   return (
     <div
       data-inv-idx={r.idx}
-      className={`history-row${isLatest ? ' is-latest' : ''}${expanded ? ' is-expanded' : ''}${highlighted ? ' is-jump-highlight' : ''}${r.isInherited ? ' is-inherited' : ''}`}
+      className={`history-row${isLatest ? ' is-latest' : ''}${isSafetyBlocked ? ' is-safety-blocked' : ''}${expanded ? ' is-expanded' : ''}${highlighted ? ' is-jump-highlight' : ''}${r.isInherited ? ' is-inherited' : ''}`}
       onClick={() => onToggle(r.idx, hasDetail)}
     >
       {/* Collapsed Row Line 1 */}
@@ -280,6 +297,11 @@ function InvocationRowImpl({
             <span className="row-micro-pill is-turn">T#{r.turnIndex}</span>
           )}
           <span className="history-model">{modelTag}</span>
+          {isSafetyBlocked && (
+            <span className="row-micro-pill is-diag-bad cursor-help" data-tip={safetyTip}>
+              {t.safetyBlockedTag(r.retriesRemaining)}
+            </span>
+          )}
           <span className={`cache-pill ${cTier}`}>{cPct}</span>
           {diagTag && (
             <span className={`row-micro-pill ${diagClass} cursor-help`} data-tip={diagTip}>
@@ -436,6 +458,31 @@ function InvocationRowImpl({
           {/* TAB 1: OVERVIEW (Instant, Zero Wait) */}
           {activeTab === 'overview' && (
             <div className="flex flex-col gap-2 min-w-0">
+              {hasErrorDetail && (
+                <div className="rounded-md border border-hud-bad/35 bg-tint-bad px-2.5 py-2 flex flex-col gap-1 min-w-0 text-hud-bad">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-hud text-[10.5px] font-semibold">
+                      {isSafetyBlocked ? t.safetyBlockedBannerTitle : 'Step Error'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-hud-mono text-[9.5px] opacity-90">
+                      {r.stopReason != null && <span>stopReason={r.stopReason}</span>}
+                      {typeof r.retriesRemaining === 'number' && (
+                        <span>
+                          {r.retriesRemaining === 0
+                            ? t.safetyBlockedBannerExhausted
+                            : t.safetyBlockedBannerLeft(r.retriesRemaining)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {fullErrorText && (
+                    <div className="font-hud-mono text-[10px] leading-[1.45] text-hud-fg opacity-90 whitespace-pre-wrap break-words max-h-[140px] overflow-y-auto">
+                      {fullErrorText}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* 1. 4-Cell Inset Summary Strip (TTFT first for instant latency triage) */}
               <div className="insp-grid-4 grid grid-cols-4 gap-1.5 min-w-0">
                 <div className="insp-cell">

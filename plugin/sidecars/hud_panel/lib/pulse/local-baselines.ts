@@ -27,9 +27,7 @@ export type TtftVerdictKind =
   | 'normal'
   | 'upstream_degraded'
   | 'cache_miss'
-  | 'large_context'
-  | 'local_concurrency'
-  | 'account_or_network';
+  | 'large_context';
 
 export interface GeminiModelGlobalPulse {
   family: string;
@@ -542,7 +540,7 @@ export function computeLocalGeminiBaselines(
 }
 
 /**
- * Attribute the latest Gemini invocation's TTFT latency into 5 actionable root causes
+ * Attribute the latest Gemini invocation's TTFT latency into 3 evidence-backed root causes
  * (plus `normal`), comparing current request vs context-stratified local 7d baseline vs OpenRouter 30m stats.
  */
 export function evaluateTtftAttribution({
@@ -637,8 +635,6 @@ export function evaluateTtftAttribution({
       verdict = 'upstream_degraded';
     } else if (isColdPrefill) {
       verdict = 'cache_miss';
-    } else if (inFlightCount >= 2) {
-      verdict = 'local_concurrency';
     } else if (withinElevatedGlobalBand && !isLargeContext) {
       verdict = 'upstream_degraded';
     } else if (
@@ -649,14 +645,6 @@ export function evaluateTtftAttribution({
       )
     ) {
       verdict = 'large_context';
-    } else if (
-      gP50 !== null
-      && gStatus === 'ok'
-      && ttft > Math.max(4.5, (gP90 ?? gP50 * 2.4) * 1.15)
-    ) {
-      verdict = 'account_or_network';
-    } else if (localRefP50 !== null && ttft >= Math.max(5.0, localRefP50 * 2.5)) {
-      verdict = 'account_or_network';
     }
   }
 

@@ -169,18 +169,55 @@ export function PulseApp() {
     return provs.size >= 2;
   }, [singleModel, effectiveIsIntraday, metric]);
 
-  const canShowVercelOnChart =
-    effectiveIsIntraday && !splitProviders && (metric === 'ttft' || metric === 'uptime');
+  const hasVercelForView = useMemo(() => {
+    if (metric !== 'ttft' && metric !== 'uptime') return false;
+    const selected = models.filter((m) => selectedFamilies.includes(m.family));
+    if (effectiveIsIntraday) {
+      return selected.some((m) => {
+        let count = 0;
+        for (const pt of m.series.intraday30m) {
+          const v = metric === 'ttft' ? pt.vercelTtftSec : (pt.vercelUptime15mPct ?? pt.vercelUptime1hPct);
+          if (typeof v === 'number' && Number.isFinite(v) && (metric === 'uptime' ? v >= 0 : v > 0)) count += 1;
+        }
+        return count >= 2;
+      });
+    }
+    return selected.some((m) => {
+      const arr = metric === 'ttft' ? m.series.vercelTtft7d : m.series.vercelUptime7d;
+      return Array.isArray(arr) && arr.length >= 2;
+    });
+  }, [models, selectedFamilies, effectiveIsIntraday, metric]);
 
-  const vercelDisabledReason = !effectiveIsIntraday
-    ? isZh ? 'Vercel AI Gateway 不提供 7 天历史，仅在 ≤24h 实时窗口提供旁证曲线' : 'Vercel AI Gateway has no 7d history; available on 2h/6h/24h'
-    : splitProviders
-      ? isZh ? '按线路拆解模式下不叠加 Vercel 曲线' : 'Disabled while splitting OpenRouter providers'
-      : metric === 'tps'
-        ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
-        : metric === 'cache'
-          ? isZh ? 'Vercel AI Gateway 不提供缓存命中率指标' : 'Vercel AI Gateway does not expose cache hit %'
-          : isZh ? 'Vercel AI Gateway 不提供 E2E 延迟指标' : 'Vercel AI Gateway does not expose E2E latency';
+  const canShowVercelOnChart =
+    !splitProviders && (metric === 'ttft' || metric === 'uptime') && hasVercelForView;
+
+  const vercelButtonLabel = !effectiveIsIntraday
+    ? '+ Vercel 7d'
+    : metric === 'uptime'
+      ? '+ Vercel 15m'
+      : range === '2h'
+        ? isZh ? '+ Vercel 1h参考' : '+ Vercel 1h ref'
+        : isZh ? '+ Vercel 1h桶' : '+ Vercel 1h';
+
+  const vercelLegendLabel = !effectiveIsIntraday
+    ? isZh ? 'Vercel AI (7d 日均)' : 'Vercel AI (7d daily)'
+    : metric === 'uptime'
+      ? isZh ? 'Vercel AI (15m 可用率)' : 'Vercel AI (15m uptime)'
+      : range === '2h'
+        ? isZh ? 'Vercel AI (1h 整点参考线)' : 'Vercel AI (1h ref line)'
+        : isZh ? 'Vercel AI (1h 整点阶梯)' : 'Vercel AI (1h hourly step)';
+
+  const vercelDisabledReason = splitProviders
+    ? isZh ? '按线路拆解模式下不叠加 Vercel 曲线' : 'Disabled while splitting OpenRouter providers'
+    : metric === 'tps'
+      ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
+      : metric === 'cache'
+        ? isZh ? 'Vercel AI Gateway 不提供缓存命中率指标' : 'Vercel AI Gateway does not expose cache hit %'
+        : metric === 'e2e'
+          ? isZh ? 'Vercel AI Gateway 不提供 E2E 延迟指标' : 'Vercel AI Gateway does not expose E2E latency'
+          : !effectiveIsIntraday
+            ? isZh ? '当前所选模型暂无 Vercel 7d 日线数据（等待 Worker 同步）' : 'No Vercel 7d daily series cached for selected models yet'
+            : isZh ? '当前窗口尚未采集到 Vercel 旁证数据' : 'No Vercel data captured in this window yet';
 
   const overallStatus = useMemo<'ok' | 'degraded' | 'outage' | 'loading'>(() => {
     if (!models.length && loading) return 'loading';
@@ -446,14 +483,18 @@ export function PulseApp() {
                 buttonClass="rounded-md px-2.5 py-1 text-[var(--muted)] hover:text-[var(--fg)] data-[active=true]:font-semibold data-[active=true]:text-[var(--fg)]"
               />
 
-              {/* Explicit + Vercel 1h cross-check toggle */}
+              {/* Explicit + Vercel cross-check toggle (1h step TTFT / 15m uptime / 7d daily) */}
               <button
                 type="button"
                 disabled={!canShowVercelOnChart}
                 onClick={() => setShowVercel((v) => !v)}
                 title={
                   canShowVercelOnChart
-                    ? isZh ? '叠加/隐藏 Vercel AI Gateway 1h Vertex 虚线旁证（沿用同模型色）' : 'Toggle Vercel AI Gateway 1h Vertex dashed cross-check (same model color)'
+                    ? !effectiveIsIntraday
+                      ? isZh ? '叠加/隐藏 Vercel AI Gateway 7d 日均虚线旁证（沿用同模型色）' : 'Toggle Vercel AI Gateway 7d daily dashed cross-check (same model color)'
+                      : metric === 'uptime'
+                        ? isZh ? '叠加/隐藏 Vercel AI Gateway 15m 实时可用率虚线旁证（沿用同模型色）' : 'Toggle Vercel AI Gateway 15m rolling uptime cross-check (same model color)'
+                        : isZh ? '叠加/隐藏 Vercel AI Gateway 1h 整点阶梯旁证（Vercel 首字按小时聚合）' : 'Toggle Vercel AI Gateway 1h hourly-bucket step cross-check (same model color)'
                     : vercelDisabledReason
                 }
                 class={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
@@ -465,7 +506,7 @@ export function PulseApp() {
                 }`}
               >
                 <span class="inline-block w-3 border-t-2 border-dashed border-current" />
-                <span>{isZh ? '+ Vercel 1h 旁证' : '+ Vercel 1h'}</span>
+                <span>{vercelButtonLabel}</span>
               </button>
 
               {singleModel && canSplitProviders && (
@@ -520,7 +561,7 @@ export function PulseApp() {
                   {showVercel && canShowVercelOnChart && (
                     <span class="inline-flex items-center gap-1.5">
                       <span class="inline-block w-3 border-t-2 border-dashed border-[var(--muted)]" />
-                      <span>{isZh ? 'Vercel AI (1h · Worker自采)' : 'Vercel AI (1h · Worker)'}</span>
+                      <span>{vercelLegendLabel}</span>
                     </span>
                   )}
                 </span>
@@ -542,7 +583,7 @@ export function PulseApp() {
               onSoloModel={(fam) => {
                 setSplitProviders(false);
                 setSelectedFamilies([fam]);
-                if (effectiveIsIntraday && (metric === 'ttft' || metric === 'uptime')) {
+                if (metric === 'ttft' || metric === 'uptime') {
                   setShowVercel(true);
                 }
                 setExpandedFamily(fam);
@@ -570,8 +611,8 @@ export function PulseApp() {
             </h2>
             <p class="mt-1.5 text-[12.5px] leading-relaxed text-[var(--muted)]">
               {isZh
-                ? 'OpenRouter 统计为近 30 分钟滚动窗口（每 5 分钟采样写入 24 小时环形缓存），Vercel AI Gateway 为近 1 小时 Vertex TTFT 与可用率旁证（因吞吐口径不同，TPS 不跨源叠加）。两源永不混算平均：实线为 OpenRouter、同色虚线为 Vercel 1h；当 OpenRouter 偏慢但 Vercel Vertex 仍在 7 天基线正常区间且可用率 ≥99% 时，标记为「OpenRouter 路由偏慢 · Vercel 正常」以消除误报。'
-                : 'OpenRouter reports a 30m rolling window (sampled every 5m into a 24h ring buffer), while Vercel AI Gateway provides a 1h Vertex TTFT & uptime cross-check (TPS is omitted on Vercel due to differing throughput definitions). Sources are never averaged: solid lines show OpenRouter and matching dashed lines show Vercel 1h, using each model’s 7d baseline for dual-source consensus.'}
+                ? 'OpenRouter 统计为近 30 分钟滚动窗口（每 5 分钟采样写入 24 小时环形缓存）与 7 天日均；Vercel AI Gateway 首字延迟为整点 1 小时桶（盘中以阶梯线 / 2h 参考虚线诚实呈现，7 天视图叠加日均曲线）、可用率优先采 15 分钟细粒度滚动（因吞吐口径不同，TPS 不跨源叠加）。两源永不混算平均：当 OpenRouter 持续偏慢且覆盖整点刷新周期后，若 Vercel 15m/1h 可用率均 ≥99% 且首字仍在 7 天基线正常区间，才标记为「OpenRouter 路由偏慢 · Vercel 正常」以避免小时桶滞后误报。'
+                : 'OpenRouter reports a 30m rolling window (5m samples in a 24h ring buffer) plus 7d daily averages; Vercel AI Gateway exposes fixed hourly TTFT buckets (rendered honestly as hourly steps / 2h reference lines, plus 7d daily overlays) and 15m rolling uptime (TPS is omitted on Vercel due to differing throughput definitions). Sources are never averaged, and openrouter_routing consensus requires both Vercel 15m/1h uptime ≥99% and confirmation across an hourly bucket boundary.'}
             </p>
           </div>
 

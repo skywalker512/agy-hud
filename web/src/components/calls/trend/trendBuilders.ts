@@ -323,6 +323,14 @@ export function buildPopoverGrid(
   const vis = Math.max(0, r.candidateTokens || totOut - thk);
 
   if (metric === 'ttft') {
+    if (r.isLive) {
+      return [
+        { k: tt.popGenTime, v: r.isLiveStreaming ? `+${fmtSec(r.genSec)}…` : '--' },
+        { k: tt.popTotalTime, v: `${fmtSec(r.totalSec)}…` },
+        { k: tt.popCache, v: '--' },
+        { k: tt.popContext, v: r.totalContext > 0 ? `~${fmtNum(r.totalContext)}` : '--' },
+      ];
+    }
     return [
       { k: tt.popGenTime, v: fmtSec(r.genSec) },
       { k: tt.popTotalTime, v: fmtSec(r.totalSec) },

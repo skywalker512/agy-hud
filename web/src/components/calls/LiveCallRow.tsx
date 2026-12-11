@@ -1,7 +1,7 @@
 import { useStopwatchMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type { ActiveStep } from '../../types/telemetry';
-import { fmtSec, formatLiveStage, formatModelTag, ttftTier } from '../../utils/format';
+import { fmtSec, fmtUsd, formatLiveStage, formatModelTag, ttftTier } from '../../utils/format';
 import { ContentBlocks } from './ContentBlocks';
 
 interface LiveCallRowProps {
@@ -25,10 +25,14 @@ export function LiveCallRow({
   }
 
   const isCompact = activeStep.stepType === 23;
+  const safetyRetry = !isCompact && activeStep.retryInfo?.kind === 'safety_filter' ? activeStep.retryInfo : null;
   const idxLabel = isCompact ? t.compactBadge : `#${invCount + 1}`;
   const modelTag = formatModelTag(activeStep.modelId, activeStep.modelDisplay, activeStep.model) || 'Pending';
   const st = formatLiveStage(activeStep, serverTimeMs, nowMs, t, latestContext);
-  const pillCls = st.isCompact ? 'compact' : st.isStreaming ? 'stream' : 'wait';
+  const pillCls = safetyRetry ? 'safety' : st.isCompact ? 'compact' : st.isStreaming ? 'stream' : 'wait';
+  const badgeText = safetyRetry
+    ? t.safetyRetryBadge(safetyRetry.retriesRemaining, safetyRetry.attemptNumber)
+    : st.badge;
 
   const startMs = activeStep.createdAtMs || serverTimeMs || nowMs;
   const liveTtftSec = !isCompact
@@ -41,6 +45,23 @@ export function LiveCallRow({
     : null;
   const liveTtftTier = liveTtftSec !== null ? ttftTier(liveTtftSec) : 'fast';
 
+  const detailText = safetyRetry
+    ? t.safetyRetryLiveDetail(
+        safetyRetry.blockedCount,
+        safetyRetry.attemptNumber,
+        safetyRetry.retriesRemaining,
+        safetyRetry.wastedSec > 0 ? fmtSec(safetyRetry.wastedSec) : '',
+        safetyRetry.wastedCostUSD >= 0.005 ? fmtUsd(safetyRetry.wastedCostUSD) : '',
+        st.isStreaming,
+      )
+    : st.detail;
+
+  const retryPipsTotal =
+    safetyRetry && safetyRetry.maxRetries && safetyRetry.maxRetries > 0
+      ? Math.min(6, safetyRetry.maxRetries)
+      : 0;
+  const retryPipsBlocked = safetyRetry ? Math.min(retryPipsTotal, safetyRetry.blockedCount) : 0;
+
   const hasLiveBody =
     !isCompact &&
     Boolean(
@@ -50,7 +71,7 @@ export function LiveCallRow({
     );
 
   const liveWaitCls =
-    !isCompact && !st.isStreaming && liveTtftSec !== null
+    !isCompact && !st.isStreaming && liveTtftSec !== null && !safetyRetry
       ? liveTtftTier === 'slow'
         ? ' is-waiting-stalled'
         : liveTtftTier === 'mid'
@@ -59,21 +80,36 @@ export function LiveCallRow({
       : '';
 
   return (
-    <div className={`history-row is-live-call relative${isCompact ? ' is-compact' : ''}${liveWaitCls}`}>
+    <div className={`history-row is-live-call relative${isCompact ? ' is-compact' : ''}${safetyRetry ? ' is-safety-retry' : ''}${liveWaitCls}`}>
       <div className="flex items-center justify-between gap-1.5 min-w-0">
-        <div className="flex items-center gap-[5px] min-w-0 flex-1">
+        <div className="flex items-center gap-[5px] min-w-0 flex-1 flex-wrap">
           {isCompact ? (
             <span className="compact-pill">{idxLabel}</span>
           ) : (
             <span className="font-hud-mono text-[11px] text-hud-muted shrink-0">{idxLabel}</span>
           )}
           <span className="history-model">{modelTag}</span>
-          <span className={`live-stage-pill ${pillCls}`}>{st.badge}</span>
+          <span className={`live-stage-pill ${pillCls}`}>
+            {safetyRetry && <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />}
+            <span>{badgeText}</span>
+          </span>
+          {retryPipsTotal > 0 && (
+            <span className="inline-flex items-center gap-[3px] shrink-0 text-hud-bad" aria-hidden="true">
+              {Array.from({ length: retryPipsTotal }).map((_, i) => (
+                <span
+                  key={i}
+                  className={`w-[5.5px] h-[5.5px] rounded-full ${
+                    i < retryPipsBlocked ? 'bg-hud-bad' : 'border border-current opacity-40'
+                  }`}
+                />
+              ))}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {!isCompact && liveTtftSec !== null ? (
             <>
-              <span className={`ttft-pill ${liveTtftTier}`}>
+              <span className={`ttft-pill ${safetyRetry ? 'slow' : liveTtftTier}`}>
                 {!st.isStreaming && <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />}
                 <span>TTFT {st.isStreaming ? fmtSec(liveTtftSec) : `${liveTtftSec.toFixed(1)}s…`}</span>
               </span>
@@ -91,8 +127,8 @@ export function LiveCallRow({
         </div>
       </div>
 
-      <div className="font-hud-mono text-[10.5px] leading-[1.4] text-hud-muted break-words">
-        {st.detail}
+      <div className={`font-hud-mono text-[10.5px] leading-[1.4] break-words ${safetyRetry ? 'text-hud-bad' : 'text-hud-muted'}`}>
+        {detailText}
       </div>
 
       {hasLiveBody && (

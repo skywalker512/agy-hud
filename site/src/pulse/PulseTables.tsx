@@ -33,8 +33,8 @@ export function PulseUnifiedTable({
           </h2>
           <p class="mt-0.5 text-[12px] text-[var(--muted)]">
             {isZh
-              ? '同表对比 OpenRouter (30m) P50–P99 长尾延迟与 Vercel AI Gateway (1h) 实测；点击任意模型行展开 Google Vertex / AI Studio 线路可用率与标价。'
-              : 'Compare OpenRouter (30m) P50–P99 latency ladders against Vercel AI Gateway (1h); click any model row to expand Vertex / AI Studio route uptime and pricing.'}
+              ? '同表对比 OpenRouter (30m) P50–P99 长尾延迟与 Vercel AI Gateway（1h 整点桶首字 · 15m 滚动可用率）；点击任意模型行展开 Google Vertex / AI Studio 线路可用率与标价。'
+              : 'Compare OpenRouter (30m) P50–P99 latency ladders against Vercel AI Gateway (1h hourly TTFT · 15m rolling uptime); click any model row to expand Vertex / AI Studio route uptime and pricing.'}
           </p>
         </div>
         {insights && insights.totalToolCalls24h > 0 && (
@@ -53,7 +53,7 @@ export function PulseUnifiedTable({
               <th class="py-2 pr-3">{isZh ? '模型' : 'Model'}</th>
               <th class="py-2 pr-3">OpenRouter TTFT P50 / P90 / P99</th>
               <th class="py-2 pr-3">{isZh ? 'OpenRouter 吞吐' : 'OpenRouter TPS'}</th>
-              <th class="py-2 pr-3">{isZh ? 'Vercel 1h (首字 · 可用)' : 'Vercel 1h (TTFT · Up)'}</th>
+              <th class="py-2 pr-3">{isZh ? 'Vercel (1h首字 · 15m可用)' : 'Vercel (1h TTFT · 15m Up)'}</th>
               <th class="py-2 pr-3">{isZh ? '均上下文' : 'Avg Ctx'}</th>
               <th class="py-2 pr-3">{isZh ? '思考' : 'Think'}</th>
               <th class="py-2 pr-3">{isZh ? 'Tool 报错' : 'Tool Err'}</th>
@@ -117,13 +117,13 @@ export function PulseUnifiedTable({
                       </span>
                     </td>
                     <td class="py-2.5 pr-3 font-mono whitespace-nowrap">
-                      {vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null) ? (
+                      {vercel && (vercel.p50TtftSec !== null || (vercel.uptime15mPct ?? vercel.uptime1hPct) !== null) ? (
                         <span class="text-[var(--fg-2)]">
                           <span class="font-semibold text-[var(--fg)]">
                             {vercel.p50TtftSec !== null ? `${vercel.p50TtftSec.toFixed(1)}s` : '--'}
                           </span>
                           <span class="text-[var(--faint)]"> · </span>
-                          <span>{fmtUptime(vercel.uptime1hPct ?? vercel.uptime15mPct)}</span>
+                          <span>{fmtUptime(vercel.uptime15mPct ?? vercel.uptime1hPct)}</span>
                         </span>
                       ) : (
                         <span class="text-[var(--faint)]">--</span>
@@ -228,7 +228,7 @@ export function PulseUnifiedTable({
 
                           <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
                             <div class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">
-                              {isZh ? 'Vercel AI Gateway (1h)' : 'Vercel AI Gateway (1h)'}
+                              {isZh ? 'Vercel AI Gateway (1h桶 / 15m可用)' : 'Vercel AI Gateway (1h / 15m Up)'}
                             </div>
                             {vercel?.endpoints && vercel.endpoints.length > 0 ? (
                               <div class="flex flex-col gap-2 font-mono text-[11.5px] tabular-nums">
@@ -239,8 +239,8 @@ export function PulseUnifiedTable({
                                   >
                                     <div class="flex items-center justify-between gap-2">
                                       <span class="font-sans text-[12px] font-semibold text-[var(--fg)]">{ve.provider}</span>
-                                      <span style={{ color: (ve.uptime1hPct ?? 100) < 98 ? 'var(--seg-out)' : 'var(--seg-cache)' }}>
-                                        1h {fmtUptime(ve.uptime1hPct)}
+                                      <span style={{ color: ((ve.uptime15mPct ?? ve.uptime1hPct) ?? 100) < 98 ? 'var(--seg-out)' : 'var(--seg-cache)' }}>
+                                        15m {fmtUptime(ve.uptime15mPct)} · 1h {fmtUptime(ve.uptime1hPct)}
                                       </span>
                                     </div>
                                     <div class="flex items-center justify-between text-[11px] text-[var(--muted)]">

@@ -69,9 +69,47 @@ export interface ForkInfo {
   sessionChanged: boolean;
 }
 
+export type StepErrorKind = 'safety_filter' | 'error';
+
+export interface RetryContextInfo {
+  kind: StepErrorKind;
+  blockedCount: number;
+  attemptNumber: number;
+  maxRetries: number | null;
+  retriesRemaining: number | null;
+  firstBlockedAtMs: number;
+  lastBlockedAtMs: number;
+  wastedSec: number;
+  wastedCostUSD: number;
+  message: string;
+  shortMessage: string;
+}
+
+export interface LatestTurnSafetySummary {
+  turnIndex: number | null;
+  blockedCount: number;
+  wastedSec: number;
+  wastedCostUSD: number;
+  recovered: boolean;
+  retriesExhausted: boolean;
+  retriesRemaining: number | null;
+  lastBlockedAtMs: number;
+  shortMessage: string;
+}
+
 export interface Invocation {
   idx: number;
   stepIdx: number | null;
+  stepStatus?: number | null;
+  stopReason?: number | null;
+  errorKind?: StepErrorKind;
+  isSafetyBlocked?: boolean;
+  retriesRemaining?: number | null;
+  errorSummary?: string;
+  errorMessage?: string;
+  hasError?: boolean;
+  isLive?: boolean;
+  isLiveStreaming?: boolean;
   turnIndex: number | null;
   lastStepIndex: number | null;
   botId: string;
@@ -195,6 +233,7 @@ export interface ActiveStep {
   replyChars: number;
   replyTruncated?: boolean;
   toolCalls: ToolCallItem[];
+  retryInfo?: RetryContextInfo | null;
 }
 
 export interface PendingCompact {
@@ -262,6 +301,9 @@ export interface TelemetrySummary {
   pricedCount: number;
   unpricedCount: number;
   latestCallMs: number;
+  safetyBlockedCount?: number;
+  safetyWastedSec?: number;
+  safetyWastedCostUSD?: number;
   sessionQuota?: SessionQuotaUsage | null;
 }
 
@@ -741,9 +783,7 @@ export type TtftVerdictKind =
   | 'normal'
   | 'upstream_degraded'
   | 'cache_miss'
-  | 'large_context'
-  | 'local_concurrency'
-  | 'account_or_network';
+  | 'large_context';
 
 export interface GeminiEndpointPulse {
   endpointId: string;
@@ -852,16 +892,19 @@ export interface GeminiIntradayPoint {
   requestCount30m?: number;
   vercelTtftSec?: number | null;
   vercelTps?: number | null;
+  vercelUptime15mPct?: number | null;
   vercelUptime1hPct?: number | null;
   byProvider?: Record<string, { ttft?: number | null; tps?: number | null; cache?: number | null }>;
 }
 
 export interface GeminiModelTimeSeries {
   ttft7d: GeminiTimeSeriesPoint[];
+  vercelTtft7d?: GeminiTimeSeriesPoint[];
   e2e7d?: GeminiTimeSeriesPoint[];
   tps7d: GeminiTimeSeriesPoint[];
   cache7d: GeminiTimeSeriesPoint[];
   uptime7d?: GeminiTimeSeriesPoint[];
+  vercelUptime7d?: GeminiTimeSeriesPoint[];
   uptime24h: GeminiUptimeBucket[];
   intraday30m?: GeminiIntradayPoint[];
 }
@@ -1013,7 +1056,7 @@ export interface GeminiPulseSnapshot {
   error?: string;
 }
 
-export type AdvisoryKind = 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind = 'safety_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
 export interface AdvisoryAction {
@@ -1129,6 +1172,8 @@ export interface StatsSnapshot {
   currentModel?: CurrentModelInfo | null;
   summary?: TelemetrySummary;
   activeStep?: ActiveStep | null;
+  activeRetry?: RetryContextInfo | null;
+  latestTurnSafety?: LatestTurnSafetySummary | null;
   pendingCompact?: PendingCompact | null;
   compactions?: Compaction[];
   reverts?: RevertEvent[];
@@ -1145,6 +1190,11 @@ export interface CallDetailPayload {
   toolCalls?: ToolCallItem[];
   summaryPreview?: string;
   promptFull?: string;
+  errorMessage?: string;
+  errorSummary?: string;
+  errorKind?: StepErrorKind | null;
+  stopReason?: number | null;
+  retriesRemaining?: number | null;
 }
 
 export interface CallDetailResponse {
@@ -1157,6 +1207,133 @@ export interface CallDetailResponse {
 }
 
 export type PulseSubTab = 'cloud' | 'runtime';
+export type CallsScope = 'session' | 'global';
+export type GlobalCallsWindow = '24h' | '7d' | '30d';
+export type GlobalCallsMetric = 'ttft' | 'tps' | 'cache' | 'calls';
+
+export interface GlobalCallsSummary {
+  calls: number;
+  conversations: number;
+  sources: { app: number; cli: number; ide: number };
+  ttft: {
+    n: number;
+    p50: number | null;
+    p90: number | null;
+    p95: number | null;
+    avg: number | null;
+    max: number | null;
+    slow3: number;
+    slow10: number;
+  };
+  tps: {
+    n: number;
+    p50: number | null;
+    avg: number | null;
+    peak: number | null;
+  };
+  cache: {
+    hitPct: number | null;
+    cachedInput: number;
+    newInput: number;
+    outputTokens: number;
+    savedUSD: number;
+    coldCalls: number;
+    promptCalls: number;
+  };
+  costUSD: number;
+  avgPromptTokens: number | null;
+  medianPromptTokens: number | null;
+}
+
+export interface GlobalCallsModelRow {
+  family: string;
+  poolKey: string;
+  calls: number;
+  conversations: number;
+  sources: { app: number; cli: number; ide: number };
+  ttftP50: number | null;
+  ttftP90: number | null;
+  ttftP95: number | null;
+  ttftAvg: number | null;
+  slow3Count: number;
+  slow10Count: number;
+  tpsP50: number | null;
+  tpsAvg: number | null;
+  cacheHitPct: number | null;
+  coldCalls: number;
+  promptCalls: number;
+  cachedInput: number;
+  newInput: number;
+  outputTokens: number;
+  costUSD: number;
+  savedUSD: number;
+  medianPromptTokens: number | null;
+}
+
+export interface GlobalCallsBucket {
+  bucketMs: number;
+  bucketEndMs: number;
+  label: string;
+  calls: number;
+  conversations: number;
+  ttftP50: number | null;
+  ttftP95: number | null;
+  ttftAvg: number | null;
+  tpsP50: number | null;
+  tpsAvg: number | null;
+  cacheHitPct: number | null;
+  cachedInput: number;
+  newInput: number;
+  outputTokens: number;
+  costUSD: number;
+  savedUSD: number;
+  coldCalls: number;
+  slow10Count: number;
+  medianPromptTokens: number | null;
+}
+
+export interface GlobalCallAnomalyItem {
+  ts: number;
+  convId: string;
+  convTitle: string;
+  source: 'app' | 'cli' | 'ide';
+  family: string;
+  poolKey: string;
+  ttftSec: number | null;
+  genTps: number | null;
+  newInput: number;
+  cachedInput: number;
+  outputTokens: number;
+  totalPromptTokens: number;
+  cacheHitPct: number | null;
+  costUSD: number;
+  savedUSD: number;
+  isCold: boolean;
+  isSlowTtft: boolean;
+  isSevereTtft: boolean;
+}
+
+export interface GlobalCallsReport {
+  available: boolean;
+  generatedAtMs: number;
+  window: GlobalCallsWindow;
+  windowStartMs: number;
+  windowEndMs: number;
+  bucketMs: number;
+  family: string;
+  indexing: boolean;
+  indexedCount: number;
+  dbCount: number;
+  summary: GlobalCallsSummary;
+  models: GlobalCallsModelRow[];
+  buckets: GlobalCallsBucket[];
+  anomalies: {
+    slowest: GlobalCallAnomalyItem[];
+    coldest: GlobalCallAnomalyItem[];
+    recent: GlobalCallAnomalyItem[];
+  };
+  error?: string;
+}
 
 export type RuntimeProcessCategory =
   | 'ui'

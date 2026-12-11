@@ -163,6 +163,14 @@
     @apply text-seg-think;
     background: var(--tint-think);
   }
+  .status-badge.safety {
+    @apply text-hud-bad font-semibold;
+    background: var(--tint-bad);
+    max-width: 195px;
+  }
+  .status-badge.safety .dot {
+    animation: hud-pulse 0.9s ease-in-out infinite;
+  }
   .status-badge.idle {
     @apply text-hud-muted bg-hud-fill;
   }
@@ -186,6 +194,15 @@
   .model-pill.is-tool {
     background: color-mix(in srgb, var(--hud-warn) 9%, var(--hud-card));
     border-color: color-mix(in srgb, var(--hud-warn) 32%, transparent);
+  }
+  .model-pill.is-safety {
+    background: color-mix(in srgb, var(--hud-bad) 10%, var(--hud-card));
+    border-color: color-mix(in srgb, var(--hud-bad) 38%, transparent);
+  }
+  .model-pill.is-safety .model-dot {
+    background: var(--hud-bad);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--hud-bad) 22%, transparent);
+    animation: hud-pulse 0.9s ease-in-out infinite;
   }
   .model-dot {
     @apply w-1.5 h-1.5 rounded-full bg-hud-muted shrink-0 opacity-65;

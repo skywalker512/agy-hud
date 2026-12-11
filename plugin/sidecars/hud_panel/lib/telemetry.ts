@@ -3,6 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ACTIVE_STEP_STATUSES,
+  clipText,
   inferAppDataSource,
   KNOWN_MODEL_ENUMS,
   mergeIntervalDurationSec,
@@ -14,14 +15,44 @@ import {
 import { getLsModelCatalogVersion } from './ls-client.ts';
 import { computeCallCost, resolveModelPricing } from './pricing.ts';
 import {
+  classifyStepError,
+  cleanErrorReasonText,
   parseCompactPayload,
   parseContextBreakdown,
+  parseErrorStepPayload,
   parseGenRow,
   parseParentReference,
   parsePlannerPayload,
   parseStepMetadata,
   parseUserPromptPayload,
+  type StepErrorKind,
 } from './protobuf.ts';
+
+export interface RetryContextInfo {
+  kind: StepErrorKind;
+  blockedCount: number;
+  attemptNumber: number;
+  maxRetries: number | null;
+  retriesRemaining: number | null;
+  firstBlockedAtMs: number;
+  lastBlockedAtMs: number;
+  wastedSec: number;
+  wastedCostUSD: number;
+  message: string;
+  shortMessage: string;
+}
+
+export interface LatestTurnSafetySummary {
+  turnIndex: number | null;
+  blockedCount: number;
+  wastedSec: number;
+  wastedCostUSD: number;
+  recovered: boolean;
+  retriesExhausted: boolean;
+  retriesRemaining: number | null;
+  lastBlockedAtMs: number;
+  shortMessage: string;
+}
 
 export type CacheDiagKind =
   | 'side_cold'
@@ -221,7 +252,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
     const gmRows: any[] = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
     const stepRows: any[] = db.prepare(
-      'SELECT idx, step_type, status, metadata, CASE WHEN step_type IN (14, 15, 23) OR status IN (1, 2) THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'
+      'SELECT idx, step_type, status, metadata, CASE WHEN step_type IN (14, 15, 17, 23) OR status IN (1, 2) THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'
     ).all();
 
     let trajectoryType = 0;
@@ -272,6 +303,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     const toolStepsByGmIdx = new Map<number, any[]>();
     const rawToolSteps: any[] = [];
     const compactionRows: any[] = [];
+    const errorStepByStepIdx = new Map<number, any>();
     const turns: any[] = [];
     const stepMetaList: any[] = [];
     const toolIntervals: [number, number][] = [];
@@ -324,13 +356,42 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       } else if (s.step_type === 15) {
         pendingCompactRaw = null;
         const content = s.step_payload ? parsePlannerPayload(s.step_payload, false) : null;
-        const entry = { stepIdx: s.idx, meta, content };
+        const errorKind = classifyStepError(content?.errorMessage || '', content?.stopReason ?? null, s.status);
+        const entry = {
+          stepIdx: s.idx,
+          status: s.status,
+          meta,
+          content,
+          stopReason: content?.stopReason ?? null,
+          errorKind,
+          errorMessage: content?.errorMessage || '',
+          retriesRemaining: null as number | null,
+          retryMessage: '',
+        };
         lastPlannerEntry = entry;
         plannerByStepIdx.set(s.idx, entry);
         if (meta.gmIdx !== null) plannerByGmIdx.set(meta.gmIdx, entry);
         if (meta.botId) plannerByBotId.set(meta.botId, entry);
       } else if (s.step_type === 17) {
         pendingCompactRaw = null;
+        const errInfo = parseErrorStepPayload(s.step_payload);
+        if (errInfo) {
+          errorStepByStepIdx.set(s.idx, { stepIdx: s.idx, meta, ...errInfo });
+          if (
+            lastPlannerEntry
+            && lastPlannerEntry.stepIdx < s.idx
+            && (lastPlannerEntry.status === 7 || lastPlannerEntry.errorKind || errInfo.errorKind === 'safety_filter')
+          ) {
+            lastPlannerEntry.retriesRemaining = errInfo.retriesRemaining;
+            if (!lastPlannerEntry.errorKind && errInfo.errorKind) {
+              lastPlannerEntry.errorKind = errInfo.errorKind;
+            }
+            if (!lastPlannerEntry.errorMessage && errInfo.message) {
+              lastPlannerEntry.errorMessage = errInfo.message;
+            }
+            lastPlannerEntry.retryMessage = errInfo.message;
+          }
+        }
       } else if (s.step_type === 23) {
         const isDone = TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0 || meta.completedAtMs > 0;
         if (isDone) {
@@ -482,9 +543,21 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         || Boolean(parsed.cascadeId && ownCascadeId && parsed.cascadeId !== ownCascadeId)
       );
 
+      const errorMessage = linked?.retryMessage || linked?.errorMessage || '';
+      const errorKind: StepErrorKind | undefined = linked?.errorKind || undefined;
+      const isSafetyBlocked = errorKind === 'safety_filter';
+      const errorSummary = errorMessage ? clipText(cleanErrorReasonText(errorMessage), 180) : '';
+
       invocations.push({
         ...parsed,
         stepIdx: resolvedStepIdx,
+        stepStatus: linked?.status ?? null,
+        stopReason: linked?.stopReason ?? null,
+        errorKind,
+        isSafetyBlocked,
+        retriesRemaining: linked?.retriesRemaining ?? undefined,
+        errorSummary,
+        errorMessage,
         turnIndex: turn ? turn.turnIndex : null,
         timestampMs,
         isInherited,
@@ -619,12 +692,107 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       });
     }
 
+    // Detect trailing safety-filter / error retry streak in the current turn
+    const invByStepIdx = new Map<number, any>();
+    for (const inv of invocations) {
+      if (inv.stepIdx !== null && inv.stepIdx !== undefined) {
+        invByStepIdx.set(inv.stepIdx, inv);
+      }
+    }
+
+    let activeRetry: RetryContextInfo | null = null;
+    {
+      let blockedCount = 0;
+      let retriesRemaining: number | null = null;
+      let firstBlockedAtMs = 0;
+      let lastBlockedAtMs = 0;
+      let wastedSec = 0;
+      let wastedCostUSD = 0;
+      let latestMessage = '';
+      let streakKind: StepErrorKind | null = null;
+      const countedStepIdxs = new Set<number>();
+
+      for (let i = stepMetaList.length - 1; i >= 0; i--) {
+        const { s, meta } = stepMetaList[i];
+        if (activeStepRaw && s.idx === activeStepRaw.idx) continue;
+        if (s.step_type === 14 || s.step_type === 23) break;
+        if (s.step_type === 17) {
+          const errStep = errorStepByStepIdx.get(s.idx);
+          if (!errStep || (!errStep.errorKind && errStep.retriesRemaining === null)) break;
+          if (streakKind !== 'safety_filter' && errStep.errorKind) {
+            streakKind = errStep.errorKind;
+          }
+          if (retriesRemaining === null && errStep.retriesRemaining !== null) {
+            retriesRemaining = errStep.retriesRemaining;
+          }
+          if (!latestMessage && errStep.message) {
+            latestMessage = errStep.message;
+          }
+          const ts = meta.completedAtMs || meta.endAtMs || meta.createdAtMs || 0;
+          if (ts > 0) {
+            if (!lastBlockedAtMs || ts > lastBlockedAtMs) lastBlockedAtMs = ts;
+            if (!firstBlockedAtMs || ts < firstBlockedAtMs) firstBlockedAtMs = ts;
+          }
+          continue;
+        }
+        if (s.step_type === 15) {
+          const pEntry = plannerByStepIdx.get(s.idx);
+          const isFailed = Boolean(pEntry && (pEntry.errorKind || pEntry.status === 7));
+          if (!isFailed) break;
+          if (!countedStepIdxs.has(s.idx)) {
+            countedStepIdxs.add(s.idx);
+            blockedCount += 1;
+            const inv = invByStepIdx.get(s.idx);
+            if (inv) {
+              wastedSec += Number(inv.totalSec || 0);
+              if (inv.priced) wastedCostUSD += Number(inv.costUSD || 0);
+            }
+          }
+          if (streakKind !== 'safety_filter' && pEntry.errorKind) {
+            streakKind = pEntry.errorKind;
+          }
+          if (retriesRemaining === null && pEntry.retriesRemaining !== null && pEntry.retriesRemaining !== undefined) {
+            retriesRemaining = pEntry.retriesRemaining;
+          }
+          if (!latestMessage && (pEntry.retryMessage || pEntry.errorMessage)) {
+            latestMessage = pEntry.retryMessage || pEntry.errorMessage;
+          }
+          const startTs = meta.startedAtMs || meta.createdAtMs || 0;
+          const endTs = meta.completedAtMs || meta.endAtMs || startTs;
+          if (startTs > 0 && (!firstBlockedAtMs || startTs < firstBlockedAtMs)) firstBlockedAtMs = startTs;
+          if (endTs > 0 && (!lastBlockedAtMs || endTs > lastBlockedAtMs)) lastBlockedAtMs = endTs;
+          continue;
+        }
+        // Any other completed non-error step (e.g. tool call) ends the retry streak
+        break;
+      }
+
+      if ((blockedCount > 0 || retriesRemaining !== null) && streakKind) {
+        const effBlocked = Math.max(1, blockedCount);
+        const maxRetries = retriesRemaining !== null ? effBlocked + retriesRemaining : null;
+        activeRetry = {
+          kind: streakKind,
+          blockedCount: effBlocked,
+          attemptNumber: effBlocked + 1,
+          maxRetries,
+          retriesRemaining,
+          firstBlockedAtMs,
+          lastBlockedAtMs,
+          wastedSec: Number(wastedSec.toFixed(2)),
+          wastedCostUSD: Number(wastedCostUSD.toFixed(5)),
+          message: latestMessage,
+          shortMessage: latestMessage ? clipText(cleanErrorReasonText(latestMessage), 180) : '',
+        };
+      }
+    }
+
     let activeStep: any = null;
     if (activeStepRaw) {
       const resolved = resolveEnumModel(activeStepRaw.modelEnum, localEnumMap, conversations);
       const turn = findTurnForStep(turns, activeStepRaw.idx) || (turns.length ? turns[turns.length - 1] : null);
       activeStep = {
         ...activeStepRaw,
+        ...(activeStepRaw.stepType === 15 && activeRetry ? { retryInfo: activeRetry } : {}),
         turnIndex: turn ? turn.turnIndex : null,
         model: resolved?.model || '',
         modelId: resolved?.modelId || '',
@@ -863,6 +1031,9 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     let latestCallMs = 0;
     let peakGenTps = 0;
     let latestSustained: any = null;
+    let safetyBlockedCount = 0;
+    let safetyWastedSec = 0;
+    let safetyWastedCostUSD = 0;
 
     for (const inv of summaryInvocations) {
       totalOutput += inv.outputTokens;
@@ -879,8 +1050,13 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       } else {
         unpricedCount += 1;
       }
+      if (inv.isSafetyBlocked) {
+        safetyBlockedCount += 1;
+        safetyWastedSec += inv.totalSec || 0;
+        if (inv.priced) safetyWastedCostUSD += inv.costUSD || 0;
+      }
       if (inv.timestampMs > latestCallMs) latestCallMs = inv.timestampMs;
-      if (!inv.isBuffered) {
+      if (!inv.isBuffered && !inv.isSafetyBlocked) {
         latestSustained = inv;
         sustainedOutput += inv.outputTokens;
         sustainedGenSec += inv.genSec;
@@ -940,6 +1116,30 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
             }
           : null);
 
+    let latestTurnSafety: LatestTurnSafetySummary | null = null;
+    if (latest) {
+      const targetTurnIdx = latest.turnIndex;
+      const turnSafetyInvs = summaryInvocations.filter((inv) => (
+        inv.isSafetyBlocked && (targetTurnIdx !== null ? inv.turnIndex === targetTurnIdx : inv.idx === latest.idx)
+      ));
+      if (turnSafetyInvs.length > 0) {
+        const lastBlocked = turnSafetyInvs[turnSafetyInvs.length - 1];
+        const tWastedSec = turnSafetyInvs.reduce((acc, x) => acc + Number(x.totalSec || 0), 0);
+        const tWastedCost = turnSafetyInvs.reduce((acc, x) => acc + (x.priced ? Number(x.costUSD || 0) : 0), 0);
+        latestTurnSafety = {
+          turnIndex: targetTurnIdx ?? null,
+          blockedCount: turnSafetyInvs.length,
+          wastedSec: Number(tWastedSec.toFixed(2)),
+          wastedCostUSD: Number(tWastedCost.toFixed(5)),
+          recovered: !latest.isSafetyBlocked,
+          retriesExhausted: Boolean(latest.isSafetyBlocked && latest.retriesRemaining === 0),
+          retriesRemaining: lastBlocked.retriesRemaining ?? null,
+          lastBlockedAtMs: lastBlocked.timestampMs || 0,
+          shortMessage: lastBlocked.errorSummary || '',
+        };
+      }
+    }
+
     return {
       invocations,
       latest,
@@ -968,8 +1168,13 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         pricedCount,
         unpricedCount,
         latestCallMs,
+        safetyBlockedCount,
+        safetyWastedSec: Number(safetyWastedSec.toFixed(2)),
+        safetyWastedCostUSD: Number(safetyWastedCostUSD.toFixed(5)),
       },
       activeStep,
+      activeRetry,
+      latestTurnSafety,
       pendingCompact: pendingCompactRaw
         ? {
             stepIdx: pendingCompactRaw.idx,
@@ -1013,6 +1218,11 @@ export function getTelemetryCached(target, conversations) {
       replyPreview: inv.replyPreview || '',
       replyChars: inv.replyChars || 0,
       toolCalls: inv.toolCalls || [],
+      errorMessage: inv.errorMessage || '',
+      errorSummary: inv.errorSummary || '',
+      errorKind: inv.errorKind || null,
+      stopReason: inv.stopReason ?? null,
+      retriesRemaining: inv.retriesRemaining ?? null,
     });
   }
   for (const c of telemetry.compactions || []) {
@@ -1037,12 +1247,13 @@ export function getTelemetryCached(target, conversations) {
 
 export function stripInvocationDetails(inv) {
   if (!inv) return inv;
-  const { thinkingPreview, replyPreview, toolCalls, ...rest } = inv;
+  const { thinkingPreview, replyPreview, toolCalls, errorMessage, ...rest } = inv;
   const toolArrCount = Array.isArray(toolCalls) ? toolCalls.length : 0;
   return {
     ...rest,
     hasThinking: Boolean(thinkingPreview),
     hasReply: Boolean(replyPreview),
+    hasError: Boolean(errorMessage || inv.errorKind),
     toolCount: Math.max(toolArrCount, inv.stepToolCount || 0),
   };
 }
@@ -1076,8 +1287,13 @@ export function createEmptyTelemetry() {
       pricedCount: 0,
       unpricedCount: 0,
       latestCallMs: 0,
+      safetyBlockedCount: 0,
+      safetyWastedSec: 0,
+      safetyWastedCostUSD: 0,
     },
     activeStep: null,
+    activeRetry: null,
+    latestTurnSafety: null,
     pendingCompact: null,
     compactions: [],
     reverts: [],

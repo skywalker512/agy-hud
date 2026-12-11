@@ -10,7 +10,7 @@ import type {
 } from '../../types/telemetry';
 import { copyText } from '../../utils/clipboard';
 import { downloadOrCopyJson, formatSessionJson, formatSessionMarkdown } from '../../utils/exportReport';
-import { fmtClock, formatSessionQuotaCompact, shortTitleLabel } from '../../utils/format';
+import { fmtClock, fmtSec, formatSessionQuotaCompact, shortTitleLabel } from '../../utils/format';
 import { FixedPopover } from '../common/FixedPopover';
 import { IconArrowUp, IconMore } from '../common/Icons';
 import { SelectPopover, type SelectPopoverOption } from '../common/SelectPopover';
@@ -56,7 +56,23 @@ function TopBarStatusBadge({
     badgeCls = 'status-badge';
     badgeText = t.connecting;
   } else if (active && active.stepType === 15) {
-    if (active.streamStartMs > 0) {
+    const safetyRetry = active.retryInfo?.kind === 'safety_filter' ? active.retryInfo : null;
+    if (safetyRetry) {
+      const baseMs = active.createdAtMs || snap.serverTimeMs || nowMs;
+      const secNum = Math.max(0, (nowMs - baseMs) / 1000);
+      const sec = secNum.toFixed(1);
+      const totalWaitSec = safetyRetry.firstBlockedAtMs > 0
+        ? Math.max((safetyRetry.wastedSec || 0) + secNum, (nowMs - safetyRetry.firstBlockedAtMs) / 1000)
+        : (safetyRetry.wastedSec || 0) + secNum;
+      badgeCls = 'status-badge safety';
+      badgeText = t.badgeSafetyRetry(safetyRetry.attemptNumber, safetyRetry.retriesRemaining, sec);
+      badgeTip = t.badgeSafetyRetryTip(
+        safetyRetry.blockedCount,
+        safetyRetry.retriesRemaining,
+        fmtSec(totalWaitSec),
+        safetyRetry.shortMessage || '',
+      );
+    } else if (active.streamStartMs > 0) {
       const sec = Math.max(0, (nowMs - active.streamStartMs) / 1000).toFixed(1);
       badgeCls = 'status-badge live';
       badgeText = t.badgeGen(sec);

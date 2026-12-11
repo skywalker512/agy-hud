@@ -80,10 +80,12 @@ test('buildPulseChartData aligns OpenRouter, Vercel 1h dashed same-color, and lo
   const localSeries = data.series.find((s) => s.source === 'local');
 
   assert.ok(orSeries && vcSeries && localSeries);
-  // Orthogonal visual encoding: same color for OpenRouter & Vercel, dashed for Vercel, foreground token for Local
+  // Orthogonal visual encoding: same color for OpenRouter & Vercel, dashed step for Vercel TTFT, foreground token for Local
   assert.equal(vcSeries.color, orSeries.color);
   assert.equal(vcSeries.dashed, true);
-  assert.equal(vcSeries.sourceTag, 'Vercel 1h');
+  assert.equal(vcSeries.stepped, true);
+  assert.equal(vcSeries.isReference, false);
+  assert.equal(vcSeries.sourceTag, 'Vercel 1h桶');
   assert.equal(localSeries.color, 'var(--hud-fg)');
   // Low sample local bucket (calls = 2) flagged lowSample and outlier (18s) does not crush global Y-axis
   assert.equal(localSeries.points[1]?.lowSample, true);
@@ -237,4 +239,112 @@ test('buildPulseChartData falls back to 5m local buckets on 6h when 30m only has
   assert.ok(local);
   assert.equal(local.sourceTag, '本机·5m');
   assert.equal(local.points.length, 2);
+});
+
+test('buildPulseChartData renders 2h Vercel TTFT as 1h ref step, prefers 15m uptime, overlays 7d Vercel, and guards Y-axis outliers', () => {
+  const m = makeModel({
+    series: {
+      ...makeModel().series!,
+      vercelTtft7d: [dPt('2026-11-27', 2.4), dPt('2026-11-28', 2.1), dPt('2026-11-29', 2.2)],
+      vercelUptime7d: [dPt('2026-11-27', 99.8), dPt('2026-11-28', 99.9), dPt('2026-11-29', 99.9)],
+      intraday30m: [
+        { bucketMs: NOW - 45 * MIN, x: '11:15', p50TtftSec: 2.0, p50Tps: 114, cacheHitPct: 75, uptime30mPct: 99.9, vercelTtftSec: 2.3, vercelUptime15mPct: 99.2, vercelUptime1hPct: 99.8 },
+        { bucketMs: NOW - 30 * MIN, x: '11:30', p50TtftSec: 2.1, p50Tps: 113, cacheHitPct: 75, uptime30mPct: 99.9, vercelTtftSec: 2.3, vercelUptime15mPct: 99.4, vercelUptime1hPct: 99.8 },
+        { bucketMs: NOW - 15 * MIN, x: '11:45', p50TtftSec: 2.2, p50Tps: 111, cacheHitPct: 74, uptime30mPct: 99.8, vercelTtftSec: 2.6, vercelUptime15mPct: 99.6, vercelUptime1hPct: 99.7 },
+        { bucketMs: NOW, x: '12:00', p50TtftSec: 2.1, p50Tps: 112, cacheHitPct: 74, uptime30mPct: 99.8, vercelTtftSec: 2.6, vercelUptime15mPct: 99.9, vercelUptime1hPct: 99.8 },
+      ],
+    },
+  });
+
+  // 1) 2h TTFT flags Vercel as stepped reference line + buildSegmentedSvgPaths('step') outputs H/V without cubic curves
+  const twoH = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'ttft',
+    range: '2h',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  const vc2h = twoH.series.find((s) => s.source === 'vercel');
+  assert.ok(vc2h);
+  assert.equal(vc2h.stepped, true);
+  assert.equal(vc2h.isReference, true);
+  assert.equal(vc2h.sourceTag, 'Vercel 1h参考');
+  const stepPaths = buildSegmentedSvgPaths(vc2h.points, vc2h.maxConnectGapMs, (t) => (t - (NOW - 45 * MIN)) / MIN, (v) => 100 - v * 10, 0, 100, 'step');
+  assert.equal(stepPaths.length, 1);
+  assert.match(stepPaths[0], /^M[\d.]+,[\d.]+H[\d.]+V[\d.]+H[\d.]+$/);
+  assert.ok(!stepPaths[0].includes('C'));
+
+  // 2) Intraday Uptime prefers vercelUptime15mPct and renders smooth (non-stepped) with 'Vercel 15m' tag
+  const up = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'uptime',
+    range: '6h',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  const vcUp = up.series.find((s) => s.source === 'vercel');
+  assert.ok(vcUp);
+  assert.equal(vcUp.stepped, false);
+  assert.equal(vcUp.sourceTag, 'Vercel 15m');
+  assert.equal(vcUp.points[0]?.val, 99.2);
+
+  // 3) 7d TTFT and 7d Uptime overlay Vercel daily series
+  const d7Ttft = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'ttft',
+    range: '7d',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  assert.equal(d7Ttft.hasVercelData, true);
+  const vc7d = d7Ttft.series.find((s) => s.source === 'vercel');
+  assert.ok(vc7d);
+  assert.equal(vc7d.sourceTag, 'Vercel 7d');
+  assert.equal(vc7d.stepped, undefined);
+  assert.equal(vc7d.points.length, 3);
+
+  const d7Up = buildPulseChartData({
+    models: [m],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'uptime',
+    range: '7d',
+    showVercel: true,
+    splitProviders: false,
+    isZh: false,
+  });
+  assert.equal(d7Up.hasVercelData, true);
+  assert.equal(d7Up.series.find((s) => s.source === 'vercel')?.sourceTag, 'Vercel 7d');
+
+  // 4) Extreme sparse-route Vercel TTFT outlier (670.39s) must NOT crush global Y-axis
+  const spiky = makeModel({
+    series: {
+      ...makeModel().series!,
+      intraday30m: Array.from({ length: 12 }, (_, i) => ({
+        bucketMs: NOW - (11 - i) * 5 * MIN,
+        x: `11:${String(i * 5).padStart(2, '0')}`,
+        p50TtftSec: 4.2,
+        p50Tps: 90,
+        cacheHitPct: 80,
+        uptime30mPct: 99.9,
+        vercelTtftSec: i === 5 ? 670.39 : 5.1,
+        vercelUptime15mPct: 99.5,
+      })),
+    },
+  });
+  const guarded = buildPulseChartData({
+    models: [spiky],
+    selectedFamilies: ['gemini-4-neon'],
+    metric: 'ttft',
+    range: '6h',
+    showVercel: true,
+    splitProviders: false,
+    isZh: true,
+  });
+  assert.ok(guarded.yMax <= 35, `expected outlier-guarded yMax <= 35, got ${guarded.yMax}`);
 });

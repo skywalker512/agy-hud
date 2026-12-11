@@ -83,10 +83,12 @@ export interface PulseModelData {
   sources?: GeminiModelSources;
   series: {
     ttft7d: PulseTimeSeriesPoint[];
+    vercelTtft7d?: PulseTimeSeriesPoint[];
     e2e7d: PulseTimeSeriesPoint[];
     tps7d: PulseTimeSeriesPoint[];
     cache7d: PulseTimeSeriesPoint[];
     uptime7d: PulseTimeSeriesPoint[];
+    vercelUptime7d?: PulseTimeSeriesPoint[];
     intraday30m: PulseIntradayPoint[];
   };
 }
@@ -282,11 +284,14 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
   const models: PulseModelData[] = GEMINI_SPECS.map((spec) => {
     const m = json.models.find((row: any) => row && row.family === spec.family) || {};
     const ttft7d = sanitizeSeriesPoints(m.series?.ttft7d);
+    const vercelTtft7d = sanitizeSeriesPoints(m.series?.vercelTtft7d);
     const e2e7d = sanitizeSeriesPoints(m.series?.e2e7d);
     const tps7d = sanitizeSeriesPoints(m.series?.tps7d);
     const cache7d = sanitizeSeriesPoints(m.series?.cache7d);
     const rawUptime7d = sanitizeSeriesPoints(m.series?.uptime7d);
     const uptime7d = rawUptime7d.length > 8 ? rawUptime7d.slice(-8) : rawUptime7d;
+    const rawVercelUptime7d = sanitizeSeriesPoints(m.series?.vercelUptime7d);
+    const vercelUptime7d = rawVercelUptime7d.length > 8 ? rawVercelUptime7d.slice(-8) : rawVercelUptime7d;
     const intraday30m = sanitizeIntradayPoints(m.series?.intraday30m);
     const degradedProviders = Array.isArray(m.degradedProviders)
       ? m.degradedProviders.filter((p: unknown): p is string => typeof p === 'string').map((p: string) => p.slice(0, 64))
@@ -331,10 +336,12 @@ async function tryFetchWorkerFeed(feedUrl: string): Promise<PulseDashboardData |
       ...(sources ? { sources } : {}),
       series: {
         ttft7d,
+        ...(vercelTtft7d.length ? { vercelTtft7d } : {}),
         e2e7d,
         tps7d,
         cache7d,
         uptime7d,
+        ...(vercelUptime7d.length ? { vercelUptime7d } : {}),
         intraday30m,
       },
     };

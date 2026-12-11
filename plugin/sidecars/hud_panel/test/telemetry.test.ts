@@ -6,6 +6,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  parseErrorStepPayload,
+} from '../lib/protobuf.ts';
+import {
   clipLiveStreamText,
   extractLiveStepFromTrajectory,
   isLoopbackHost,
@@ -683,4 +686,164 @@ test('parseGenRow flags short <1s buffered burst flushes (>800 tok/s) while keep
   const fastStream = parseGenRow(13, buildGenMetadataBlob({ output: 320, ttftSec: 1.2, genSec: 0.8 }));
   assert.ok(fastStream);
   assert.equal(fastStream.isBuffered, false);
+});
+
+test('parsePlannerPayload, parseErrorStepPayload, and readTelemetry detect content safety filter blocks and live retry streaks', () => {
+  const safetyErrText = "response was blocked by content safety filters: The model output could not be generated. This output contains sensitive words that violate Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy).";
+  const buildBlockedPlanner = (thinking: string) => Buffer.concat([
+    bField(20, Buffer.concat([
+      bField(3, Buffer.from(thinking, 'utf8')),
+      vField(12, 11),
+    ])),
+    bField(31, bField(2, Buffer.from(safetyErrText, 'utf8'))),
+  ]);
+  const buildRetryErrorStep = (rem: number) => bField(24, Buffer.concat([
+    bField(3, bField(2, Buffer.from(`A ${safetyErrText}\nRetries remaining: ${rem}`, 'utf8'))),
+    vField(4, 1),
+  ]));
+
+  const parsedPlanner = parsePlannerPayload(buildBlockedPlanner('thinking draft'), false);
+  assert.ok(parsedPlanner);
+  assert.equal(parsedPlanner.stopReason, 11);
+  assert.match(parsedPlanner.errorMessage, /content safety filters/);
+
+  const parsedErr = parseErrorStepPayload(buildRetryErrorStep(2));
+  assert.ok(parsedErr);
+  assert.equal(parsedErr.errorKind, 'safety_filter');
+  assert.equal(parsedErr.retriesRemaining, 2);
+  assert.equal(parsedErr.shouldRetry, true);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-safety-'));
+  try {
+    const dbPath = join(dir, 'safety.db');
+    const db = createSchema(dbPath);
+    const t0 = 1_796_050_000;
+
+    // 1. Healthy baseline call #0 (120 tok/s)
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1532, cached: 100_000, newIn: 2_000, output: 600, ttftSec: 2.0, genSec: 5.0, extraKv: [['last_step_index', '0']] }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      0, 14, 3, buildStepMetadata({ createdSec: t0 }), null,
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      1, 15, 3, buildStepMetadata({ createdSec: t0 + 1, streamStartSec: t0 + 3, completedSec: t0 + 8, gmIdx: 0, modelEnum: 1532 }), buildPlannerStepPayload({ reply: 'ok' }),
+    );
+
+    // 2. Turn 2: two safety-blocked attempts (retries remaining 3 -> 2) followed by an active 3rd attempt
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      2, 14, 3, buildStepMetadata({ createdSec: t0 + 20 }), null,
+    );
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      1,
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1532, cached: 100_000, newIn: 2_000, output: 200, ttftSec: 25.0, genSec: 5.0, extraKv: [['last_step_index', '2']] }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      3, 15, 7, buildStepMetadata({ createdSec: t0 + 21, streamStartSec: t0 + 46, completedSec: t0 + 51, gmIdx: 1, modelEnum: 1532 }), buildBlockedPlanner('attempt 1 think'),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      4, 17, 3, buildStepMetadata({ createdSec: t0 + 51, completedSec: t0 + 51 }), buildRetryErrorStep(3),
+    );
+
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      2,
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1532, cached: 100_000, newIn: 2_000, output: 200, ttftSec: 30.0, genSec: 5.0, extraKv: [['last_step_index', '4']] }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      5, 15, 7, buildStepMetadata({ createdSec: t0 + 52, streamStartSec: t0 + 82, completedSec: t0 + 87, gmIdx: 2, modelEnum: 1532 }), buildBlockedPlanner('attempt 2 think'),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      6, 17, 3, buildStepMetadata({ createdSec: t0 + 87, completedSec: t0 + 87 }), buildRetryErrorStep(2),
+    );
+
+    // Active 3rd attempt currently waiting for TTFT
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      7, 15, 2, buildStepMetadata({ createdSec: t0 + 88, modelEnum: 1532 }), null,
+    );
+    db.close();
+
+    const tel = readTelemetry(dbPath);
+    assert.equal(tel.summary.safetyBlockedCount, 2);
+    assert.equal(tel.summary.safetyWastedSec, 65);
+    assert.ok(tel.summary.safetyWastedCostUSD > 0);
+    // Safety-blocked 40 tok/s calls must not drag down avgGenTps from the healthy 120 tok/s call
+    assert.ok(Math.abs(tel.summary.avgGenTps - 120) < 0.5, `expected ~120 tok/s, got ${tel.summary.avgGenTps}`);
+    assert.equal(tel.invocations[1].isSafetyBlocked, true);
+    assert.equal(tel.invocations[1].retriesRemaining, 3);
+    assert.equal(tel.invocations[2].isSafetyBlocked, true);
+    assert.equal(tel.invocations[2].retriesRemaining, 2);
+
+    assert.ok(tel.activeStep?.retryInfo);
+    assert.equal(tel.activeStep.retryInfo.kind, 'safety_filter');
+    assert.equal(tel.activeStep.retryInfo.blockedCount, 2);
+    assert.equal(tel.activeStep.retryInfo.attemptNumber, 3);
+    assert.equal(tel.activeStep.retryInfo.retriesRemaining, 2);
+    assert.equal(tel.activeStep.retryInfo.maxRetries, 4);
+    assert.equal(tel.activeStep.retryInfo.wastedSec, 65);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('extractLiveStepFromTrajectory attaches safety retryInfo for active retries and inter-retry gaps', () => {
+  const errMsgStep = (rem: number, at: string) => ({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { createdAt: at, completedAt: at },
+    errorMessage: {
+      error: {
+        userErrorMessage: `A response attempt was blocked by content safety filters: The model output could not be generated.\nRetries remaining: ${rem}`,
+      },
+    },
+  });
+  const blockedPlanner = (start: string, end: string) => ({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status: 'CORTEX_STEP_STATUS_ERROR',
+    metadata: { createdAt: start, completedAt: end, generatorModel: 'MODEL_PLACEHOLDER_M532' },
+    plannerResponse: { stopReason: 'STOP_REASON_SAFETY' },
+  });
+
+  // Case 1: Active retry step after 2 blocked attempts
+  const activeRes = extractLiveStepFromTrajectory({
+    stepCount: 6,
+    runStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastModifiedTime: '2026-11-30T15:20:00.000Z',
+    steps: [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+      blockedPlanner('2026-11-30T15:18:20.000Z', '2026-11-30T15:18:50.000Z'),
+      errMsgStep(3, '2026-11-30T15:18:50.500Z'),
+      blockedPlanner('2026-11-30T15:18:51.000Z', '2026-11-30T15:19:21.000Z'),
+      errMsgStep(2, '2026-11-30T15:19:21.500Z'),
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_RUNNING',
+        metadata: { createdAt: '2026-11-30T15:19:22.000Z', generatorModel: 'MODEL_PLACEHOLDER_M532' },
+      },
+    ],
+  });
+  assert.ok(activeRes.liveStep?.retryInfo);
+  assert.equal(activeRes.liveStep.retryInfo.kind, 'safety_filter');
+  assert.equal(activeRes.liveStep.retryInfo.blockedCount, 2);
+  assert.equal(activeRes.liveStep.retryInfo.retriesRemaining, 2);
+  assert.equal(activeRes.liveStep.retryInfo.maxRetries, 4);
+  assert.match(activeRes.sig, /:r2:2$/);
+
+  // Case 2: Gap right after ERROR_MESSAGE before next PLANNER_RESPONSE spawns
+  const gapRes = extractLiveStepFromTrajectory({
+    stepCount: 5,
+    runStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastModifiedTime: '2026-11-30T15:19:21.500Z',
+    steps: [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+      blockedPlanner('2026-11-30T15:18:20.000Z', '2026-11-30T15:18:50.000Z'),
+      errMsgStep(3, '2026-11-30T15:18:50.500Z'),
+      blockedPlanner('2026-11-30T15:18:51.000Z', '2026-11-30T15:19:21.000Z'),
+      errMsgStep(2, '2026-11-30T15:19:21.500Z'),
+    ],
+  });
+  assert.equal(gapRes.liveStep?.syntheticFallback, true);
+  assert.ok(gapRes.liveStep?.retryInfo);
+  assert.equal(gapRes.liveStep.retryInfo.blockedCount, 2);
+  assert.equal(gapRes.liveStep.retryInfo.retriesRemaining, 2);
 });

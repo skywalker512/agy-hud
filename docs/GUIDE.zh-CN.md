@@ -279,7 +279,7 @@ Antigravity 按模型池（`gemini` 与 `claude_gpt`）实施滚动 **5 小时�
 - **三端共用核心与 5 分钟采集器（`lib/pulse-core.ts`、`lib/gemini-pulse.ts`、`workers/gemini-pulse/`）**：
   - Node sidecar、Cloudflare Worker（`https://agy-hud.512.pub`）与独立网页雷达（[`/pulse/`](https://agy-hud.512.pub/pulse/)）共用同一份零依赖解析器，追踪 OpenRouter 30m/5m 粒度 TTFT（`P50`–`P99`）、吞吐（`TPS`）、加权缓存命中率、平均上下文长度、7 天趋势曲线、24 小时可用率以及 Google Cloud Service Health 实时故障。
 - **上下文分桶首字归因与 ⚔ 赛博斗蛐蛐 PK（`GeminiPulseCard.tsx`、`GlobalTrendView.tsx`）**：
-  - 将本机近期 Gemini 调用与按上下文规模分桶的本机基线、全球实时大盘综合比对，自动给出首字变慢归因（`normal` / `upstream_degraded` / `cache_miss` / `large_context` / `local_concurrency` / `account_or_network`）。
+  - 将本机近期 Gemini 调用与按上下文规模分桶的本机基线、全球实时大盘综合比对，自动给出首字变慢归因（`normal` / `upstream_degraded` / `cache_miss` / `large_context`）。
   - 可在调用页趋势图一键切到 **Global 全局模式** 同图叠加本机与全球曲线（支持拆看 Vertex 与 AI Studio 路由），或在账户页开启 **赛博斗蛐蛐 PK** 进行模型 1v1 对战。
 - **2x 高清 PNG Wrapped 战报海报（`ActivityShareModal.tsx`、`posterCanvas.ts`）**：
   - 在活跃热力图卡片一键生成赛博 / 流金 / 浅色三套主题的高清双语战报 PNG，或直接复制文字版汇总战报。

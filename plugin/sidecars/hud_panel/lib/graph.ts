@@ -338,6 +338,7 @@ export function summarizeConversationDb(conv) {
           outputTokens: outTok,
           baseUSD: ref.baseUSD,
           costUSD: cost.costUSD,
+          ...(cost.priced && cost.cacheSavedUSD > 0 ? { cacheSavedUSD: cost.cacheSavedUSD } : {}),
           priced: cost.priced,
           ...(botId ? { botId } : {}),
           ...(ttftSec > 0 ? { ttftSec } : {}),

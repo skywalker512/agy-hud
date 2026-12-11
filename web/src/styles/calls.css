@@ -120,6 +120,18 @@
     background: color-mix(in srgb, var(--hud-accent) 7%, var(--hud-surface-2));
     cursor: default;
   }
+  .history-row.is-live-call.is-safety-retry {
+    border-color: color-mix(in srgb, var(--hud-bad) 52%, transparent);
+    background: color-mix(in srgb, var(--hud-bad) 8%, var(--hud-surface-2));
+  }
+  .history-row.is-safety-blocked {
+    border-color: color-mix(in srgb, var(--hud-bad) 34%, transparent);
+    background: color-mix(in srgb, var(--hud-bad) 4.5%, var(--hud-surface-2));
+  }
+  .history-row.is-safety-blocked:hover {
+    border-color: color-mix(in srgb, var(--hud-bad) 52%, transparent);
+    background: color-mix(in srgb, var(--hud-bad) 8%, var(--hud-surface-2));
+  }
   .history-row.is-compact {
     border-color: color-mix(in srgb, var(--seg-think) 30%, transparent);
     background: color-mix(in srgb, var(--seg-think) 6%, var(--hud-surface-2));
@@ -150,6 +162,10 @@
   .live-stage-pill.compact {
     @apply text-seg-think;
     background: var(--tint-think);
+  }
+  .live-stage-pill.safety {
+    @apply text-hud-bad;
+    background: var(--tint-bad);
   }
 
   .history-model {
@@ -370,6 +386,13 @@
   }
   .anomaly-chip.is-model {
     @apply text-hud-accent-ink bg-tint-accent;
+  }
+
+  /* ── Cross-Session Global Models Comparison Grid ── */
+  .global-models-grid {
+    @apply grid gap-x-1.5 items-center font-hud-mono tabular-nums;
+    grid-template-columns: minmax(76px, 1.5fr) 38px 48px 44px 40px 50px;
+    font-size: calc(10px * var(--hud-font-scale, 1));
   }
 }
 

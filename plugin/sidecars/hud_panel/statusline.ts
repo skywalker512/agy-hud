@@ -28,6 +28,13 @@ import {
   renderStatusline,
 } from './lib/statusline-core.ts';
 import { resolveAllAppDataDirs, resolveAppDataDir } from './lib/constants.ts';
+import {
+  buildGlobalCallsReport,
+  formatGlobalCallsMarkdown,
+  parseGlobalCallsWindow,
+  type GlobalCallsWindow,
+} from './lib/global-calls.ts';
+import { getConversationGraph } from './lib/graph.ts';
 import { listConversations } from './lib/telemetry.ts';
 import {
   collectRuntimeSnapshot,
@@ -38,7 +45,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 
 interface ParsedArgs {
-  mode: 'statusline' | 'inspect' | 'context-tax' | 'runtime' | 'setup' | 'remove' | 'status';
+  mode: 'statusline' | 'inspect' | 'global' | 'context-tax' | 'runtime' | 'setup' | 'remove' | 'status';
   json: boolean;
   diagnose: boolean;
   twoLine: boolean;
@@ -47,6 +54,8 @@ interface ParsedArgs {
   force: boolean;
   width?: number;
   callsLimit?: number;
+  window?: GlobalCallsWindow;
+  family?: string;
   conversationId?: string;
   appDataDir?: string;
   settingsPath?: string;
@@ -58,6 +67,8 @@ const HELP_TEXT = `AGY-HUD CLI Statusline & Read-Only Telemetry Inspector
 Usage:
   node statusline.ts [options]                      Render /statusline (reads CLI JSON from stdin)
   node statusline.ts --inspect [--json] [--calls N] Print full read-only telemetry report
+  node statusline.ts --global [--window 24h|7d|30d] [--family <id>] [--json]
+                                                    Print cross-session all-model call stats
   node statusline.ts --context-tax [--json]         Audit MCP, skill, rule & tool schema Context Tax
   node statusline.ts --runtime [--diagnose] [--json] Inspect Antigravity processes, RAM, network & subcommands
   node statusline.ts --setup-statusline             Configure ~/.gemini/antigravity-cli/settings.json
@@ -71,6 +82,8 @@ Options:
   --stack                 Set stack_with_default: true during --setup-statusline
   --conversation <uuid>   Target a specific conversation ID for --inspect
   --calls <n>             Number of recent calls to display in --inspect (default: 8)
+  --window <24h|7d|30d>   Rolling window for --global (default: 7d)
+  --family <name>         Filter --global by model family (e.g. gemini-4-neon)
   --diagnose              Run active network/TLS/proxy diagnostics alongside --runtime
   --data-dir <dir>        Override Antigravity app data directory
   --settings <path>       Override Antigravity CLI settings.json path
@@ -96,6 +109,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       out.help = true;
     } else if (arg === '--inspect') {
       out.mode = 'inspect';
+    } else if (arg === '--global') {
+      out.mode = 'global';
     } else if (arg === '--context-tax') {
       out.mode = 'context-tax';
     } else if (arg === '--runtime') {
@@ -138,6 +153,22 @@ function parseArgs(argv: string[]): ParsedArgs {
     } else if (arg.startsWith('--calls=')) {
       const n = Number(arg.slice('--calls='.length));
       if (Number.isFinite(n) && n > 0) out.callsLimit = Math.floor(n);
+    } else if (arg === '--window') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        i++;
+        out.window = parseGlobalCallsWindow(next, '7d');
+      }
+    } else if (arg.startsWith('--window=')) {
+      out.window = parseGlobalCallsWindow(arg.slice('--window='.length), '7d');
+    } else if (arg === '--family') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        i++;
+        out.family = next;
+      }
+    } else if (arg.startsWith('--family=')) {
+      out.family = arg.slice('--family='.length);
     } else if (arg === '--conversation') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-')) {
@@ -252,6 +283,25 @@ async function runCli(argv = process.argv.slice(2)): Promise<number> {
       process.stdout.write(`${res.message}\n`);
     }
     return res.ok ? 0 : 1;
+  }
+
+  if (args.mode === 'global') {
+    const appDataDir = args.appDataDir || resolveAppDataDir();
+    const appDataRoots = resolveAllAppDataDirs(appDataDir, { syncProcessScan: true });
+    const conversations = listConversations(appDataRoots, '', 0);
+    const graph = conversations.length
+      ? getConversationGraph(conversations, { syncAll: true, appDataRoots })
+      : { summaries: [], totalDbFiles: 0, indexing: false };
+    const report = buildGlobalCallsReport(graph, {
+      window: args.window || '7d',
+      family: args.family || 'all',
+    });
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatGlobalCallsMarkdown(report)}\n`);
+    }
+    return 0;
   }
 
   if (args.mode === 'context-tax') {

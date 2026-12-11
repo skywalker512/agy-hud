@@ -161,7 +161,7 @@ function GlobalTrendViewImpl({
     localOverlayModel && (isSingleModel ? showLocalOverlay : showLocalInMulti),
   );
 
-  const vercelSupported = isRequestedIntraday && (metric === 'ttft' || metric === 'uptime');
+  const vercelSupported = metric === 'ttft' || metric === 'uptime';
 
   // Single-model OpenRouter provider split (Vertex vs AI Studio): only offered when >= 2 providers exist
   const canSplitProviders = useMemo(() => {
@@ -218,15 +218,21 @@ function GlobalTrendViewImpl({
     ],
   );
 
-  const vercelDisabledTip = !chartData.isIntraday
-    ? isZh ? 'Vercel AI Gateway 仅提供 ≤24h 实时旁证' : 'Vercel AI Gateway is available on 2h/6h/24h only'
-    : metric === 'tps'
-      ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
-      : metric === 'cache'
-        ? isZh ? 'Vercel AI Gateway 不暴露缓存命中率' : 'Vercel AI Gateway does not expose cache hit %'
-        : !chartData.hasVercelData
-          ? isZh ? '当前窗口尚未采集到 Vercel 1h 旁证数据' : 'No Vercel 1h data captured in this window yet'
-          : isZh ? '叠加/隐藏 Vercel AI Gateway 1h 独立旁证（同色虚线 + 菱形）' : 'Toggle Vercel AI Gateway 1h cross-check (dashed diamond)';
+  const vercelDisabledTip = metric === 'tps'
+    ? isZh ? 'Vercel 与 OpenRouter 吐字速率口径不同，不在同轴对比 TPS' : 'Vercel TPS uses a different throughput metric; omitted on TPS'
+    : metric === 'cache'
+      ? isZh ? 'Vercel AI Gateway 不暴露缓存命中率' : 'Vercel AI Gateway does not expose cache hit %'
+      : !chartData.hasVercelData
+        ? !chartData.isIntraday
+          ? isZh ? '当前模型暂无 Vercel 7d 日线数据' : 'No Vercel 7d daily data available yet'
+          : isZh ? '当前窗口尚未采集到 Vercel 旁证数据' : 'No Vercel data captured in this window yet'
+        : !chartData.isIntraday
+          ? isZh ? '叠加/隐藏 Vercel AI Gateway 7d 日均旁证（同色虚线 + 菱形）' : 'Toggle Vercel AI Gateway 7d daily cross-check (dashed diamond)'
+          : metric === 'uptime'
+            ? isZh ? '叠加/隐藏 Vercel 15m 实时可用率旁证（同色虚线 + 菱形）' : 'Toggle Vercel 15m rolling uptime cross-check (dashed diamond)'
+            : chartData.effectiveRange === '2h'
+              ? isZh ? '叠加/隐藏 Vercel 1h 整点参考虚线（Vercel 首字按整点小时聚合）' : 'Toggle Vercel 1h hourly reference line (Vercel TTFT updates hourly)'
+              : isZh ? '叠加/隐藏 Vercel 1h 整点阶梯旁证（同色阶梯虚线 + 菱形）' : 'Toggle Vercel 1h hourly step cross-check (stepped dashed diamond)';
 
   const hasTimeSeries = chartData.series.some((s) => s.points.length >= 1);
   const isNarrow = svgW < 340;
@@ -263,7 +269,10 @@ function GlobalTrendViewImpl({
   const seriesPaths = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const s of chartData.series) {
-      map.set(s.id, buildSegmentedSvgPaths(s.points, s.maxConnectGapMs, toX, toY, padTop, yBase));
+      map.set(
+        s.id,
+        buildSegmentedSvgPaths(s.points, s.maxConnectGapMs, toX, toY, padTop, yBase, s.stepped ? 'step' : 'monotone'),
+      );
     }
     return map;
   }, [chartData.series, toX, toY, padTop, yBase]);
@@ -590,6 +599,7 @@ function GlobalTrendViewImpl({
               const segs = seriesPaths.get(s.id) || [];
               const isVercel = s.source === 'vercel';
               const isLocal = Boolean(s.isLocal);
+              const isRef = Boolean(s.isReference);
               const hovRow = hoverInfo?.rows.find((r) => r.id === s.id);
               return (
                 <g key={`gline-${s.id}`}>
@@ -599,37 +609,52 @@ function GlobalTrendViewImpl({
                       d={d}
                       fill="none"
                       stroke={s.color}
-                      stroke-width={isLocal ? '1.6' : isVercel ? '1.5' : '1.9'}
-                      stroke-dasharray={isLocal ? '1.5 2.8' : isVercel ? '5 3' : undefined}
+                      stroke-width={isLocal ? '1.6' : isRef ? '1.3' : isVercel ? '1.5' : '1.9'}
+                      stroke-dasharray={isLocal ? '1.5 2.8' : isRef ? '3 3.5' : isVercel ? '5 3' : undefined}
                       stroke-linecap="round"
                       stroke-linejoin="round"
-                      opacity={isLocal ? '0.9' : isVercel ? '0.82' : '0.94'}
+                      opacity={isLocal ? '0.9' : isRef ? '0.68' : isVercel ? '0.84' : '0.94'}
                     />
                   ))}
                   {s.points.map((pt, pi) => {
                     const isLast = pi === s.points.length - 1;
                     const isHov = hovRow?.tsMs === pt.tsMs;
-                    const denseHide = !isLocal && chartData.isIntraday && s.points.length > 24 && !isLast && !isHov;
+                    const isStepTransition = Boolean(s.stepped && pi > 0 && pt.val !== s.points[pi - 1].val);
+                    const denseHide = s.stepped
+                      ? !isLast && !isHov && !isStepTransition
+                      : !isLocal && chartData.isIntraday && s.points.length > 24 && !isLast && !isHov;
                     if (denseHide) return null;
 
                     const cx = toX(pt.tsMs);
-                    const isClampedHigh = isLocal && pt.val > yMax;
+                    const isClampedHigh = (isLocal || isVercel) && pt.val > yMax;
                     const cy = isClampedHigh ? padTop + 2 : toY(pt.val);
 
                     if (isVercel) {
-                      const half = isHov ? 3.5 : isLast ? 2.9 : 2.2;
+                      const half = isHov ? 3.5 : isLast ? 2.9 : 2.1;
                       return (
-                        <rect
-                          key={`gpt-${s.id}-${pt.tsMs}`}
-                          x={(cx - half).toFixed(1)}
-                          y={(cy - half).toFixed(1)}
-                          width={(half * 2).toFixed(1)}
-                          height={(half * 2).toFixed(1)}
-                          transform={`rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})`}
-                          fill={s.color}
-                          stroke="var(--hud-card)"
-                          stroke-width="1"
-                        />
+                        <g key={`gpt-${s.id}-${pt.tsMs}`}>
+                          <rect
+                            x={(cx - half).toFixed(1)}
+                            y={(cy - half).toFixed(1)}
+                            width={(half * 2).toFixed(1)}
+                            height={(half * 2).toFixed(1)}
+                            transform={`rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})`}
+                            fill={s.color}
+                            stroke="var(--hud-card)"
+                            stroke-width="1"
+                          />
+                          {isClampedHigh && (
+                            <text
+                              x={cx.toFixed(1)}
+                              y={(padTop - 3).toFixed(1)}
+                              text-anchor="middle"
+                              className="trend-axis-label"
+                              style={{ fill: 'var(--hud-warn)', fontSize: '8.5px', fontWeight: 700 }}
+                            >
+                              ↑
+                            </text>
+                          )}
+                        </g>
                       );
                     }
 
@@ -710,8 +735,8 @@ function GlobalTrendViewImpl({
           className="l2-well px-2 py-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-hud-mono text-[10px] tabular-nums"
           data-tip={
             isZh
-              ? '实线圆点 OpenRouter · 虚线菱形 Vercel 1h · 点线空心环 本机实测'
-              : 'Solid dot OpenRouter · Dashed diamond Vercel 1h · Dotted hollow ring Mine'
+              ? '实线圆点 OpenRouter · 虚线菱形 Vercel（首字 1h桶阶梯 / 可用率 15m / 7d日均） · 点线空心环 本机实测'
+              : 'Solid dot OpenRouter · Dashed diamond Vercel (1h step TTFT / 15m uptime / 7d daily) · Dotted hollow ring Mine'
           }
         >
           {readoutItems.clock && (

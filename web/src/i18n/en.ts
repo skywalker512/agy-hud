@@ -57,6 +57,24 @@ export const en: Translations = {
   histHint: 'Click row to expand',
   badgeWait: (s) => `WAIT TTFT ${s}s`,
   badgeGen: (s) => `STREAM ${s}s`,
+  badgeSafetyRetry: (attempt, rem, s) =>
+    rem === 0
+      ? `SAFETY FINAL ${s}s`
+      : rem !== null
+        ? `SAFETY RETRY(${rem}) ${s}s`
+        : `SAFETY #${attempt} ${s}s`,
+  badgeSafetyRetryTip: (blocked, rem, totalWait, reason) =>
+    [
+      `Waiting on silent safety-filter retry: ${blocked} attempt(s) blocked by Google's content safety filters.`,
+      rem === 0
+        ? `Final retry in progress (0 retries remaining) · total wait ${totalWait}.`
+        : rem !== null
+          ? `Retries remaining: ${rem} · total wait ${totalWait}.`
+          : `Total wait ${totalWait}.`,
+      reason ? `Filter message: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
   badgeCompact: (s) => `COMPACT ${s}s`,
   badgeTool: (tool, s) => (tool ? `TOOL · ${tool}${s ? ` ${s}s` : ''}` : `TOOL${s ? ` ${s}s` : ''}`),
   badgeToolWait: (tool, s) => (tool ? `APPROVAL · ${tool}${s ? ` ${s}s` : ''}` : `WAITING${s ? ` ${s}s` : ''}`),
@@ -73,6 +91,12 @@ export const en: Translations = {
   sessionMeta: (turns, steps, calls) => `${turns} turns · ${steps} steps · ${calls} calls`,
   modelWaiting: (m) => `Waiting TTFT · ${m}`,
   modelRunning: (m) => `Streaming · ${m}`,
+  modelSafetyRetry: (m, rem, attempt) =>
+    rem === 0
+      ? `Safety final retry · ${m}`
+      : rem !== null
+        ? `Safety retry (${rem} left) · ${m}`
+        : `Safety retry #${attempt} · ${m}`,
   modelCompact: (m) => `Compacting · ${m}`,
   modelTool: (m, tool) => (tool ? `${m} · ${tool}` : `${m} · tool`),
   chartMeta: (n) => `${n} calls`,
@@ -587,21 +611,17 @@ export const en: Translations = {
   ttftVerdictUpstream: (globalP50) => `Upstream slow${globalP50 ? ` · ${globalP50}` : ''}`,
   ttftVerdictCacheMiss: (newTok) => `Cold prefill ${newTok}`,
   ttftVerdictLargeCtx: (ctxTok) => `Large ctx ${ctxTok}`,
-  ttftVerdictConcurrency: (n) => `${n}× parallel`,
-  ttftVerdictLocalSlow: (globalP50) => `Local slow${globalP50 ? ` · glb ${globalP50}` : ''}`,
   ttftGlobalInline: (globalP50) => `Glb ${globalP50}`,
   ttftVerdictHeadline: (v) => {
     if (v === 'upstream_degraded') return 'Upstream Gemini pool is slow or degraded';
     if (v === 'cache_miss') return 'Slow due to cold prompt prefill (cache miss)';
     if (v === 'large_context') return 'Slow due to large prompt context (above global avg — try /compact)';
-    if (v === 'local_concurrency') return 'Slow due to local parallel sessions / workers queuing';
-    if (v === 'account_or_network') return 'Local / account / proxy slow (global Gemini pool is fast)';
     return 'TTFT within expected range';
   },
   ttftBucketLabel: (b) => (b === 'hit' ? 'cached' : b === 'miss' ? 'cold' : b === 'all' ? 'all' : `${b} ctx`),
   ttftAttributionTip: (i) =>
     `${i.headline} (${i.model})\n` +
-    `Current: TTFT ${i.curTtft} · GEN ${i.curTps} · Cache ${i.curCache} (${i.curCtx ? `ctx ${i.curCtx}, ` : ''}new ${i.curNewIn})${i.inFlight >= 2 ? ` · ${i.inFlight} active` : ''}\n` +
+    `Current: TTFT ${i.curTtft} · GEN ${i.curTps} · Cache ${i.curCache} (${i.curCtx ? `ctx ${i.curCtx}, ` : ''}new ${i.curNewIn})\n` +
     `Your 7d (${i.localBucketLabel}): P50 ${i.localP50} · P90 ${i.localP90}\n` +
     `Global 30m (${i.globalReq30m} reqs${i.globalAvgCtx ? `, avg ${i.globalAvgCtx}` : ''}): P50 ${i.globalP50} · P90 ${i.globalP90} · TPS ${i.globalTps} · Cache ${i.globalCache} · Up ${i.globalUptime}`,
   trendGlobalRef: (val) => `Global P50 ${val}`,
@@ -648,6 +668,38 @@ export const en: Translations = {
     return '';
   },
   inheritedRowTag: 'Parent',
+  safetyBlockedTag: (rem) =>
+    rem === 0
+      ? 'Safety · 0 left'
+      : typeof rem === 'number'
+        ? `Safety · ${rem} left`
+        : 'Safety Blocked',
+  safetyBlockedBannerTitle: 'Blocked by Content Safety Filters',
+  safetyBlockedBannerExhausted: 'Retries remaining: 0 (final attempt)',
+  safetyBlockedBannerLeft: (rem) => `Auto-retrying · Retries remaining: ${rem}`,
+  safetyRetryBadge: (rem, attempt) =>
+    rem === 0
+      ? 'SAFETY · FINAL RETRY'
+      : rem !== null
+        ? `SAFETY RETRY · ${rem} LEFT`
+        : `SAFETY RETRY #${attempt}`,
+  safetyRetryPulse: (blocked, rem) =>
+    rem === 0
+      ? `SAFETY ${blocked}× · FINAL`
+      : rem !== null
+        ? `SAFETY ${blocked}× · ${rem} LEFT`
+        : `SAFETY RETRY ${blocked}×`,
+  safetyRetryHeroBadge: (attempt, rem) =>
+    rem === 0 ? 'SAFETY FINAL' : rem !== null ? `SAFETY RETRY (${rem})` : `SAFETY #${attempt}`,
+  safetyRetryHeroSub: (blocked, rem, totalWait) =>
+    rem === 0
+      ? `Safety blocked ${blocked}× (final retry) · total wait ${totalWait}`
+      : rem !== null
+        ? `Safety blocked ${blocked}× (${rem} left) · total wait ${totalWait}`
+        : `Safety blocked ${blocked}× · total wait ${totalWait}`,
+  safetyRetryLiveDetail: (blocked, attempt, rem, wastedStr, costStr, isStreaming) =>
+    `Blocked ${blocked}× by content safety filters${wastedStr ? ` (${wastedStr}${costStr ? ` / ${costStr}` : ''} burned)` : ''} · ${isStreaming ? 'streaming' : 'waiting on'} attempt #${attempt}${rem === 0 ? ' (final retry)' : rem !== null ? ` · ${rem} retries left` : ''}`,
+  chipSafetyBlocked: (n) => `Safety ×${n}`,
   forkDividerText: (stepIdx, inheritedCalls, coldCostStr) =>
     `Branched @ step #${stepIdx} · ${inheritedCalls} inherited${coldCostStr ? ` · 1st cold +${coldCostStr}` : ''}`,
   forkDividerToggle: (showing, inheritedCalls) =>
@@ -757,4 +809,50 @@ export const en: Translations = {
   rtDevServer: 'Dev',
   rtTrafficLabel: 'Net I/O',
   rtMemMetricLabel: (m) => (m === 'footprint' ? 'Footprint' : m === 'pss' ? 'PSS' : 'RSS'),
+
+  // Global Calls (Cross-Session All-Model View)
+  callsScopeSession: 'This Session',
+  callsScopeGlobal: 'Global',
+  gcTrendTitle: 'Global Trend',
+  gcMetricCalls: 'Calls',
+  gcIndexingBadge: (indexed, total) => `Indexing ${indexed}/${total}…`,
+  gcNoData: 'No local invocations recorded in this window.',
+  gcLoading: 'Aggregating cross-session telemetry…',
+  gcAllModels: 'All Models',
+  gcClearModelFilter: 'Clear model filter',
+  gcStatP50: 'P50',
+  gcStatP95: 'P95',
+  gcStatAvg: 'Avg',
+  gcStatSlow10: '>10s',
+  gcStatPeak: 'Peak',
+  gcStatSamples: 'Samples',
+  gcStatHit: 'Hit Rate',
+  gcStatCached: 'Cached',
+  gcStatCold: 'Cold Starts',
+  gcStatSaved: 'Saved',
+  gcStatCalls: 'Calls',
+  gcStatConvs: 'Sessions',
+  gcStatSpend: 'Est. Spend',
+  gcStatNewOut: 'New + Out',
+  gcModelsTitle: 'Models Across Sessions',
+  gcModelsHint: 'Click a row to filter trend & call feed',
+  gcColModel: 'Model',
+  gcColCalls: 'Calls',
+  gcColTtft: 'TTFT P50',
+  gcColTps: 'GEN',
+  gcColCache: 'Cache',
+  gcColCost: 'Spend',
+  gcFeedTitle: 'Cross-Session Feed',
+  gcFeedSlowest: 'Slow TTFT',
+  gcFeedColdest: 'Cold / Low Cache',
+  gcFeedRecent: 'Recent',
+  gcFeedSearchPlaceholder: 'Filter session title or model…',
+  gcFeedEmpty: 'No matching calls in this window.',
+  gcJumpSession: 'Open',
+  gcShowMore: (shown, total) => `Show all (${shown}/${total})`,
+  gcSourceAll: 'All',
+  gcColdBadge: 'COLD',
+  gcSlowBadge: 'SLOW',
+  gcCtxBadge: (tokStr) => `${tokStr} ctx`,
+  gcRefreshTip: 'Rescan all local conversation databases',
 };

@@ -465,6 +465,97 @@
       return Promise.resolve(jsonResponse(gp));
     }
 
+    if (url.pathname.endsWith('/api/global-calls')) {
+      var winGc = url.searchParams.get('window') || '7d';
+      if (winGc !== '24h' && winGc !== '7d' && winGc !== '30d') winGc = '7d';
+      var famGc = url.searchParams.get('family') || 'all';
+      var nowGc = Date.now();
+      var durMap = { '24h': 24 * 3600e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+      var bMsMap = { '24h': 30 * 60e3, '7d': 6 * 3600e3, '30d': 86400e3 };
+      var bCount = winGc === '24h' ? 16 : winGc === '7d' ? 20 : 24;
+      var stepMs = bMsMap[winGc];
+      var demoModels = [
+        { family: 'gemini-4-neon', poolKey: 'gemini', calls: winGc === '24h' ? 84 : winGc === '7d' ? 612 : 2480, conversations: winGc === '24h' ? 6 : 38, sources: { app: 600, cli: 12, ide: 0 }, ttftP50: 4.82, ttftP90: 9.4, ttftP95: 12.1, ttftAvg: 5.45, slow3Count: 520, slow10Count: 44, tpsP50: 176.4, tpsAvg: 184.2, cacheHitPct: 94.2, coldCalls: 26, promptCalls: 612, cachedInput: 128400000, newInput: 7900000, outputTokens: 840000, costUSD: 46.8, savedUSD: 284.5, medianPromptTokens: 192000 },
+        { family: 'gemini-4-hydrogen', poolKey: 'gemini', calls: winGc === '24h' ? 28 : winGc === '7d' ? 196 : 820, conversations: winGc === '24h' ? 4 : 21, sources: { app: 170, cli: 26, ide: 0 }, ttftP50: 2.35, ttftP90: 5.1, ttftP95: 7.4, ttftAvg: 2.88, slow3Count: 64, slow10Count: 4, tpsP50: 312.0, tpsAvg: 328.5, cacheHitPct: 90.8, coldCalls: 14, promptCalls: 196, cachedInput: 19600000, newInput: 1980000, outputTokens: 210000, costUSD: 5.4, savedUSD: 32.1, medianPromptTokens: 86000 },
+        { family: 'claude-opus-5-5', poolKey: 'claude_gpt', calls: winGc === '24h' ? 12 : winGc === '7d' ? 64 : 215, conversations: winGc === '24h' ? 2 : 9, sources: { app: 64, cli: 0, ide: 0 }, ttftP50: 3.9, ttftP90: 8.6, ttftP95: 10.8, ttftAvg: 4.6, slow3Count: 41, slow10Count: 6, tpsP50: 112.4, tpsAvg: 118.0, cacheHitPct: 84.6, coldCalls: 9, promptCalls: 64, cachedInput: 8400000, newInput: 1530000, outputTokens: 96000, costUSD: 11.2, savedUSD: 54.0, medianPromptTokens: 138000 },
+      ];
+      var activeModels = famGc !== 'all' ? demoModels.filter(function (m) { return m.family === famGc; }) : demoModels;
+      if (!activeModels.length) { famGc = 'all'; activeModels = demoModels; }
+      var sumCalls = activeModels.reduce(function (a, m) { return a + m.calls; }, 0);
+      var sumConvs = activeModels.reduce(function (a, m) { return a + m.conversations; }, 0);
+      var sumCached = activeModels.reduce(function (a, m) { return a + m.cachedInput; }, 0);
+      var sumNew = activeModels.reduce(function (a, m) { return a + m.newInput; }, 0);
+      var sumOut = activeModels.reduce(function (a, m) { return a + m.outputTokens; }, 0);
+      var sumCost = activeModels.reduce(function (a, m) { return a + m.costUSD; }, 0);
+      var sumSaved = activeModels.reduce(function (a, m) { return a + m.savedUSD; }, 0);
+      var sumCold = activeModels.reduce(function (a, m) { return a + m.coldCalls; }, 0);
+      var sumSlow10 = activeModels.reduce(function (a, m) { return a + m.slow10Count; }, 0);
+      var refModel = activeModels[0];
+      var buckets = [];
+      for (var bi = 0; bi < bCount; bi++) {
+        var bStart = nowGc - (bCount - bi) * stepMs;
+        var wave = Math.sin(bi * 0.7) * 0.16;
+        var dObj = new Date(bStart);
+        var bLabel = winGc === '30d'
+          ? String(dObj.getMonth() + 1).padStart(2, '0') + '-' + String(dObj.getDate()).padStart(2, '0')
+          : String(dObj.getHours()).padStart(2, '0') + ':' + String(dObj.getMinutes()).padStart(2, '0');
+        buckets.push({
+          bucketMs: bStart,
+          bucketEndMs: bStart + stepMs,
+          label: bLabel,
+          calls: Math.max(4, Math.round((sumCalls / bCount) * (1 + wave))),
+          conversations: Math.max(1, Math.round(sumConvs / Math.max(3, bCount / 3))),
+          ttftP50: Number((refModel.ttftP50 * (1 + wave * 0.8)).toFixed(2)),
+          ttftP95: Number((refModel.ttftP95 * (1 + wave * 0.9)).toFixed(2)),
+          ttftAvg: Number((refModel.ttftAvg * (1 + wave * 0.7)).toFixed(2)),
+          tpsP50: Number((refModel.tpsP50 * (1 - wave * 0.35)).toFixed(1)),
+          tpsAvg: Number((refModel.tpsAvg * (1 - wave * 0.3)).toFixed(1)),
+          cacheHitPct: Number(Math.min(99, Math.max(68, refModel.cacheHitPct - wave * 12)).toFixed(1)),
+          cachedInput: Math.round(sumCached / bCount),
+          newInput: Math.round(sumNew / bCount),
+          outputTokens: Math.round(sumOut / bCount),
+          costUSD: Number((sumCost / bCount).toFixed(3)),
+          savedUSD: Number((sumSaved / bCount).toFixed(3)),
+          coldCalls: bi % 4 === 0 ? 2 : 0,
+          slow10Count: bi % 3 === 0 ? 3 : 1,
+          medianPromptTokens: refModel.medianPromptTokens,
+        });
+      }
+      var demoCid = fx.snapshot.conversationId;
+      var demoTitle = fx.snapshot.conversationTitle || 'Demo Session';
+      var demoFeed = [
+        { ts: nowGc - 18 * 60e3, convId: demoCid, convTitle: demoTitle, source: 'app', family: refModel.family, poolKey: refModel.poolKey, ttftSec: 16.4, genTps: 162.5, newInput: 9800, cachedInput: 342000, outputTokens: 1840, totalPromptTokens: 351800, cacheHitPct: 97.2, costUSD: 0.24, savedUSD: 1.48, isCold: false, isSlowTtft: true, isSevereTtft: true },
+        { ts: nowGc - 52 * 60e3, convId: demoCid, convTitle: 'API refactor & cache audit', source: 'cli', family: refModel.family, poolKey: refModel.poolKey, ttftSec: 14.8, genTps: 188.2, newInput: 186000, cachedInput: 12000, outputTokens: 2100, totalPromptTokens: 198000, cacheHitPct: 6.1, costUSD: 0.52, savedUSD: 0.04, isCold: true, isSlowTtft: true, isSevereTtft: true },
+        { ts: nowGc - 115 * 60e3, convId: demoCid, convTitle: demoTitle, source: 'app', family: refModel.family, poolKey: refModel.poolKey, ttftSec: 8.2, genTps: 195.0, newInput: 42000, cachedInput: 112000, outputTokens: 1250, totalPromptTokens: 154000, cacheHitPct: 72.7, costUSD: 0.19, savedUSD: 0.42, isCold: true, isSlowTtft: true, isSevereTtft: false },
+      ];
+      return Promise.resolve(jsonResponse({
+        available: true,
+        generatedAtMs: nowGc,
+        window: winGc,
+        windowStartMs: nowGc - durMap[winGc],
+        windowEndMs: nowGc,
+        bucketMs: stepMs,
+        family: famGc,
+        indexing: false,
+        indexedCount: 48,
+        dbCount: 48,
+        summary: {
+          calls: sumCalls,
+          conversations: sumConvs,
+          sources: { app: sumCalls - 38, cli: 38, ide: 0 },
+          ttft: { n: sumCalls, p50: refModel.ttftP50, p90: refModel.ttftP90, p95: refModel.ttftP95, avg: refModel.ttftAvg, max: 16.4, slow3: Math.round(sumCalls * 0.72), slow10: sumSlow10 },
+          tps: { n: Math.round(sumCalls * 0.86), p50: refModel.tpsP50, avg: refModel.tpsAvg, peak: 384.2 },
+          cache: { hitPct: Number(((sumCached / Math.max(1, sumCached + sumNew)) * 100).toFixed(1)), cachedInput: sumCached, newInput: sumNew, outputTokens: sumOut, savedUSD: sumSaved, coldCalls: sumCold, promptCalls: sumCalls },
+          costUSD: Number(sumCost.toFixed(2)),
+          avgPromptTokens: refModel.medianPromptTokens,
+          medianPromptTokens: refModel.medianPromptTokens,
+        },
+        models: demoModels,
+        buckets: buckets,
+        anomalies: { slowest: demoFeed, coldest: demoFeed.filter(function (x) { return x.isCold; }), recent: demoFeed },
+      }));
+    }
+
     if (url.pathname.endsWith('/api/runtime/diagnose')) {
       var diagReport = {
         ranAtMs: Date.now(),

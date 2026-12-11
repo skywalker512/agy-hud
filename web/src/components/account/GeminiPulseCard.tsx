@@ -289,15 +289,17 @@ function GeminiPulseCardImpl({
                       </div>
 
                       <div className="rounded-md bg-hud-card px-2 py-1.5 min-w-0">
-                        <div className="font-hud text-[9px] text-hud-muted truncate">Vercel 1h</div>
+                        <div className="font-hud text-[9px] text-hud-muted truncate">
+                          {isZh ? 'Vercel 1h桶' : 'Vercel 1h'}
+                        </div>
                         <div className="mt-0.5 text-[12px] font-bold text-hud-fg truncate">
                           {focusModel.sources?.vercel?.p50TtftSec != null
                             ? fmtSec(focusModel.sources.vercel.p50TtftSec)
                             : '--'}
                         </div>
                         <div className="text-[9px] text-hud-muted truncate">
-                          {focusModel.sources?.vercel?.uptime1hPct != null
-                            ? `${isZh ? '可用' : 'Up'} ${fmtUptimePct(focusModel.sources.vercel.uptime1hPct)}`
+                          {(focusModel.sources?.vercel?.uptime15mPct ?? focusModel.sources?.vercel?.uptime1hPct) != null
+                            ? `${isZh ? '15m可用' : '15m Up'} ${fmtUptimePct(focusModel.sources?.vercel?.uptime15mPct ?? focusModel.sources?.vercel?.uptime1hPct)}`
                             : '--'}
                         </div>
                       </div>
@@ -361,9 +363,10 @@ function GeminiPulseCardImpl({
                         : `Your ${loc.win} local (${loc.calls} calls): TTFT ${loc.ttft !== null ? fmtSec(loc.ttft) : '--'} · TPS ${loc.tps !== null ? fmtTps(loc.tps) : '--'}`
                       : t.pulseRowNoLocal;
 
+                    const vercelUp = vercel?.uptime15mPct ?? vercel?.uptime1hPct ?? null;
                     const vercelTipLine =
-                      vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null)
-                        ? `\nVercel AI (1h ${vercel.primaryProvider || 'Vertex'}): TTFT ${vercel.p50TtftSec !== null ? fmtSec(vercel.p50TtftSec) : '--'} · Up ${fmtUptimePct(vercel.uptime1hPct ?? vercel.uptime15mPct)}`
+                      vercel && (vercel.p50TtftSec !== null || vercelUp !== null)
+                        ? `\nVercel AI (${vercel.primaryProvider || 'Vertex'} · 1h桶首字 / 15m可用): TTFT ${vercel.p50TtftSec !== null ? fmtSec(vercel.p50TtftSec) : '--'} · Up ${fmtUptimePct(vercelUp)}`
                         : '';
 
                     const rowTip = `${t.pulseRowTip({
@@ -426,15 +429,15 @@ function GeminiPulseCardImpl({
                           <span className="text-right text-hud-muted pulse-col-hide-xs">{cacheStr}</span>
                           <span className={`text-right ${upCls}`}>{upStr}</span>
                         </div>
-                        {vercel && (vercel.p50TtftSec !== null || vercel.uptime1hPct !== null) && (
+                        {vercel && (vercel.p50TtftSec !== null || vercelUp !== null) && (
                           <div className="pulse-overview-grid grid grid-cols-[minmax(0,1.45fr)_44px_40px_36px_40px] items-center gap-1 pl-2.5 pt-[1px] font-hud-mono text-[8.5px] text-hud-muted/85 tabular-nums">
-                            <span className="truncate font-hud">Vercel 1h</span>
+                            <span className="truncate font-hud">{isZh ? 'Vercel 1h桶/15m' : 'Vercel 1h/15m'}</span>
                             <span className="text-right">
                               {vercel.p50TtftSec !== null ? fmtSec(vercel.p50TtftSec) : '--'}
                             </span>
                             <span className="text-right">--</span>
                             <span className="text-right pulse-col-hide-xs">--</span>
-                            <span className="text-right">{fmtUptimePct(vercel.uptime1hPct ?? vercel.uptime15mPct)}</span>
+                            <span className="text-right">{fmtUptimePct(vercelUp)}</span>
                           </div>
                         )}
                       </div>

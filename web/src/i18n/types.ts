@@ -55,6 +55,8 @@ export interface Translations {
   histHint: string;
   badgeWait: (s: string) => string;
   badgeGen: (s: string) => string;
+  badgeSafetyRetry: (attempt: number, rem: number | null, s: string) => string;
+  badgeSafetyRetryTip: (blocked: number, rem: number | null, totalWait: string, reason: string) => string;
   badgeCompact: (s: string) => string;
   badgeTool: (tool: string, s: string) => string;
   badgeToolWait: (tool: string, s: string) => string;
@@ -71,6 +73,7 @@ export interface Translations {
   sessionMeta: (turns: number, steps: number, calls: number) => string;
   modelWaiting: (m: string) => string;
   modelRunning: (m: string) => string;
+  modelSafetyRetry: (m: string, rem: number | null, attempt: number) => string;
   modelCompact: (m: string) => string;
   modelTool: (m: string, tool: string) => string;
   chartMeta: (n: number) => string;
@@ -556,8 +559,6 @@ export interface Translations {
   ttftVerdictUpstream: (globalP50: string) => string;
   ttftVerdictCacheMiss: (newTok: string) => string;
   ttftVerdictLargeCtx: (ctxTok: string) => string;
-  ttftVerdictConcurrency: (n: number) => string;
-  ttftVerdictLocalSlow: (globalP50: string) => string;
   ttftGlobalInline: (globalP50: string) => string;
   ttftAttributionTip: (info: {
     headline: string;
@@ -577,7 +578,6 @@ export interface Translations {
     globalCache: string;
     globalUptime: string;
     globalReq30m: string;
-    inFlight: number;
   }) => string;
   ttftVerdictHeadline: (verdict: string) => string;
   ttftBucketLabel: (bucket: 'hit' | 'miss' | 'all' | '<50k' | '50k-100k' | '100k-200k' | '>=200k') => string;
@@ -596,6 +596,23 @@ export interface Translations {
     revertStep?: number;
   }) => string;
   inheritedRowTag: string;
+  safetyBlockedTag: (rem: number | null | undefined) => string;
+  safetyBlockedBannerTitle: string;
+  safetyBlockedBannerExhausted: string;
+  safetyBlockedBannerLeft: (rem: number) => string;
+  safetyRetryBadge: (rem: number | null, attempt: number) => string;
+  safetyRetryPulse: (blocked: number, rem: number | null) => string;
+  safetyRetryHeroBadge: (attempt: number, rem: number | null) => string;
+  safetyRetryHeroSub: (blocked: number, rem: number | null, totalWait: string) => string;
+  safetyRetryLiveDetail: (
+    blocked: number,
+    attempt: number,
+    rem: number | null,
+    wastedStr: string,
+    costStr: string,
+    isStreaming: boolean,
+  ) => string;
+  chipSafetyBlocked: (n: number) => string;
   forkDividerText: (stepIdx: number, inheritedCalls: number, coldCostStr: string) => string;
   forkDividerToggle: (showing: boolean, inheritedCalls: number) => string;
   forkDividerTip: (stepIdx: number, inheritedCalls: number, firstHitPct: string, coldCostStr: string) => string;
@@ -664,4 +681,50 @@ export interface Translations {
   rtDevServer: string;
   rtTrafficLabel: string;
   rtMemMetricLabel: (m: string) => string;
+
+  // Global Calls (Cross-Session All-Model View)
+  callsScopeSession: string;
+  callsScopeGlobal: string;
+  gcTrendTitle: string;
+  gcMetricCalls: string;
+  gcIndexingBadge: (indexed: number, total: number) => string;
+  gcNoData: string;
+  gcLoading: string;
+  gcAllModels: string;
+  gcClearModelFilter: string;
+  gcStatP50: string;
+  gcStatP95: string;
+  gcStatAvg: string;
+  gcStatSlow10: string;
+  gcStatPeak: string;
+  gcStatSamples: string;
+  gcStatHit: string;
+  gcStatCached: string;
+  gcStatCold: string;
+  gcStatSaved: string;
+  gcStatCalls: string;
+  gcStatConvs: string;
+  gcStatSpend: string;
+  gcStatNewOut: string;
+  gcModelsTitle: string;
+  gcModelsHint: string;
+  gcColModel: string;
+  gcColCalls: string;
+  gcColTtft: string;
+  gcColTps: string;
+  gcColCache: string;
+  gcColCost: string;
+  gcFeedTitle: string;
+  gcFeedSlowest: string;
+  gcFeedColdest: string;
+  gcFeedRecent: string;
+  gcFeedSearchPlaceholder: string;
+  gcFeedEmpty: string;
+  gcJumpSession: string;
+  gcShowMore: (shown: number, total: number) => string;
+  gcSourceAll: string;
+  gcColdBadge: string;
+  gcSlowBadge: string;
+  gcCtxBadge: (tokStr: string) => string;
+  gcRefreshTip: string;
 }

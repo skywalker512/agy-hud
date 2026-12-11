@@ -94,6 +94,7 @@ export function HeroSpeedCards({
   let ttftSub = 'Avg -- · E2E --';
 
   const isStreaming = Boolean(found && activeStep?.stepType === 15);
+  const safetyRetry = isStreaming && activeStep?.retryInfo?.kind === 'safety_filter' ? activeStep.retryInfo : null;
   const isActivelyGenerating = Boolean(isStreaming && activeStep && activeStep.streamStartMs > 0);
   const isWaitingTtft = Boolean(isStreaming && activeStep && !(activeStep.streamStartMs > 0));
 
@@ -108,12 +109,24 @@ export function HeroSpeedCards({
     isActivelyGenerating && activeStep && activeStep.streamStartMs > 0
       ? Math.max(0, (nowMs - activeStep.streamStartMs) / 1000)
       : 0;
+  const liveSafetyTotalWaitSec = safetyRetry
+    ? (safetyRetry.firstBlockedAtMs > 0
+        ? Math.max(
+            (safetyRetry.wastedSec || 0) + Math.max(0, (nowMs - liveStartMs) / 1000),
+            (nowMs - safetyRetry.firstBlockedAtMs) / 1000,
+          )
+        : (safetyRetry.wastedSec || 0) + Math.max(0, (nowMs - liveStartMs) / 1000))
+    : 0;
 
   const isTtftStalled = isWaitingTtft && (liveWaitSec >= 6.0 || (baselineTtft > 0 && liveWaitSec >= Math.max(3.5, baselineTtft * 2.5)));
   const isTtftSlow = isWaitingTtft && !isTtftStalled && (liveWaitSec >= 2.2 || (baselineTtft > 0 && liveWaitSec >= Math.max(1.8, baselineTtft * 1.5)));
 
   if (found && latest) {
-    if (latest.isBuffered) {
+    if (latest.isSafetyBlocked && latestSustained) {
+      currentGenNum = latestSustained.genTps;
+      genValue = fmtTps(currentGenNum);
+      genSub = `${t.safetyBlockedTag(latest.retriesRemaining)} · ${fmtSec(latest.totalSec)}`;
+    } else if (latest.isBuffered) {
       currentGenNum = latestSustained ? latestSustained.genTps : latest.e2eTps;
       genValue = fmtTps(currentGenNum);
       const ms = (latest.genSec * 1000).toFixed(0);
@@ -135,7 +148,13 @@ export function HeroSpeedCards({
   if (isWaitingTtft) {
     ttftDisp = { num: liveWaitSec < 10 ? liveWaitSec.toFixed(1) : liveWaitSec.toFixed(0), unit: 's' };
     const avgRef = fmtSec(baselineTtft);
-    if (baselineTtft > 0 && liveWaitSec >= Math.max(1.8, baselineTtft * 1.5)) {
+    if (safetyRetry) {
+      ttftSub = t.safetyRetryHeroSub(
+        safetyRetry.blockedCount,
+        safetyRetry.retriesRemaining,
+        fmtSec(liveSafetyTotalWaitSec),
+      );
+    } else if (baselineTtft > 0 && liveWaitSec >= Math.max(1.8, baselineTtft * 1.5)) {
       ttftSub = t.ttftLiveSlowSub((liveWaitSec / baselineTtft).toFixed(1), avgRef);
     } else {
       ttftSub = t.ttftLiveWaitingSub(avgRef);
@@ -143,23 +162,41 @@ export function HeroSpeedCards({
   } else if (isActivelyGenerating && liveLockedTtftSec !== null) {
     ttftDisp = fmtTtftNum(liveLockedTtftSec);
     const avgRef = fmtSec(baselineTtft);
-    ttftSub = t.ttftLiveStreamSub(liveGenElapsedSec.toFixed(1), avgRef);
+    ttftSub = safetyRetry
+      ? t.safetyRetryHeroSub(
+          safetyRetry.blockedCount,
+          safetyRetry.retriesRemaining,
+          fmtSec(liveSafetyTotalWaitSec),
+        )
+      : t.ttftLiveStreamSub(liveGenElapsedSec.toFixed(1), avgRef);
   }
 
   let livePill: { cls: string; text: string } | null = null;
   if (isStreaming) {
-    livePill = isActivelyGenerating
-      ? { cls: 'live-pill', text: t.liveRowTagStream }
-      : {
-          cls: isTtftStalled ? 'live-pill is-bad' : isTtftSlow ? 'live-pill is-wait' : 'live-pill is-wait-calm',
-          text: t.liveWaitBadge,
-        };
+    if (safetyRetry) {
+      livePill = {
+        cls: 'live-pill is-bad',
+        text: t.safetyRetryHeroBadge(safetyRetry.attemptNumber, safetyRetry.retriesRemaining),
+      };
+    } else {
+      livePill = isActivelyGenerating
+        ? { cls: 'live-pill', text: t.liveRowTagStream }
+        : {
+            cls: isTtftStalled ? 'live-pill is-bad' : isTtftSlow ? 'live-pill is-wait' : 'live-pill is-wait-calm',
+            text: t.liveWaitBadge,
+          };
+    }
   } else if (found && activeStep?.stepType === 23) {
     livePill = { cls: 'live-pill is-compact', text: t.compactLiveBadge };
   }
 
   let ttftLivePill: { cls: string; text: string } | null = null;
-  if (isWaitingTtft) {
+  if (safetyRetry) {
+    ttftLivePill = {
+      cls: 'live-pill is-bad',
+      text: t.safetyRetryHeroBadge(safetyRetry.attemptNumber, safetyRetry.retriesRemaining),
+    };
+  } else if (isWaitingTtft) {
     ttftLivePill = isTtftStalled
       ? { cls: 'live-pill is-bad', text: t.ttftLiveStallBadge }
       : isTtftSlow
@@ -183,7 +220,7 @@ export function HeroSpeedCards({
   const sparkline = useMemo(() => {
     if (!found || invocations.length < 3) return null;
     const sustained = invocations
-      .filter((r) => !r.isBuffered && r.genTps > 0)
+      .filter((r) => !r.isBuffered && !r.isSafetyBlocked && r.genTps > 0)
       .slice(-10)
       .map((r) => r.genTps);
     const series =
@@ -303,7 +340,6 @@ export function HeroSpeedCards({
       globalCache: attr.globalCachePct !== null ? `${attr.globalCachePct.toFixed(0)}%` : '--',
       globalUptime: attr.globalUptime30mPct !== null ? `${attr.globalUptime30mPct.toFixed(1)}%` : '--',
       globalReq30m: attr.globalRequests30m > 0 ? fmtNum(attr.globalRequests30m) : '--',
-      inFlight: attr.inFlightCount,
     });
     const tip = vP50
       ? `${baseTip}\nVercel AI (1h Vertex): P50 ${vP50}`

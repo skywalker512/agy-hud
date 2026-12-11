@@ -287,7 +287,7 @@ Antigravity enforces rolling **5-hour (`5h`)** and **7-day (`7d`)** quota pools 
 - **Shared Pulse Core & 5-Minute Edge Collector (`lib/pulse-core.ts`, `lib/gemini-pulse.ts`, `workers/gemini-pulse/`)**:
   - A zero-dependency parser module shared by the Node sidecar, Cloudflare Worker (`https://agy-hud.512.pub`), and standalone [`/pulse/`](https://agy-hud.512.pub/pulse/) dashboard tracks OpenRouter 30m/5m TTFT (`P50`–`P99`), throughput (`TPS`), weighted cache hit rate, average prompt/output context, 7d comparison curves, 24h availability, and active Google Cloud Service Health incidents.
 - **Context-Bucketed TTFT Attribution & Cyber Arena PK (`GeminiPulseCard.tsx`, `GlobalTrendView.tsx`)**:
-  - Compares your recent local Gemini calls against both your own historical baseline (bucketed by prompt size) and the live global pool to classify slow turns (`normal`, `upstream_degraded`, `cache_miss`, `large_context`, `local_concurrency`, or `account_or_network`).
+  - Compares your recent local Gemini calls against both your own historical baseline (bucketed by prompt size) and the live global pool to classify slow turns (`normal`, `upstream_degraded`, `cache_miss`, or `large_context`).
   - Switch the Calls Trend chart into **Global** mode to overlay your local 7d/5m telemetry on global Gemini curves (with Vertex vs AI Studio route splitting), or open **Cyber Arena PK** in Account to pit models head-to-head.
 - **2x PNG Wrapped Share Posters (`ActivityShareModal.tsx`, `posterCanvas.ts`)**:
   - Export bilingual high-DPI (`2x`) PNG activity posters in **Cyber**, **Gold**, and **Light** themes or copy a structured Markdown text summary directly from the Activity Heatmap card.

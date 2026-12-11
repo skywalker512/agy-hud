@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { useNowMs } from '../../hooks/useNow';
+import { useNowMs, useStopwatchMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import type { HudAdvisory, StatsSnapshot } from '../../types/telemetry';
 import {
   computeHeadroomTurns,
   computeNextCallQuote,
   fmtNum,
+  fmtSec,
   fmtUsd,
   getEffectiveContextState,
 } from '../../utils/format';
@@ -138,6 +139,7 @@ function buildLiveColdCompactFallback(snap: StatsSnapshot, nowMs: number): HudAd
 
 export function FlightAdvisorBar({ snap, t }: FlightAdvisorBarProps) {
   const nowMs = useNowMs();
+  const stopwatchMs = useStopwatchMs();
   const [dismissTick, setDismissTick] = useState(0);
   const [copiedKey, setCopiedKey] = useState('');
 
@@ -172,7 +174,33 @@ export function FlightAdvisorBar({ snap, t }: FlightAdvisorBarProps) {
   const { adv, key } = activeAdvisory;
   const isZh = t.lang === 'zh';
   const title = isZh ? adv.titleZh : adv.titleEn;
-  const evidence = isZh ? adv.evidenceZh : adv.evidenceEn;
+  const liveSafetyRetry =
+    adv.id === 'safety_retry' && adv.meta?.active && snap?.activeStep?.retryInfo?.kind === 'safety_filter'
+      ? snap.activeStep.retryInfo
+      : null;
+
+  let evidence = isZh ? adv.evidenceZh : adv.evidenceEn;
+  if (liveSafetyRetry) {
+    const stepStartMs = snap?.activeStep?.createdAtMs || snap?.serverTimeMs || stopwatchMs;
+    const curSec = Math.max(0, (stopwatchMs - stepStartMs) / 1000);
+    const totalWaitSec = liveSafetyRetry.firstBlockedAtMs > 0
+      ? Math.max((liveSafetyRetry.wastedSec || 0) + curSec, (stopwatchMs - liveSafetyRetry.firstBlockedAtMs) / 1000)
+      : (liveSafetyRetry.wastedSec || 0) + curSec;
+    const bits: string[] = [
+      isZh ? `累计已等 ${fmtSec(totalWaitSec)}` : `waiting ${fmtSec(totalWaitSec)}`,
+    ];
+    if (liveSafetyRetry.wastedCostUSD >= 0.005) {
+      bits.push(isZh ? `已白耗 ${fmtUsd(liveSafetyRetry.wastedCostUSD)}` : `${fmtUsd(liveSafetyRetry.wastedCostUSD)} burned`);
+    }
+    evidence = bits.join(' · ');
+  }
+
+  const retryPipsTotal =
+    liveSafetyRetry && liveSafetyRetry.maxRetries && liveSafetyRetry.maxRetries > 0
+      ? Math.min(6, liveSafetyRetry.maxRetries)
+      : 0;
+  const retryPipsBlocked = liveSafetyRetry ? Math.min(retryPipsTotal, liveSafetyRetry.blockedCount) : 0;
+
   const tip = isZh ? adv.tipZh : adv.tipEn;
   const isCopied = copiedKey === key;
 
@@ -204,10 +232,25 @@ export function FlightAdvisorBar({ snap, t }: FlightAdvisorBarProps) {
         className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1 cursor-help"
         data-tip={tip}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0 font-hud text-[10.5px] font-semibold">
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tone.dotCls}`} />
-          <span className="truncate">{title}</span>
+        <span className={`inline-flex items-center gap-1.5 min-w-0 font-hud text-[10.5px] font-semibold${liveSafetyRetry ? ' leading-snug' : ''}`}>
+          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tone.dotCls}${liveSafetyRetry ? ' animate-pulse' : ''}`} />
+          <span className={liveSafetyRetry ? 'break-words' : 'truncate'}>{title}</span>
         </span>
+        {retryPipsTotal > 0 && (
+          <span
+            className="inline-flex items-center gap-[3px] shrink-0"
+            aria-label={`Safety retries ${retryPipsBlocked}/${retryPipsTotal}`}
+          >
+            {Array.from({ length: retryPipsTotal }).map((_, i) => (
+              <span
+                key={i}
+                className={`w-[6px] h-[6px] rounded-full ${
+                  i < retryPipsBlocked ? 'bg-hud-bad' : 'border border-current opacity-45'
+                }`}
+              />
+            ))}
+          </span>
+        )}
         {evidence && (
           <span className="font-hud-mono text-[9.5px] opacity-85 tabular-nums truncate">
             {evidence}

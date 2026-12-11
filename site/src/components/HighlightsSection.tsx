@@ -67,6 +67,13 @@ export function HighlightsSection({ locale, copy, onJumpDemo }: HighlightsSectio
   const h = copy.highlights;
   const models = pulseData?.models || [];
   const hasIntraday = models.some((m) => m.series.intraday30m.length >= 2);
+  const hasVercel7d = models.some((m) => (m.series.vercelTtft7d?.length || 0) >= 2);
+  const canShowVercel = range === '7d' ? hasVercel7d : hasIntraday;
+  const vercelLabel = range === '7d'
+    ? '+ Vercel 7d'
+    : range === '2h'
+      ? isZh ? '+ Vercel 1h参考' : '+ Vercel 1h ref'
+      : isZh ? '+ Vercel 1h桶' : '+ Vercel 1h';
   const pulseStale = Boolean(pulseData?.fetchedAtMs && isPulseStale(pulseData.fetchedAtMs, nowTick));
 
   const toggleModel = (fam: string) => {
@@ -210,10 +217,10 @@ export function HighlightsSection({ locale, copy, onJumpDemo }: HighlightsSectio
 
                   <button
                     type="button"
-                    disabled={range === '7d' || !hasIntraday}
+                    disabled={!canShowVercel}
                     onClick={() => setShowVercel((v) => !v)}
                     class={`tactile-btn inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[11px] font-medium ${
-                      range === '7d' || !hasIntraday
+                      !canShowVercel
                         ? 'cursor-not-allowed border-[var(--border)] bg-[var(--surface-2)] text-[var(--faint)] opacity-50'
                         : showVercel
                           ? 'cursor-pointer border-[var(--accent)] bg-[var(--tint-accent)] text-[var(--accent-ink)]'
@@ -221,7 +228,7 @@ export function HighlightsSection({ locale, copy, onJumpDemo }: HighlightsSectio
                     }`}
                   >
                     <span class="inline-block w-2.5 border-t-2 border-dashed border-current" />
-                    <span>+ Vercel 1h</span>
+                    <span>{vercelLabel}</span>
                   </button>
                 </div>
               </div>
@@ -231,7 +238,7 @@ export function HighlightsSection({ locale, copy, onJumpDemo }: HighlightsSectio
                 selectedFamilies={selectedFamilies}
                 metric="ttft"
                 range={range}
-                showVercel={showVercel && range !== '7d' && hasIntraday}
+                showVercel={showVercel && canShowVercel}
                 splitProviders={false}
                 locale={locale}
                 height={244}

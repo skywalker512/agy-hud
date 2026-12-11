@@ -107,6 +107,23 @@ export function formatCallMarkdown(
       `| ${isZh ? '配额扣减' : 'Est. Quota'} | -${q5h} (5h)${q7d ? ` · -${q7d} (7d)` : ''} · ${kStr}× (${inv.quotaFitSource || 'prior'}) |`,
     );
   }
+  if (inv.isSafetyBlocked || inv.errorKind) {
+    const errTxt = detail?.errorMessage || inv.errorMessage || inv.errorSummary || '';
+    const remStr = typeof inv.retriesRemaining === 'number'
+      ? (isZh ? ` · 剩余重试 ${inv.retriesRemaining}` : ` · Retries remaining: ${inv.retriesRemaining}`)
+      : '';
+    lines.push(
+      `| ${isZh ? '拦截/状态' : 'Block / Status'} | ${isZh ? '内容安全分类器拦截' : 'Blocked by Content Safety Filters'}${remStr} |`,
+    );
+    if (errTxt) {
+      lines.push('');
+      lines.push(isZh ? '## 安全拦截详情' : '## Safety Filter Error');
+      lines.push('');
+      lines.push('```text');
+      lines.push(errTxt);
+      lines.push('```');
+    }
+  }
 
   const thinking = detail?.thinkingPreview || inv.thinkingPreview || '';
   const reply = detail?.replyPreview || inv.replyPreview || '';

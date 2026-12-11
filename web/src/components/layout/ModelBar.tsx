@@ -70,7 +70,13 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
     let pillCls = 'model-pill';
     let primaryText = disp;
 
-    if (cm.isActive && cm.stepType === 15) {
+    const safetyRetry = snap.activeStep?.stepType === 15 && snap.activeStep.retryInfo?.kind === 'safety_filter'
+      ? snap.activeStep.retryInfo
+      : null;
+    if (cm.isActive && cm.stepType === 15 && safetyRetry) {
+      pillCls = 'model-pill is-safety';
+      primaryText = t.modelSafetyRetry(disp, safetyRetry.retriesRemaining, safetyRetry.attemptNumber);
+    } else if (cm.isActive && cm.stepType === 15) {
       pillCls = 'model-pill is-running';
       primaryText = snap.activeStep?.streamStartMs ? t.modelRunning(disp) : t.modelWaiting(disp);
     } else if (cm.isActive && cm.stepType === 23) {

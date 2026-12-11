@@ -11,7 +11,13 @@ import {
   parseIsoMs,
   QUOTA_TTL_MS,
 } from './constants.ts';
-import { isCompactPromptText } from './protobuf.ts';
+import {
+  classifyStepError,
+  cleanErrorReasonText,
+  extractRetriesRemaining,
+  isCompactPromptText,
+  type StepErrorKind,
+} from './protobuf.ts';
 
 export const lsModelCatalog = new Map<string, { model: string; modelId: string; modelDisplay: string }>();
 let lsModelCatalogVersion = 0;
@@ -398,6 +404,104 @@ export function isCompactUserInputLs(userInput) {
   return false;
 }
 
+function extractLsStepErrorText(st: any): string {
+  if (!st || typeof st !== 'object') return '';
+  const em = st.errorMessage;
+  const err = st.error;
+  const candidates = [
+    em?.error?.userErrorMessage,
+    em?.error?.shortError,
+    em?.error?.fullError,
+    em?.message,
+    em?.userErrorMessage,
+    err?.userErrorMessage,
+    err?.shortError,
+    err?.fullError,
+    err?.message,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return clipText(c.trim(), 2_000);
+  }
+  return '';
+}
+
+function resolveLsStopReason(pr: any): number | null {
+  if (!pr || typeof pr !== 'object') return null;
+  const raw = pr.stopReason ?? pr.finishReason;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && /SAFETY|PROHIBITED/i.test(raw)) return 11;
+  return null;
+}
+
+function extractLsRetryContext(tailSlice: any[], beforeIdx: number) {
+  let blockedCount = 0;
+  let retriesRemaining: number | null = null;
+  let firstBlockedAtMs = 0;
+  let lastBlockedAtMs = 0;
+  let latestMessage = '';
+  let streakKind: StepErrorKind | null = null;
+  let wastedSec = 0;
+
+  for (let j = beforeIdx - 1; j >= 0; j--) {
+    const st = tailSlice[j];
+    if (!st) continue;
+    const type = String(st.type || '');
+    const status = String(st.status || '');
+    const meta = st.metadata || {};
+    const startMs = parseIsoMs(meta.startedAt) || parseIsoMs(meta.createdAt);
+    const endMs = parseIsoMs(meta.completedAt) || parseIsoMs(meta.finishedAt) || startMs;
+
+    if (type === 'CORTEX_STEP_TYPE_USER_INPUT' || type === 'CORTEX_STEP_TYPE_CHECKPOINT') break;
+
+    if (type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+      const msg = extractLsStepErrorText(st);
+      const rem = extractRetriesRemaining(msg);
+      const kind = classifyStepError(msg, null, undefined);
+      if (!kind && rem === null) break;
+      if (streakKind !== 'safety_filter' && kind) streakKind = kind;
+      if (retriesRemaining === null && rem !== null) retriesRemaining = rem;
+      if (!latestMessage && msg) latestMessage = msg;
+      if (startMs > 0 && (!firstBlockedAtMs || startMs < firstBlockedAtMs)) firstBlockedAtMs = startMs;
+      if (endMs > 0 && (!lastBlockedAtMs || endMs > lastBlockedAtMs)) lastBlockedAtMs = endMs;
+      continue;
+    }
+
+    if (type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
+      const msg = extractLsStepErrorText(st);
+      const sr = resolveLsStopReason(st.plannerResponse);
+      const isErrStatus = status === 'CORTEX_STEP_STATUS_ERROR';
+      const kind = classifyStepError(msg, sr, isErrStatus ? 7 : undefined);
+      if (!kind) break;
+      blockedCount += 1;
+      if (streakKind !== 'safety_filter') streakKind = kind;
+      if (!latestMessage && msg) latestMessage = msg;
+      if (startMs > 0 && endMs >= startMs) wastedSec += (endMs - startMs) / 1000;
+      if (startMs > 0 && (!firstBlockedAtMs || startMs < firstBlockedAtMs)) firstBlockedAtMs = startMs;
+      if (endMs > 0 && (!lastBlockedAtMs || endMs > lastBlockedAtMs)) lastBlockedAtMs = endMs;
+      continue;
+    }
+
+    break;
+  }
+
+  if ((blockedCount === 0 && retriesRemaining === null) || !streakKind) return null;
+  const effBlocked = Math.max(1, blockedCount);
+  const maxRetries = retriesRemaining !== null ? effBlocked + retriesRemaining : null;
+  return {
+    kind: streakKind,
+    blockedCount: effBlocked,
+    attemptNumber: effBlocked + 1,
+    maxRetries,
+    retriesRemaining,
+    firstBlockedAtMs,
+    lastBlockedAtMs,
+    wastedSec: Number(wastedSec.toFixed(2)),
+    wastedCostUSD: 0,
+    message: latestMessage,
+    shortMessage: latestMessage ? clipText(cleanErrorReasonText(latestMessage), 180) : '',
+  };
+}
+
 export function extractLiveStepFromTrajectory({
   stepCount = 0,
   runStatus = '',
@@ -418,7 +522,7 @@ export function extractLiveStepFromTrajectory({
     return { available: true, sig: `idle:${stepCount}`, liveStep: null };
   }
 
-  const tailSlice = steps.length > (stepCount - offset + 2) ? steps.slice(-8) : steps;
+  const tailSlice = steps.length > (stepCount - offset + 2) ? steps.slice(-12) : steps;
   const baseIdx = steps.length > tailSlice.length
     ? Math.max(0, stepCount - tailSlice.length)
     : offset;
@@ -494,6 +598,7 @@ export function extractLiveStepFromTrajectory({
           return { name: tc.name, args: clipText(rawArgs, DETAIL_TOOL_ARGS_MAX) };
         });
 
+        const retryInfo = extractLsRetryContext(tailSlice, i);
         const liveStep = {
           idx,
           stepType: 15,
@@ -513,8 +618,10 @@ export function extractLiveStepFromTrajectory({
           replyChars: rLive.totalChars,
           replyTruncated: rLive.truncatedHead,
           toolCalls,
+          ...(retryInfo ? { retryInfo } : {}),
         };
-        const sig = `${stepCount}:${idx}:15:${activeInfo.code}:${streamStartMs ? 1 : 0}:${tLive.totalChars}:${rLive.totalChars}:${toolCalls.length}:${toolArgsChars}`;
+        const retrySig = retryInfo ? `:r${retryInfo.blockedCount}:${retryInfo.retriesRemaining ?? ''}` : '';
+        const sig = `${stepCount}:${idx}:15:${activeInfo.code}:${streamStartMs ? 1 : 0}:${tLive.totalChars}:${rLive.totalChars}:${toolCalls.length}:${toolArgsChars}${retrySig}`;
         return { available: true, sig, liveStep };
       }
 
@@ -577,9 +684,11 @@ export function extractLiveStepFromTrajectory({
   const fallbackTs = parseIsoMs(lastModifiedTime) || nowMs;
   const isCompactRun = /COMPACT|CHECKPOINT/i.test(runStatus);
   const fbModel = lastKnownModel || { model: '', modelId: '', modelDisplay: '' };
+  const fbRetryInfo = !isCompactRun ? extractLsRetryContext(tailSlice, tailSlice.length) : null;
+  const fbRetrySig = fbRetryInfo ? `:r${fbRetryInfo.blockedCount}:${fbRetryInfo.retriesRemaining ?? ''}` : '';
   return {
     available: true,
-    sig: `run:${runStatus}:${stepCount}:${fbModel.modelId || fbModel.model || ''}`,
+    sig: `run:${runStatus}:${stepCount}:${fbModel.modelId || fbModel.model || ''}${fbRetrySig}`,
     liveStep: {
       idx: Math.max(0, stepCount),
       stepType: isCompactRun ? 23 : 15,
@@ -598,6 +707,7 @@ export function extractLiveStepFromTrajectory({
       replyChars: 0,
       toolCalls: [],
       syntheticFallback: !isCompactRun,
+      ...(fbRetryInfo ? { retryInfo: fbRetryInfo } : {}),
     },
   };
 }
@@ -667,7 +777,7 @@ export async function fetchLiveActiveStep(
         return { available: true, sig: `idle:${stepCount}`, liveStep: null };
       }
 
-      const offset = Math.max(0, stepCount - 8);
+      const offset = Math.max(0, stepCount - 12);
       let steps = [];
       if (stepCount > 0) {
         try {

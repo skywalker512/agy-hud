@@ -622,30 +622,132 @@ export function parseUserPromptPayload(payloadBuf: Uint8Array | null | undefined
   };
 }
 
+export type StepErrorKind = 'safety_filter' | 'error';
+
+export function cleanErrorReasonText(raw: string): string {
+  return String(raw || '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractRetriesRemaining(text: string): number | null {
+  const m = String(text || '').match(/Retries\s+remaining:\s*(\d+)/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function classifyStepError(
+  errorMessage: string,
+  stopReason: number | null | undefined,
+  status?: number,
+): StepErrorKind | null {
+  const msg = String(errorMessage || '');
+  if (
+    stopReason === 11
+    || /content safety filter|prohibited use policy|blocked by .*safety/i.test(msg)
+  ) {
+    return 'safety_filter';
+  }
+  if (status === 7 || msg.trim().length > 0) {
+    return 'error';
+  }
+  return null;
+}
+
+export function parseStepTopError(payloadBuf: Uint8Array | null | undefined): string {
+  if (!payloadBuf) return '';
+  const f31 = iterFields(payloadBuf).find((f): f is [number, 2, Uint8Array] => f[0] === 31 && f[1] === 2);
+  if (!f31) return '';
+  for (const [sf, sw, sv] of iterFields(f31[2])) {
+    if (sf === 2 && sw === 2 && sv.length > 0) {
+      return clipText(Buffer.from(sv).toString('utf8').trim(), 2_000);
+    }
+  }
+  return '';
+}
+
+export function parseErrorStepPayload(payloadBuf: Uint8Array | null | undefined) {
+  if (!payloadBuf) return null;
+  const topFields = iterFields(payloadBuf);
+  let message = '';
+  let shouldRetry = false;
+
+  const f24 = topFields.find((f): f is [number, 2, Uint8Array] => f[0] === 24 && f[1] === 2);
+  if (f24) {
+    for (const [fn, wt, val] of iterFields(f24[2])) {
+      if (fn === 3 && wt === 2) {
+        for (const [sf, sw, sv] of iterFields(val)) {
+          if (sf === 2 && sw === 2 && sv.length > 0) {
+            message = Buffer.from(sv).toString('utf8').trim();
+          }
+        }
+      } else if (fn === 4 && wt === 0) {
+        shouldRetry = Number(val) === 1;
+      }
+    }
+  }
+  if (!message) {
+    message = parseStepTopError(payloadBuf);
+  }
+  if (!message) return null;
+
+  const clipped = clipText(message, 2_000);
+  const retriesRemaining = extractRetriesRemaining(clipped);
+  const errorKind = classifyStepError(clipped, null, undefined);
+  return {
+    message: clipped,
+    shortMessage: clipText(cleanErrorReasonText(clipped), 180),
+    retriesRemaining,
+    shouldRetry,
+    errorKind,
+  };
+}
+
 export function parsePlannerPayload(payloadBuf: Uint8Array | null | undefined, liveMode = false) {
   if (!payloadBuf) return null;
-  const f20 = iterFields(payloadBuf).find((f): f is [number, 2, Uint8Array] => f[0] === 20 && f[1] === 2);
-  if (!f20) return null;
+  const topFields = iterFields(payloadBuf);
+  const f20 = topFields.find((f): f is [number, 2, Uint8Array] => f[0] === 20 && f[1] === 2);
+  const f31 = topFields.find((f): f is [number, 2, Uint8Array] => f[0] === 31 && f[1] === 2);
+  if (!f20 && !f31) return null;
 
   let thinking = '';
   let reply = '';
   let replyAlt = '';
+  let stopReason: number | null = null;
+  let errorMessage = '';
   const toolCalls: { name: string; args: string }[] = [];
 
-  for (const [fn, wt, val] of iterFields(f20[2])) {
-    if (wt !== 2) continue;
-    if (fn === 3) thinking = Buffer.from(val).toString('utf8');
-    else if (fn === 1) reply = Buffer.from(val).toString('utf8');
-    else if (fn === 8) replyAlt = Buffer.from(val).toString('utf8');
-    else if (fn === 7) {
-      let name = '';
-      let args = '';
-      for (const [tf, tw, tv] of iterFields(val)) {
-        if (tw !== 2) continue;
-        if (tf === 2) name = Buffer.from(tv).toString('utf8');
-        else if (tf === 3) args = Buffer.from(tv).toString('utf8');
+  if (f20) {
+    for (const [fn, wt, val] of iterFields(f20[2])) {
+      if (wt === 0 && fn === 12) {
+        stopReason = Number(val);
+        continue;
       }
-      if (name) toolCalls.push({ name, args: clipText(args, DETAIL_TOOL_ARGS_MAX) });
+      if (wt !== 2) continue;
+      if (fn === 3) thinking = Buffer.from(val).toString('utf8');
+      else if (fn === 1) reply = Buffer.from(val).toString('utf8');
+      else if (fn === 8) replyAlt = Buffer.from(val).toString('utf8');
+      else if (fn === 7) {
+        let name = '';
+        let args = '';
+        for (const [tf, tw, tv] of iterFields(val)) {
+          if (tw !== 2) continue;
+          if (tf === 2) name = Buffer.from(tv).toString('utf8');
+          else if (tf === 3) args = Buffer.from(tv).toString('utf8');
+        }
+        if (name) toolCalls.push({ name, args: clipText(args, DETAIL_TOOL_ARGS_MAX) });
+      }
+    }
+  }
+
+  if (f31) {
+    for (const [sf, sw, sv] of iterFields(f31[2])) {
+      if (sf === 2 && sw === 2 && sv.length > 0) {
+        errorMessage = clipText(Buffer.from(sv).toString('utf8').trim(), 2_000);
+      }
     }
   }
 
@@ -661,6 +763,8 @@ export function parsePlannerPayload(payloadBuf: Uint8Array | null | undefined, l
       replyChars: rLive.totalChars,
       replyTruncated: rLive.truncatedHead,
       toolCalls,
+      stopReason,
+      errorMessage,
     };
   }
 
@@ -672,6 +776,8 @@ export function parsePlannerPayload(payloadBuf: Uint8Array | null | undefined, l
     reply: clipText(cleanReply, DETAIL_CONTENT_MAX),
     replyChars: cleanReply.length,
     toolCalls,
+    stopReason,
+    errorMessage,
   };
 }
 

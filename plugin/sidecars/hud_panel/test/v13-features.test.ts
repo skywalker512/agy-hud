@@ -347,6 +347,58 @@ test('evaluateHudAdvisories stays calm when healthy and triggers all 3 v1.3 rule
     geminiPulse: pulseSlow,
   });
   assert.equal(attrWaiting.some((a) => a.id === 'ttft_attribution'), false);
+
+  // 5. Rule 0 (`safety_retry`): surfaces live during TTFT wait with top priority, and on exhausted/recovered turns
+  const liveSafety = evaluateHudAdvisories({
+    nowMs,
+    telemetry: {
+      latest: highCtxTel.latest,
+      activeStep: {
+        stepType: 15,
+        streamStartMs: 0,
+        createdAtMs: nowMs - 18_000,
+        retryInfo: {
+          kind: 'safety_filter',
+          blockedCount: 3,
+          attemptNumber: 4,
+          maxRetries: 4,
+          retriesRemaining: 1,
+          firstBlockedAtMs: nowMs - 110_000,
+          lastBlockedAtMs: nowMs - 19_000,
+          wastedSec: 92,
+          wastedCostUSD: 0.21,
+          message: 'blocked by content safety filters',
+          shortMessage: 'blocked by content safety filters',
+        },
+      },
+    },
+    accountQuota: makeQuota('high'),
+  });
+  assert.equal(liveSafety[0]?.id, 'safety_retry');
+  assert.equal(liveSafety[0]?.severity, 'bad');
+  assert.match(liveSafety[0].titleEn, /3× blocked, 1 left/);
+  assert.match(liveSafety[0].titleZh, /已拦 3 次，余 1 次/);
+
+  const exhaustedSafety = evaluateHudAdvisories({
+    nowMs,
+    telemetry: {
+      latest: { ...highCtxTel.latest, isSafetyBlocked: true, retriesRemaining: 0 },
+      latestTurnSafety: {
+        turnIndex: 17,
+        blockedCount: 4,
+        wastedSec: 134,
+        wastedCostUSD: 0.27,
+        recovered: false,
+        retriesExhausted: true,
+        retriesRemaining: 0,
+        lastBlockedAtMs: nowMs - 5_000,
+        shortMessage: 'blocked by content safety filters',
+      },
+    },
+  });
+  assert.equal(exhaustedSafety[0]?.id, 'safety_retry');
+  assert.equal(exhaustedSafety[0]?.severity, 'bad');
+  assert.match(exhaustedSafety[0].titleEn, /retries exhausted/);
 });
 
 test('Context Tax Audit computes honest cached+cold cost, MCP groups, and loaded/called ratios across SQLite DBs', () => {

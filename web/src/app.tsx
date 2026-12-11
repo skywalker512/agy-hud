@@ -183,7 +183,10 @@ export function App() {
         }
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
-            const input = document.getElementById('call-log-search') as HTMLInputElement | null;
+            const input = (
+              document.getElementById('global-call-search') ||
+              document.getElementById('call-log-search')
+            ) as HTMLInputElement | null;
             input?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             input?.focus();
             input?.select();
@@ -197,7 +200,13 @@ export function App() {
   }, [handleSwitchTab, store.switchTab, store.tab]);
 
   const totalCalls = snap?.found ? snap.invocations?.length || 0 : 0;
-  const showEmptyBox = Boolean(snap && !snap.found && store.tab !== 'quota' && store.tab !== 'pulse');
+  const showEmptyBox = Boolean(
+    snap &&
+      !snap.found &&
+      store.tab !== 'quota' &&
+      store.tab !== 'pulse' &&
+      !(store.tab === 'calls' && store.callsScope === 'global'),
+  );
   const showPulseBar = store.tab !== 'live' || heroPassed;
   // Tab alert dot only reflects active GCP incidents or the model you are actually using right now
   const pulseTabStatus = snap?.geminiPulse?.enabled
@@ -287,7 +296,17 @@ export function App() {
           showAllHistory={store.showAllHistory}
           detailCache={store.detailCache}
           detailLoading={store.detailLoading}
+          callsScope={store.callsScope}
+          globalCallsWindow={store.globalCallsWindow}
+          globalCallsFamily={store.globalCallsFamily}
+          globalCallsSnap={store.globalCallsSnap}
+          globalCallsLoading={store.globalCallsLoading}
           t={t}
+          onSelectCallsScope={store.setCallsScope}
+          onSelectGlobalWindow={store.setGlobalCallsWindow}
+          onSelectGlobalFamily={store.setGlobalCallsFamily}
+          onRefreshGlobalCalls={() => void store.refreshGlobalCalls(true)}
+          onJumpConversation={store.jumpToConversation}
           onSelectMetric={store.setMetric}
           onToggleCompactOnly={store.toggleCompactOnly}
           onSetCompactOnly={store.setCompactOnlyValue}

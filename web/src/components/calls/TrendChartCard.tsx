@@ -1,9 +1,10 @@
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
 import { useElementWidth } from '../../hooks/useElementWidth';
+import { useNowMs } from '../../hooks/useNow';
 import type { Translations } from '../../i18n';
 import { getTrendTranslations, resolveTrendLang } from '../../i18n/trend';
-import type { ChartMetric, Compaction, GeminiPulseSnapshot, Invocation, Lang } from '../../types/telemetry';
+import type { ActiveStep, ChartMetric, Compaction, GeminiPulseSnapshot, Invocation, Lang } from '../../types/telemetry';
 import {
   formatPrimaryMetricValue,
   getModelKey,
@@ -55,6 +56,8 @@ import {
 export interface TrendChartCardProps {
   invocations: Invocation[];
   compactions?: Compaction[];
+  activeStep?: ActiveStep | null;
+  serverTimeMs?: number;
   convId: string;
   metric: ChartMetric;
   lang?: Lang;
@@ -71,6 +74,8 @@ const RANGE_PRESETS: Array<Exclude<RangePreset, 'custom'>> = ['20', '50', '100',
 function TrendChartCardImpl({
   invocations,
   compactions = [],
+  activeStep,
+  serverTimeMs,
   convId,
   metric,
   lang,
@@ -86,6 +91,7 @@ function TrendChartCardImpl({
   const rawId = useId();
   const gradPrefix = `tc-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
+  const nowMs = useNowMs();
   const [svgW, boxRef] = useElementWidth(380);
   const mainSvgRef = useRef<SVGSVGElement | null>(null);
   const [mainSvgEl, setMainSvgEl] = useState<SVGSVGElement | null>(null);
@@ -112,20 +118,81 @@ function TrendChartCardImpl({
     if (!isModelControlled) setInternalModel('all');
   }, [convId, isModelControlled]);
 
+  // Synthesize an in-flight TTFT point as soon as a planner step starts (and lock it immediately on first token)
+  const effectiveInvs = useMemo(() => {
+    if (metric !== 'ttft' || !activeStep || activeStep.stepType !== 15) return invocations;
+    const alreadyCommitted =
+      activeStep.idx != null && invocations.some((r) => r.stepIdx === activeStep.idx);
+    if (alreadyCommitted) return invocations;
+
+    const last = invocations.length > 0 ? invocations[invocations.length - 1] : null;
+    const isStreaming = activeStep.streamStartMs > 0;
+    const startMs = activeStep.createdAtMs || serverTimeMs || nowMs;
+    const ttftSec =
+      isStreaming && activeStep.createdAtMs > 0 && activeStep.streamStartMs >= activeStep.createdAtMs
+        ? (activeStep.streamStartMs - activeStep.createdAtMs) / 1000
+        : Math.max(0.05, (nowMs - startMs) / 1000);
+    const genSec = isStreaming && activeStep.streamStartMs > 0
+      ? Math.max(0, (nowMs - activeStep.streamStartMs) / 1000)
+      : 0;
+    const livePoint: Invocation = {
+      idx: last ? last.idx + 1 : 0,
+      stepIdx: activeStep.idx ?? null,
+      turnIndex: activeStep.turnIndex ?? last?.turnIndex ?? null,
+      lastStepIndex: null,
+      botId: '',
+      modelEnum: activeStep.modelEnum ?? last?.modelEnum ?? null,
+      model: activeStep.model || last?.model || 'Pending',
+      modelId: activeStep.modelId || last?.modelId || '',
+      modelDisplay: activeStep.modelDisplay || last?.modelDisplay || '',
+      parentCascadeId: '',
+      subagentType: '',
+      newInput: 0,
+      cachedInput: 0,
+      totalPromptTokens: 0,
+      cacheHitPct: null,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      candidateTokens: 0,
+      ttftSec,
+      genSec,
+      totalSec: ttftSec + genSec,
+      isBuffered: false,
+      genTps: 0,
+      e2eTps: 0,
+      totalContext: last?.totalContext || 0,
+      contextLimit: last?.contextLimit || 0,
+      contextPct: last?.contextPct || 0,
+      timestampMs: activeStep.streamStartMs || activeStep.createdAtMs || serverTimeMs || nowMs,
+      priced: false,
+      pricingKey: '',
+      costUSD: 0,
+      cacheSavedUSD: 0,
+      thinkSec: 0,
+      toolGenSec: 0,
+      stepToolCount: 0,
+      isToolStall: false,
+      isLive: true,
+      isLiveStreaming: isStreaming,
+      errorKind: activeStep.retryInfo?.kind,
+    };
+    return [...invocations, livePoint];
+  }, [metric, activeStep, invocations, serverTimeMs, nowMs]);
+
   const { sessionModels, modelColorMap } = useMemo(
-    () => buildSessionModels(invocations, metric),
-    [invocations, metric],
+    () => buildSessionModels(effectiveInvs, metric),
+    [effectiveInvs, metric],
   );
 
   useEffect(() => {
-    if (activeModel !== 'all' && invocations.length > 0 && !invocations.some((r) => getModelKey(r) === activeModel)) {
+    if (activeModel !== 'all' && effectiveInvs.length > 0 && !effectiveInvs.some((r) => getModelKey(r) === activeModel)) {
       setActiveModel('all');
     }
-  }, [invocations, activeModel]);
+  }, [effectiveInvs, activeModel]);
 
   const filteredInvs = useMemo(
-    () => (activeModel === 'all' ? invocations : invocations.filter((r) => getModelKey(r) === activeModel)),
-    [invocations, activeModel],
+    () => (activeModel === 'all' ? effectiveInvs : effectiveInvs.filter((r) => getModelKey(r) === activeModel)),
+    [effectiveInvs, activeModel],
   );
   const totalCount = filteredInvs.length;
 
@@ -446,7 +513,7 @@ function TrendChartCardImpl({
     if (Math.abs(endX - startX) < 6 && onInspectCall) {
       const idx = findNearestIndex(xLayout.xs, endX);
       const target = idx >= 0 ? visible[idx] : null;
-      if (target) onInspectCall(target.idx);
+      if (target && !target.isLive) onInspectCall(target.idx);
     }
   };
 
@@ -689,7 +756,9 @@ function TrendChartCardImpl({
                   setHoveredIdx((prev) => (prev === null ? allPoints.length - 1 : Math.max(0, prev - 1)));
                 } else if (e.key === 'Enter' && hoveredIdx !== null && allPoints[hoveredIdx] && onInspectCall) {
                   e.preventDefault();
-                  onInspectCall(allPoints[hoveredIdx].inv.idx);
+                  if (!allPoints[hoveredIdx].inv.isLive) {
+                    onInspectCall(allPoints[hoveredIdx].inv.idx);
+                  }
                 } else if (e.key === 'Escape') {
                   setHoveredIdx(null);
                 }
@@ -709,7 +778,7 @@ function TrendChartCardImpl({
                 isNarrow={isNarrow}
                 delta={popoverDelta}
                 grid={popoverGrid}
-                canInspect={Boolean(onInspectCall)}
+                canInspect={Boolean(onInspectCall) && !hoveredInv.isLive}
                 tt={tt}
               />
             )}

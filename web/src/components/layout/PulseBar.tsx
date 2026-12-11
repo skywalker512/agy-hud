@@ -33,9 +33,15 @@ export function PulseBar({ snap, t, visible = true }: PulseBarProps) {
   let genText = 'GEN --';
   let genCls = 'pulse-chip';
 
+  const safetyRetry = active?.stepType === 15 && active.retryInfo?.kind === 'safety_filter'
+    ? active.retryInfo
+    : null;
   if (found && active?.stepType === 23) {
     genText = t.compactLiveBadge;
     genCls = 'pulse-chip is-compact';
+  } else if (found && safetyRetry) {
+    genText = t.safetyRetryPulse(safetyRetry.blockedCount, safetyRetry.retriesRemaining);
+    genCls = 'pulse-chip is-bad font-semibold';
   } else if (found && active?.stepType === 15 && !latest) {
     genText = active.streamStartMs > 0 ? t.liveStreamBadge : t.liveWaitBadge;
     genCls = 'pulse-chip is-ok';

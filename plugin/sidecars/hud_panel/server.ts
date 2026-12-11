@@ -109,6 +109,11 @@ import {
   solveTimeForSurvival,
 } from './lib/cache-ttl.ts';
 import {
+  buildGlobalCallsReport,
+  formatGlobalCallsMarkdown,
+  parseGlobalCallsWindow,
+} from './lib/global-calls.ts';
+import {
   buildGeminiPulseSnapshot,
   getGeminiPulseVersion,
   refreshGeminiPulse,
@@ -434,8 +439,30 @@ async function startServer() {
               modelId: fallbackModel?.modelId || '',
               modelDisplay: fallbackModel?.modelDisplay || '',
             };
+        const lsRetry = lsStep.stepType === 15 ? lsStep.retryInfo || null : null;
+        const dbRetry = lsStep.stepType === 15 ? telemetry.activeRetry || null : null;
+        let mergedRetry = lsRetry || dbRetry || null;
+        if (lsRetry && dbRetry) {
+          const preferDb = dbRetry.blockedCount > lsRetry.blockedCount
+            || (dbRetry.blockedCount === lsRetry.blockedCount && dbRetry.lastBlockedAtMs >= lsRetry.lastBlockedAtMs);
+          const primary = preferDb ? dbRetry : lsRetry;
+          const secondary = preferDb ? lsRetry : dbRetry;
+          mergedRetry = {
+            ...primary,
+            retriesRemaining: primary.retriesRemaining ?? secondary.retriesRemaining ?? null,
+            maxRetries: primary.maxRetries ?? secondary.maxRetries ?? null,
+            firstBlockedAtMs: (dbRetry.firstBlockedAtMs && lsRetry.firstBlockedAtMs)
+              ? Math.min(dbRetry.firstBlockedAtMs, lsRetry.firstBlockedAtMs)
+              : (primary.firstBlockedAtMs || secondary.firstBlockedAtMs || 0),
+            wastedSec: Math.max(primary.wastedSec || 0, secondary.wastedSec || 0),
+            wastedCostUSD: Math.max(primary.wastedCostUSD || 0, secondary.wastedCostUSD || 0),
+            message: primary.message || secondary.message || '',
+            shortMessage: primary.shortMessage || secondary.shortMessage || '',
+          };
+        }
         telemetry.activeStep = {
           ...lsStep,
+          ...(mergedRetry ? { retryInfo: mergedRetry } : {}),
           turnIndex: latestTurn?.turnIndex || null,
           model: resolvedModel.model,
           modelId: resolvedModel.modelId,
@@ -606,6 +633,35 @@ async function startServer() {
     return buildGeminiPulseSnapshot({ appDataDir, triggerRefresh: false });
   }, 'POST');
 
+  app.api('/api/global-calls', (data) => {
+    const win = parseGlobalCallsWindow(data?.window, '7d');
+    const family = typeof data?.family === 'string' ? data.family : 'all';
+    const forceSync = data?.sync === '1' || data?.sync === 'true' || data?.sync === true;
+    try {
+      const appDataRoots = resolveAllAppDataDirs(appDataDir);
+      const conversations = listConversations(appDataRoots);
+      if (!conversations.length) {
+        return buildGlobalCallsReport({ summaries: [], totalDbFiles: 0, indexing: false }, { window: win, family });
+      }
+      const graph = getConversationGraph(conversations, { appDataRoots, syncAll: forceSync });
+      return buildGlobalCallsReport(graph, { window: win, family });
+    } catch (err: any) {
+      return {
+        available: false,
+        generatedAtMs: Date.now(),
+        window: win,
+        windowStartMs: 0,
+        windowEndMs: Date.now(),
+        bucketMs: 0,
+        family: 'all',
+        indexing: false,
+        indexedCount: 0,
+        dbCount: 0,
+        error: err?.message || String(err),
+      };
+    }
+  }, 'GET');
+
   app.api('/api/runtime', async (data) => {
     const force = data?.refresh === '1' || data?.refresh === 'true' || data?.refresh === true;
     const explicitConvId = typeof data?.conversationId === 'string' && UUID_RE.test(data.conversationId)
@@ -707,6 +763,7 @@ export {
   buildAccountHistory,
   buildCacheTtlOverview,
   buildCacheTtlStats,
+  buildGlobalCallsReport,
   buildSessionInfo,
   buildSwarmOverview,
   clearSwarmCache,
@@ -721,6 +778,7 @@ export {
   evalCacheSurvival,
   extractLiveStepFromTrajectory,
   fitCacheSurvivalModel,
+  formatGlobalCallsMarkdown,
   formatRuntimeMarkdown,
   getCacheTtlPrior,
   getConversationGraph,

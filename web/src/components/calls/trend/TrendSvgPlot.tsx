@@ -622,12 +622,14 @@ function TrendSvgPlotImpl({
                 )}
                 {s.points.map((pt) => {
                   const isLast = pt.slotIdx === visible.length - 1;
+                  const isLiveNode = Boolean(pt.inv.isLive);
+                  const isSafetyNode = Boolean(pt.inv.isSafetyBlocked);
                   const isBufNode = metric === 'tps' && pt.inv.isBuffered;
                   const isStallNode = metric === 'tps' && pt.inv.isToolStall;
                   const isLowCache =
                     metric === 'cache' && pt.inv.cacheHitPct !== null && pt.inv.cacheHitPct < 40;
                   const isSlowTtft = metric === 'ttft' && ttftTier(pt.inv.ttftSec || 0) === 'slow';
-                  const isSpecial = isLast || isBufNode || isStallNode || isLowCache || isSlowTtft;
+                  const isSpecial = isLast || isLiveNode || isSafetyNode || isBufNode || isStallNode || isLowCache || isSlowTtft;
 
                   if (dense && !isSpecial && safeHoveredIdx !== pt.slotIdx) return null;
 
@@ -645,9 +647,43 @@ function TrendSvgPlotImpl({
                   } else if (isLowCache) {
                     dotFill = 'var(--hud-bad)';
                   }
+                  if (isSafetyNode) {
+                    dotFill = 'var(--hud-bad)';
+                  }
+
+                  const liveHaloColor =
+                    pt.inv.errorKind === 'safety_filter'
+                      ? 'var(--hud-bad)'
+                      : pt.inv.isLiveStreaming
+                        ? 'var(--hud-ok)'
+                        : 'var(--hud-warn)';
 
                   return (
-                    <g key={`pt-${pt.inv.idx}`}>
+                    <g key={`pt-${pt.inv.idx}${isLiveNode ? '-live' : ''}`}>
+                      {isLiveNode && (
+                        <circle
+                          cx={pt.x.toFixed(1)}
+                          cy={pt.y.toFixed(1)}
+                          r="6.2"
+                          fill="none"
+                          stroke={liveHaloColor}
+                          stroke-width="1.5"
+                          opacity="0.82"
+                          className="animate-pulse"
+                        />
+                      )}
+                      {isSafetyNode && !isLiveNode && (
+                        <circle
+                          cx={pt.x.toFixed(1)}
+                          cy={pt.y.toFixed(1)}
+                          r={isLast ? 5.6 : 4.6}
+                          fill="none"
+                          stroke="var(--hud-bad)"
+                          stroke-width="1.35"
+                          stroke-dasharray="2 1.5"
+                          opacity="0.9"
+                        />
+                      )}
                       {isStallNode && (
                         <circle
                           cx={pt.x.toFixed(1)}

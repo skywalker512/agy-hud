@@ -57,6 +57,24 @@ export const zh: Translations = {
   histHint: '点击行展开详情',
   badgeWait: (s) => `等首字 ${s}s`,
   badgeGen: (s) => `生成中 ${s}s`,
+  badgeSafetyRetry: (attempt, rem, s) =>
+    rem === 0
+      ? `安全末次重试 ${s}s`
+      : rem !== null
+        ? `安全重试(余${rem}) ${s}s`
+        : `安全重试#${attempt} ${s}s`,
+  badgeSafetyRetryTip: (blocked, rem, totalWait, reason) =>
+    [
+      `正在等什么：前序输出已连续 ${blocked} 次被内容安全分类器拦截，Antigravity 正在后台静默重新生成。`,
+      rem === 0
+        ? `当前为最后一次重试（剩余 0 次）· 累计已等 ${totalWait}。`
+        : rem !== null
+          ? `剩余重试次数：${rem} · 累计已等 ${totalWait}。`
+          : `累计已等 ${totalWait}。`,
+      reason ? `拦截原文：${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
   badgeCompact: (s) => `压缩中 ${s}s`,
   badgeTool: (tool, s) => (tool ? `工具 · ${tool}${s ? ` ${s}s` : ''}` : `工具执行中${s ? ` ${s}s` : ''}`),
   badgeToolWait: (tool, s) => (tool ? `待确认 · ${tool}${s ? ` ${s}s` : ''}` : `等待中${s ? ` ${s}s` : ''}`),
@@ -73,6 +91,12 @@ export const zh: Translations = {
   sessionMeta: (turns, steps, calls) => `${turns}轮 ${steps}步 · ${calls}次`,
   modelWaiting: (m) => `等首字 · ${m}`,
   modelRunning: (m) => `生成中 · ${m}`,
+  modelSafetyRetry: (m, rem, attempt) =>
+    rem === 0
+      ? `安全拦截最后重试 · ${m}`
+      : rem !== null
+        ? `安全拦截重试(余 ${rem}) · ${m}`
+        : `安全拦截重试 #${attempt} · ${m}`,
   modelCompact: (m) => `压缩中 · ${m}`,
   modelTool: (m, tool) => (tool ? `${m} · ${tool}` : `${m} · 工具中`),
   chartMeta: (n) => `${n} 次调用`,
@@ -587,21 +611,17 @@ export const zh: Translations = {
   ttftVerdictUpstream: (globalP50) => `大盘偏慢${globalP50 ? ` · ${globalP50}` : ''}`,
   ttftVerdictCacheMiss: (newTok) => `冷预填充 ${newTok}`,
   ttftVerdictLargeCtx: (ctxTok) => `大上下文 ${ctxTok}`,
-  ttftVerdictConcurrency: (n) => `${n} 路并发`,
-  ttftVerdictLocalSlow: (globalP50) => `仅本地慢${globalP50 ? ` · 大盘 ${globalP50}` : ''}`,
   ttftGlobalInline: (globalP50) => `大盘 ${globalP50}`,
   ttftVerdictHeadline: (v) => {
     if (v === 'upstream_degraded') return '结论：上游 Gemini 大盘当前整体偏慢或存在波动';
     if (v === 'cache_miss') return '结论：本次为大上下文冷预填充（缓存未命中），非账号/大盘问题';
     if (v === 'large_context') return '结论：当前上下文偏大（远超全球均值），属正常长上下文负载，建议 /compact 提速';
-    if (v === 'local_concurrency') return '结论：当前本机多会话/Worker 并发排队导致首字变慢';
-    if (v === 'account_or_network') return '结论：全局大盘正常，疑似当前账号限速或本地网络/代理偏慢';
     return '结论：首字延迟处于正常区间';
   },
   ttftBucketLabel: (b) => (b === 'hit' ? '高命中' : b === 'miss' ? '冷启动' : b === 'all' ? '全部' : `${b} 上下文`),
   ttftAttributionTip: (i) =>
     `${i.headline}（${i.model}）\n` +
-    `本次请求：首字 ${i.curTtft} · 生成 ${i.curTps} · 缓存 ${i.curCache}（${i.curCtx ? `总上下文 ${i.curCtx}，` : ''}新入 ${i.curNewIn}）${i.inFlight >= 2 ? ` · ${i.inFlight} 路并发` : ''}\n` +
+    `本次请求：首字 ${i.curTtft} · 生成 ${i.curTps} · 缓存 ${i.curCache}（${i.curCtx ? `总上下文 ${i.curCtx}，` : ''}新入 ${i.curNewIn}）\n` +
     `你的 7d（${i.localBucketLabel}）：P50 ${i.localP50} · P90 ${i.localP90}\n` +
     `全球 30m（${i.globalReq30m} 次${i.globalAvgCtx ? `，均 ${i.globalAvgCtx}` : ''}）：P50 ${i.globalP50} · P90 ${i.globalP90} · 速度 ${i.globalTps} · 缓存 ${i.globalCache} · 可用 ${i.globalUptime}`,
   trendGlobalRef: (val) => `大盘 P50 ${val}`,
@@ -648,6 +668,38 @@ export const zh: Translations = {
     return '';
   },
   inheritedRowTag: '父历史',
+  safetyBlockedTag: (rem) =>
+    rem === 0
+      ? '安全拦截 · 余0'
+      : typeof rem === 'number'
+        ? `安全拦截 · 余${rem}`
+        : '安全拦截',
+  safetyBlockedBannerTitle: '内容安全分类器拦截',
+  safetyBlockedBannerExhausted: '剩余重试次数：0（触发最后一次尝试）',
+  safetyBlockedBannerLeft: (rem) => `后台自动重试 · 剩余重试次数：${rem}`,
+  safetyRetryBadge: (rem, attempt) =>
+    rem === 0
+      ? '安全拦截 · 最后一次重试'
+      : rem !== null
+        ? `安全拦截重试 · 余 ${rem} 次`
+        : `安全拦截重试 #${attempt}`,
+  safetyRetryPulse: (blocked, rem) =>
+    rem === 0
+      ? `安全拦截 ${blocked}× · 末次重试`
+      : rem !== null
+        ? `安全拦截 ${blocked}× · 余${rem}`
+        : `安全重试 ${blocked}×`,
+  safetyRetryHeroBadge: (attempt, rem) =>
+    rem === 0 ? '安全末次重试' : rem !== null ? `安全重试(余${rem})` : `安全重试 #${attempt}`,
+  safetyRetryHeroSub: (blocked, rem, totalWait) =>
+    rem === 0
+      ? `已被安全拦截 ${blocked} 次（最后一次重试）· 累计等 ${totalWait}`
+      : rem !== null
+        ? `已被安全拦截 ${blocked} 次（余 ${rem} 次）· 累计等 ${totalWait}`
+        : `已被安全拦截 ${blocked} 次 · 累计等 ${totalWait}`,
+  safetyRetryLiveDetail: (blocked, attempt, rem, wastedStr, costStr, isStreaming) =>
+    `已连续触发 ${blocked} 次内容安全拦截${wastedStr ? `（前序已耗 ${wastedStr}${costStr ? ` / ${costStr}` : ''}）` : ''} · 正在${isStreaming ? '重新输出' : '静默等待'}第 ${attempt} 次尝试${rem === 0 ? '（最后一次）' : rem !== null ? ` · 剩余重试 ${rem} 次` : ''}`,
+  chipSafetyBlocked: (n) => `安全拦截 ×${n}`,
   forkDividerText: (stepIdx, inheritedCalls, coldCostStr) =>
     `自父对话 step #${stepIdx} 分叉 · ${inheritedCalls} 条父历史已去重${coldCostStr ? ` · 首轮冷启 +${coldCostStr}` : ''}`,
   forkDividerToggle: (showing, inheritedCalls) =>
@@ -757,4 +809,50 @@ export const zh: Translations = {
   rtDevServer: '开发服务',
   rtTrafficLabel: '网络流量',
   rtMemMetricLabel: (m) => (m === 'footprint' ? '物理占用' : m === 'pss' ? 'PSS' : 'RSS'),
+
+  // Global Calls (Cross-Session All-Model View)
+  callsScopeSession: '当前会话',
+  callsScopeGlobal: '全局',
+  gcTrendTitle: '全局趋势',
+  gcMetricCalls: '调用量',
+  gcIndexingBadge: (indexed, total) => `索引中 ${indexed}/${total}…`,
+  gcNoData: '当前时间窗口内暂无本地调用记录。',
+  gcLoading: '正在汇总全机跨会话调用…',
+  gcAllModels: '全部模型',
+  gcClearModelFilter: '清除模型筛选',
+  gcStatP50: 'P50',
+  gcStatP95: 'P95',
+  gcStatAvg: '均值',
+  gcStatSlow10: '>10s',
+  gcStatPeak: '峰值',
+  gcStatSamples: '有效样本',
+  gcStatHit: '命中率',
+  gcStatCached: '缓存读',
+  gcStatCold: '冷启动',
+  gcStatSaved: '省下费用',
+  gcStatCalls: '总调用',
+  gcStatConvs: '会话数',
+  gcStatSpend: '等效花费',
+  gcStatNewOut: '新增+输出',
+  gcModelsTitle: '全机模型对比',
+  gcModelsHint: '点击任意模型行筛选上方趋势与下方流水',
+  gcColModel: '模型',
+  gcColCalls: '次数',
+  gcColTtft: '首字 P50',
+  gcColTps: '速度',
+  gcColCache: '缓存',
+  gcColCost: '花费',
+  gcFeedTitle: '全局调用流水',
+  gcFeedSlowest: '慢首字',
+  gcFeedColdest: '冷启动 / 低缓存',
+  gcFeedRecent: '最近调用',
+  gcFeedSearchPlaceholder: '搜索会话标题或模型…',
+  gcFeedEmpty: '当前条件下没有匹配的调用记录。',
+  gcJumpSession: '进会话',
+  gcShowMore: (shown, total) => `展开全部 (${shown}/${total})`,
+  gcSourceAll: '全部',
+  gcColdBadge: '冷启动',
+  gcSlowBadge: '慢首字',
+  gcCtxBadge: (tokStr) => `${tokStr} 上下文`,
+  gcRefreshTip: '立即重新扫描全机本地会话数据库',
 };

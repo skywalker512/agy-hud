@@ -931,6 +931,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       const orTtft = clamp(round(baseTtft + wave * baseTtft * 0.14 + (rng() - 0.5) * 0.18, 2), 0.4, 15);
       const orTps = clamp(round(baseTps + wave2 * 8 + (rng() - 0.5) * 4, 1), 25, 220);
       const orCache = clamp(round(baseCache + wave * 2.4, 1), 40, 98);
+      const hourIdx = Math.floor(bucketMs / 3_600_000);
+      const hourWave = Math.sin(hourIdx * 0.85 + seedOffset);
+      const vcStepTtft = clamp(round(vcTtft + hourWave * vcTtft * 0.09, 2), 0.4, 15);
       pts.push({
         bucketMs,
         x,
@@ -938,8 +941,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
         p50Tps: orTps,
         cacheHitPct: orCache,
         uptime30mPct: clamp(round(baseUp - (wave < -0.82 ? 0.6 : 0), 1), 85, 100),
-        vercelTtftSec: clamp(round(vcTtft + wave * vcTtft * 0.11 + (rng() - 0.5) * 0.15, 2), 0.4, 15),
-        vercelTps: clamp(round(baseTps * 1.38 + wave2 * 10, 1), 40, 260),
+        vercelTtftSec: vcStepTtft,
+        vercelTps: clamp(round(baseTps * 1.38 + hourWave * 10, 1), 40, 260),
+        vercelUptime15mPct: clamp(round(vcUp - (wave2 < -0.78 ? 0.4 : 0), 1), 92, 100),
         vercelUptime1hPct: clamp(round(vcUp - (wave2 < -0.85 ? 0.3 : 0), 1), 92, 100),
         byProvider: {
           'Google Vertex': { ttft: orTtft, tps: orTps, cache: orCache },
@@ -1023,9 +1027,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       ],
       series: {
         ttft7d: mkDailySeries(3.85, 4.75, 0.75, 2, 1.5, 9),
+        vercelTtft7d: mkDailySeries(3.72, 4.45, 0.55, 2, 1.4, 9),
         tps7d: mkDailySeries(84, 77, 8, 1, 45, 130),
         cache7d: mkDailySeries(83.5, 85.2, 4.2, 1, 55, 96),
         uptime7d: mkDailySeries(99.8, 99.5, 0.3, 1, 96, 100),
+        vercelUptime7d: mkDailySeries(99.9, 99.7, 0.2, 1, 96, 100),
         uptime24h: mkUptime24h(99.6, -1, 0),
         intraday30m: mkIntraday(4.18, 3.86, 84, 83.9, 100, 99.9, 0.4),
       },
@@ -1081,9 +1087,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       ],
       series: {
         ttft7d: mkDailySeries(1.48, 1.84, 0.28, 2, 0.7, 4),
+        vercelTtft7d: mkDailySeries(1.42, 1.72, 0.22, 2, 0.7, 4),
         tps7d: mkDailySeries(141, 130, 12, 1, 90, 185),
         cache7d: mkDailySeries(79.4, 81.2, 3.8, 1, 55, 95),
         uptime7d: mkDailySeries(99.9, 99.8, 0.2, 1, 97, 100),
+        vercelUptime7d: mkDailySeries(99.9, 99.8, 0.15, 1, 97, 100),
         uptime24h: mkUptime24h(99.8, -1, 0),
         intraday30m: mkIntraday(1.52, 1.44, 142, 79.6, 100, 99.8, 1.4),
       },
@@ -1136,9 +1144,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       ],
       series: {
         ttft7d: mkDailySeries(5.9, 4.8, 1.15, 2, 2.5, 13),
+        vercelTtft7d: mkDailySeries(6.1, 5.2, 0.9, 2, 2.5, 13),
         tps7d: mkDailySeries(58, 69, 9, 1, 28, 105),
         cache7d: mkDailySeries(81.5, 83.2, 4.6, 1, 55, 95),
         uptime7d: mkDailySeries(99.5, 99.4, 0.5, 1, 95, 100),
+        vercelUptime7d: mkDailySeries(99.7, 99.5, 0.3, 1, 95, 100),
         uptime24h: mkUptime24h(99.4, -1, 0),
         intraday30m: mkIntraday(9.85, 6.12, 56, 81.8, 99.6, 99.7, 2.2),
       },
@@ -1190,9 +1200,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       ],
       series: {
         ttft7d: mkDailySeries(5.3, 5.8, 0.85, 2, 2.2, 11),
+        vercelTtft7d: mkDailySeries(5.05, 5.4, 0.65, 2, 2.0, 11),
         tps7d: mkDailySeries(43, 40, 5, 1, 20, 80),
         cache7d: mkDailySeries(76.2, 74.8, 4.0, 1, 45, 92),
         uptime7d: mkDailySeries(99.7, 99.6, 0.3, 1, 95, 100),
+        vercelUptime7d: mkDailySeries(99.6, 99.5, 0.3, 1, 95, 100),
         uptime24h: mkUptime24h(99.8, -1, 0),
         intraday30m: mkIntraday(5.42, 5.18, 42, 76.4, 100, 99.6, 3.1),
       },
@@ -1226,9 +1238,11 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
       ],
       series: {
         ttft7d: mkDailySeries(1.94, 2.3, 0.35, 2, 0.9, 5),
+        vercelTtft7d: mkDailySeries(1.72, 2.05, 0.25, 2, 0.8, 5),
         tps7d: mkDailySeries(90, 84, 7, 1, 55, 130),
         cache7d: mkDailySeries(68.2, 70.4, 5.0, 1, 45, 88),
         uptime7d: mkDailySeries(99.9, 99.8, 0.2, 1, 97, 100),
+        vercelUptime7d: mkDailySeries(99.9, 99.9, 0.15, 1, 97, 100),
         uptime24h: mkUptime24h(99.9, -1, 0),
         intraday30m: mkIntraday(1.98, 1.65, 91, 68.4, 100, 100, 4.0),
       },

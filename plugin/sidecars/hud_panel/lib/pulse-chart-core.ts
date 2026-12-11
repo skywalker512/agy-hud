@@ -61,10 +61,12 @@ export interface PulseChartModelInput {
   sources?: GeminiModelSources;
   series?: {
     ttft7d: GeminiTimeSeriesPoint[];
+    vercelTtft7d?: GeminiTimeSeriesPoint[];
     e2e7d?: GeminiTimeSeriesPoint[];
     tps7d: GeminiTimeSeriesPoint[];
     cache7d: GeminiTimeSeriesPoint[];
     uptime7d?: GeminiTimeSeriesPoint[];
+    vercelUptime7d?: GeminiTimeSeriesPoint[];
     uptime24h?: GeminiUptimeBucket[];
     intraday30m?: GeminiIntradayPoint[];
   };
@@ -87,6 +89,8 @@ export interface PulseChartSeries {
   sourceTag: string;
   color: string;
   dashed?: boolean;
+  stepped?: boolean;
+  isReference?: boolean;
   isLocal?: boolean;
   maxConnectGapMs: number;
   points: PulseChartPoint[];
@@ -254,6 +258,32 @@ export function buildMonotoneSvgPath(
 }
 
 /**
+ * Build an honest step-after SVG path for coarse fixed-bucket series (e.g. Vercel's hourly TTFT buckets),
+ * avoiding misleading cubic spline interpolation between hour boundaries.
+ */
+export function buildStepSvgPath(
+  pts: Array<{ x: number; y: number }>,
+  yTop: number,
+  yBottom: number,
+): string {
+  const n = pts.length;
+  if (n < 2) return '';
+  let lastY = clampNum(pts[0].y, yTop, yBottom);
+  let path = `M${pts[0].x.toFixed(1)},${lastY.toFixed(1)}`;
+  for (let i = 1; i < n; i++) {
+    const x = pts[i].x;
+    const y = clampNum(pts[i].y, yTop, yBottom);
+    if (Math.abs(y - lastY) >= 0.05) {
+      path += `H${x.toFixed(1)}V${y.toFixed(1)}`;
+      lastY = y;
+    } else if (i === n - 1) {
+      path += `H${x.toFixed(1)}`;
+    }
+  }
+  return path;
+}
+
+/**
  * Split points into gap-free contiguous runs so sparse local bursts or sampling outages
  * never draw misleading bridges across idle gaps, and low-sample (n < 3) dots stay unlinked.
  */
@@ -264,6 +294,7 @@ export function buildSegmentedSvgPaths(
   toY: (val: number) => number,
   yTop: number,
   yBottom: number,
+  mode: 'monotone' | 'step' = 'monotone',
 ): string[] {
   const runs: Array<Array<{ x: number; y: number }>> = [];
   let curRun: Array<{ x: number; y: number }> = [];
@@ -285,7 +316,8 @@ export function buildSegmentedSvgPaths(
   }
   if (curRun.length >= 2) runs.push(curRun);
 
-  return runs.map((run) => buildMonotoneSvgPath(run, yTop, yBottom)).filter(Boolean);
+  const builder = mode === 'step' ? buildStepSvgPath : buildMonotoneSvgPath;
+  return runs.map((run) => builder(run, yTop, yBottom)).filter(Boolean);
 }
 
 function parseDateMs(raw: string): number {
@@ -396,9 +428,9 @@ export function buildPulseChartData(params: {
 
     const pickVercelVal = (pt: GeminiIntradayPoint): number | null => {
       // Vercel TPS uses a different throughput definition (systematically 1.4-2.4x OpenRouter);
-      // only overlay Vercel on directly comparable TTFT and Uptime metrics.
+      // only overlay Vercel on directly comparable TTFT (hourly bucket) and Uptime (15m rolling preferred).
       if (metric === 'ttft') return pt.vercelTtftSec ?? null;
-      if (metric === 'uptime') return pt.vercelUptime1hPct ?? null;
+      if (metric === 'uptime') return pt.vercelUptime15mPct ?? pt.vercelUptime1hPct ?? null;
       return null;
     };
 
@@ -484,28 +516,45 @@ export function buildPulseChartData(params: {
       }
     }
 
-    // 2) Explicit Vercel AI Gateway 1h overlay (never drawn during OR provider split; never silently drops selected models)
+    // 2) Explicit Vercel AI Gateway overlay:
+    //    - TTFT is hourly-bucketed on Vercel -> render honestly as step-after (and as a subtle 1h reference line on 2h)
+    //    - Uptime prefers 15m rolling (updates every 5m) -> smooth dashed curve
     if (showVercel && !didSplitProviders && (metric === 'ttft' || metric === 'uptime')) {
       for (const m of targetModels) {
         const filtered = filterPts(m.series?.intraday30m);
         const color = getModelSeriesColor(m.family, modelIdxMap.get(m.family) || 0, colorMode, m.color);
         const short = m.shortLabel || shortModelLabel(m.label);
         const vPts: PulseChartPoint[] = [];
+        let has15mUptime = false;
         for (const b of filtered) {
+          if (metric === 'uptime' && typeof b.vercelUptime15mPct === 'number' && Number.isFinite(b.vercelUptime15mPct)) {
+            has15mUptime = true;
+          }
           const v = pickVercelVal(b);
           if (isValidMetricVal(v)) {
             vPts.push({ tsMs: b.bucketMs, xLabel: b.x, val: v });
           }
         }
         if (vPts.length >= 2) {
+          const isTtft = metric === 'ttft';
+          const isShortRef = isTtft && effectiveRange === '2h';
+          const sourceTag = isTtft
+            ? isShortRef
+              ? (isZh ? 'Vercel 1h参考' : 'Vercel 1h ref')
+              : (isZh ? 'Vercel 1h桶' : 'Vercel 1h')
+            : has15mUptime
+              ? 'Vercel 15m'
+              : 'Vercel 1h';
           series.push({
             id: `vc:${m.family}`,
             family: m.family,
             label: `Vercel · ${short}`,
             source: 'vercel',
-            sourceTag: 'Vercel 1h',
+            sourceTag,
             color,
             dashed: true,
+            stepped: isTtft,
+            isReference: isShortRef,
             maxConnectGapMs: 20 * 60_000,
             points: vPts,
             latestVal: vPts[vPts.length - 1].val,
@@ -598,6 +647,27 @@ export function buildPulseChartData(params: {
       return m.series?.uptime7d || [];
     };
 
+    const pickVercel7d = (m: PulseChartModelInput): GeminiTimeSeriesPoint[] => {
+      if (metric === 'ttft') return m.series?.vercelTtft7d || [];
+      if (metric === 'uptime') return m.series?.vercelUptime7d || [];
+      return [];
+    };
+
+    const isValid7d = (v: number | undefined): v is number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return false;
+      if (metric === 'uptime' || metric === 'cache') return v >= 0 && v <= 100;
+      return v > 0;
+    };
+
+    for (const m of targetModels) {
+      let vcCount = 0;
+      for (const pt of pickVercel7d(m)) {
+        const ts = pt.tsMs || parseDateMs(pt.x);
+        if (ts > 0 && isValid7d(pt.value)) vcCount += 1;
+      }
+      if (vcCount >= 2) hasVercelData = true;
+    }
+
     let didSplitProviders = false;
     if (splitProviders && singleModel) {
       const arr = pick7d(singleModel);
@@ -641,11 +711,6 @@ export function buildPulseChartData(params: {
         const color = getModelSeriesColor(m.family, modelIdxMap.get(m.family) || 0, colorMode, m.color);
         const short = m.shortLabel || shortModelLabel(m.label);
         const pts: PulseChartPoint[] = [];
-        const isValid7d = (v: number | undefined): v is number => {
-          if (typeof v !== 'number' || !Number.isFinite(v)) return false;
-          if (metric === 'uptime' || metric === 'cache') return v >= 0 && v <= 100;
-          return v > 0;
-        };
         for (const pt of pick7d(m)) {
           const ts = pt.tsMs || parseDateMs(pt.x);
           if (ts > 0 && isValid7d(pt.value)) {
@@ -665,6 +730,36 @@ export function buildPulseChartData(params: {
             points: pts,
             latestVal: pts[pts.length - 1].val,
           });
+        }
+      }
+
+      // 7d daily Vercel overlay (1:1 daily granularity match with OpenRouter 7d curves)
+      if (showVercel && (metric === 'ttft' || metric === 'uptime')) {
+        for (const m of targetModels) {
+          const color = getModelSeriesColor(m.family, modelIdxMap.get(m.family) || 0, colorMode, m.color);
+          const short = m.shortLabel || shortModelLabel(m.label);
+          const vPts: PulseChartPoint[] = [];
+          for (const pt of pickVercel7d(m)) {
+            const ts = pt.tsMs || parseDateMs(pt.x);
+            if (ts > 0 && isValid7d(pt.value)) {
+              vPts.push({ tsMs: ts, xLabel: pt.x, val: pt.value });
+            }
+          }
+          vPts.sort((a, b) => a.tsMs - b.tsMs);
+          if (vPts.length >= 2) {
+            series.push({
+              id: `vc:${m.family}`,
+              family: m.family,
+              label: `Vercel · ${short}`,
+              source: 'vercel',
+              sourceTag: 'Vercel 7d',
+              color,
+              dashed: true,
+              maxConnectGapMs: 48 * 3_600_000,
+              points: vPts,
+              latestVal: vPts[vPts.length - 1].val,
+            });
+          }
         }
       }
     }
@@ -731,14 +826,28 @@ export function buildPulseChartData(params: {
     maxMs = 0;
   }
 
-  // Compute Y-axis bounds strictly from global (non-local) series when present so local outliers never crush global lines
-  const globalVals = series.filter((s) => !s.isLocal).flatMap((s) => s.points.map((p) => p.val));
+  // Compute Y-axis bounds strictly from global (non-local) series when present so local or sparse-route
+  // Vercel outliers (e.g. a single 670s hung request on a low-traffic Vertex route) never crush global lines.
+  const robustUpperBound = (vals: number[]): number => {
+    if (!vals.length) return 0;
+    const rawMax = Math.max(...vals);
+    if (vals.length < 8) return rawMax;
+    const sorted = [...vals].sort((a, b) => a - b);
+    const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)];
+    if (p95 > 0 && rawMax > Math.max(p95 * 3.5, 45)) {
+      return Math.max(p95 * 1.4, Math.min(rawMax, p95 * 2.5));
+    }
+    return rawMax;
+  };
+
+  const orVals = series.filter((s) => s.source === 'openrouter').flatMap((s) => s.points.map((p) => p.val));
+  const vcVals = series.filter((s) => s.source === 'vercel').flatMap((s) => s.points.map((p) => p.val));
+  const globalVals = [...orVals, ...vcVals];
   const scaleVals = globalVals.length ? globalVals : series.flatMap((s) => s.points.map((p) => p.val));
   let yMin = 0;
   let yMax = 100;
   if (scaleVals.length) {
     const lo = Math.min(...scaleVals);
-    const hi = Math.max(...scaleVals);
     if (metric === 'uptime') {
       if (lo >= 97) {
         yMin = 95;
@@ -754,6 +863,15 @@ export function buildPulseChartData(params: {
       yMin = 0;
       yMax = 100;
     } else {
+      let hi: number;
+      if (orVals.length > 0) {
+        const orHi = robustUpperBound(orVals);
+        const vcCap = Math.max(orHi * 2.2, 25);
+        const vcClampedHi = vcVals.length > 0 ? Math.min(robustUpperBound(vcVals), vcCap) : 0;
+        hi = Math.max(orHi, vcClampedHi);
+      } else {
+        hi = robustUpperBound(scaleVals);
+      }
       yMin = 0;
       yMax = niceMaxValue(hi * 1.12);
     }
