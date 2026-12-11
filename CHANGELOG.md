@@ -2,6 +2,28 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.5.0 — Cross-Session Global Calls View, Safety-Retry Telemetry, Circadian Runway & Dual-Source Pulse Upgrades
+
+### Added
+
+- **Cross-Session Global Calls View & CLI `--global` (`lib/global-calls.ts`, `GET /api/global-calls`, `GlobalCallsView.tsx`, `CallsTab.tsx`, `statusline.ts --global`)**:
+  - Added a top-level **`This Session | Global`** switcher in the **Calls** tab covering all local models (`Gemini`, `Claude`, `GPT`) across `24h` (30m buckets), `7d` (6h buckets), and `30d` (daily buckets) with lazy on-demand polling and zero extra SQLite overhead on already-indexed histories.
+  - Added interactive multi-metric global trend charts (**TTFT P50 + P95 dashed overlay + 3s/10s SLA**, **GEN TPS**, **Prompt Cache Hit % + 80% target**, and **Call Volume**), a 4-cell KPI summary strip, an interactive **Models Across Sessions** comparison table (click any model row to filter trends & feeds), and a **Cross-Session Feed** (`Slow TTFT` · `Cold / Low Cache` · `Recent`) with search, App/CLI source filtering, and one-click jump-to-session.
+  - Added `statusline.ts --global [--window 24h|7d|30d] [--family <name>] [--json]` and recorded per-call `cacheSavedUSD` in `graph.ts` for accurate window-level cache savings.
+- **Content Safety Filter Retry Telemetry & Flight Advisory (`lib/protobuf.ts`, `lib/ls-client.ts`, `lib/telemetry.ts`, `lib/advisories.ts`, `FlightAdvisorBar.tsx`, `LiveCallRow.tsx`, `InvocationRow.tsx`, `CallLogCard.tsx`, `PulseBar.tsx`, `HeroSpeedCards.tsx`)**:
+  - Detects content safety filter blocks and background auto-retries in real time, surfacing live retry countdowns, wasted wait time & cost, safety-blocked badges/filters in Call Log, and diagnostic report export.
+- **Circadian-Aware Quota Runway (`lib/quota/runway.ts`, `test/quota-budget.test.ts`)**:
+  - Incorporates Dirichlet-smoothed hourly circadian burn profiles so 5h/7d runway projections reflect real active-hour usage rhythms rather than flat 24-hour extrapolation.
+- **Dual-Source Pulse Upgrades (`lib/pulse-core.ts`, `lib/pulse-chart-core.ts`, `workers/gemini-pulse/`, `GlobalTrendView.tsx`, `GeminiPulseCard.tsx`, `site/src/pulse/`)**:
+  - Added Vercel AI Gateway 7-day daily history, 1-hour stepped intraday TTFT, and 15-minute rolling uptime cross-checks across both the HUD side pane and standalone `/pulse/` dashboard.
+
+### Fixed
+
+- **Windows Self-Update & Installer Directory-Lock Fallback (`plugin/install.mjs`, `lib/release-core.ts`, `lib/updater.ts`)**:
+  - Gracefully falls back to backed-up in-place sync when Windows holds `EPERM` directory locks on the plugin folder during atomic swap.
+
+---
+
 ## v1.4.0 — Local Runtime Inspector, Multi-Metric Trends, Verification Browser Guards & Site Polish
 
 ### Added
