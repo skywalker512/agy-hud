@@ -2,6 +2,22 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.6.0 — Forked & Promoted Side-Q Lineage, API Retry Telemetry & Tier-Aware Quota Priors
+
+### Added
+
+- **Main Conversation Fork & Promoted Side-Q → Main Support (`lib/protobuf.ts`, `lib/graph.ts`, `lib/graph/session-info.ts`, `lib/telemetry.ts`, `server.ts`, `SessionRelBar.tsx`, `TopBar.tsx`, `CallLogCard.tsx`, `SubagentsCard.tsx`, `i18n/`)**:
+  - Parses `parent_references` field 3 (`parentTrajectoryType`) via a shared `resolveParentLineage` resolver to accurately distinguish **Main Forks** (`kind: 'fork'`) and **Promoted Side-Q → Main** conversations (`kind: 'promoted'`) from Side Questions and true Subagents.
+  - Deduplicates inherited parent calls across forked and promoted conversations so session summaries, global calls, daily spend, quota fitting, and cache TTL curves never double-count parent history, while absorbing deleted promoted Side-Q calls into `ownedCascadeIds` so zero calls are lost.
+  - Resolves direct parent links in multi-hop fork/promotion chains (instead of collapsing to root ancestors) and keeps forked/promoted main conversations eligible for auto-target tracking in `pickTargetConversation`.
+  - Adds `FORK / 分支` and `SIDE→MAIN / 子转主` pills, dropdown prefixes (`[Fork]`, `[S→M]`), breadcrumb states, child cold-start indicators, and fork/promotion timeline dividers.
+- **API Retry & Backoff Telemetry (`lib/protobuf.ts`, `lib/ls-client.ts`, `lib/telemetry.ts`, `lib/advisories.ts`, `lib/statusline/inspect.ts`, `InvocationRow.tsx`, `LiveCallRow.tsx`, `CallLogCard.tsx`, `HeroSpeedCards.tsx`, `ModelBar.tsx`, `PulseBar.tsx`, `TopBar.tsx`)**:
+  - Classifies upstream API retry errors (`503 No capacity`, `429 Rate limit`, network resets, auth/server errors, and user cancellations), tracks per-call retry attempts and backoff wait separately from pure model TTFT, and surfaces live `RETRYING` states, Flight Advisories, Call Log retry filters, and CLI `--inspect` hints.
+- **Tier-Aware Quota Priors & Outlier-First Sample Eviction (`lib/quota-solver.ts`, `lib/quota-fitter.ts`, `test/quota-fitter.test.ts`)**:
+  - Adds tier-aware Gemini 5h capacity priors (`Pro`, `Ultra Lite 5×`, `Ultra 20×`) and outlier-first ring-buffer sample eviction to preserve verified billing anchors during prolonged multi-device concurrency.
+
+---
+
 ## v1.5.0 — Cross-Session Global Calls View, Safety-Retry Telemetry, Circadian Runway & Dual-Source Pulse Upgrades
 
 ### Added
