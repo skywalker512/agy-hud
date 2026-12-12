@@ -25,6 +25,7 @@ import {
   hasTrustedPoolFit,
   inferPoolKindFromState,
   median,
+  predictSamplePct,
   resolveModelFamily,
   selectConsensusGamma,
   solvePoolFitModel,
@@ -33,6 +34,7 @@ import type {
   QuotaBurnInterval,
   QuotaDailyBurnEntry,
   QuotaFitStore,
+  QuotaPoolFit,
   QuotaPoolState,
   QuotaResetEvent,
   QuotaSample,
@@ -66,6 +68,8 @@ export {
 } from './quota-solver.ts';
 
 const MAX_SAMPLES_PER_POOL = 200;
+const MIN_RETAINED_VERIFIED_INLIERS = 40;
+const PROTECTED_TAIL_SAMPLES = 50;
 const MAX_BURN_LOG_ENTRIES = 600;
 const BURN_LOG_RETENTION_MS = 32 * 86_400_000;
 const BURN_LOG_FINE_WINDOW_MS = 48 * 3_600_000;
@@ -663,9 +667,64 @@ export function reconcilePoolSamplesPricing(ps: QuotaPoolState, {
   if (changed) ps.samples = nextSamples;
   if (ps.pricingSig !== currentSig) {
     ps.pricingSig = currentSig;
+    ps.lastVerifiedFit = null;
     changed = true;
   }
   return changed;
+}
+
+function isVerifiedInlierSample(s: QuotaSample, verifiedFit: QuotaPoolFit): boolean {
+  if (!s.isShort || !(s.totalBaseUSD > 0) || !(s.du5 > 0) || !(s.callCount > 0)) return false;
+  const pred = predictSamplePct(s, verifiedFit.models || {}, verifiedFit.refBeta);
+  if (!(pred > 0)) return false;
+  return Math.abs(s.du5 - pred) / pred <= 0.05;
+}
+
+/**
+ * Outlier-first sample eviction: when the 200-sample ring buffer overflows during prolonged
+ * remote-device concurrency, evict remote-only / non-inlier samples from the older prefix
+ * before dropping scarce verified billing anchors, while leaving the most recent 50 samples
+ * strictly chronological for regime-shift detection.
+ */
+function evictOverflowSamples(ps: QuotaPoolState): void {
+  if (ps.samples.length <= MAX_SAMPLES_PER_POOL) return;
+  const verified = (ps.fit?.quality === 'high' && !ps.fit.driftWarning && ps.fit.refBeta > 0)
+    ? ps.fit
+    : (ps.lastVerifiedFit?.quality === 'high' && !ps.lastVerifiedFit.driftWarning && ps.lastVerifiedFit.refBeta > 0
+      ? ps.lastVerifiedFit
+      : null);
+
+  while (ps.samples.length > MAX_SAMPLES_PER_POOL) {
+    if (!verified) {
+      ps.samples.shift();
+      continue;
+    }
+    if (!isVerifiedInlierSample(ps.samples[0], verified)) {
+      ps.samples.shift();
+      continue;
+    }
+    let inlierTotal = 0;
+    for (const s of ps.samples) {
+      if (isVerifiedInlierSample(s, verified)) inlierTotal += 1;
+    }
+    if (inlierTotal > MIN_RETAINED_VERIFIED_INLIERS) {
+      ps.samples.shift();
+      continue;
+    }
+    const searchLimit = Math.max(1, ps.samples.length - PROTECTED_TAIL_SAMPLES);
+    let evictIdx = -1;
+    for (let i = 1; i < searchLimit; i++) {
+      if (!isVerifiedInlierSample(ps.samples[i], verified)) {
+        evictIdx = i;
+        break;
+      }
+    }
+    if (evictIdx >= 0) {
+      ps.samples.splice(evictIdx, 1);
+    } else {
+      ps.samples.shift();
+    }
+  }
 }
 
 export function ingestQuotaObservation(accountQuota: any, graph: any, opts: IngestQuotaOptions = {}): QuotaFitStore {
@@ -710,6 +769,17 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
       store.pools[poolKey] = { gamma: null, gammaHistory: [], lastSnap: null, samples: [], fit: null, pricingSig: currentSig };
     }
     const ps = store.pools[poolKey];
+    const incomingTierId = typeof accountQuota?.tierId === 'string' ? accountQuota.tierId.trim() : '';
+    let tierIdChanged = false;
+    if (incomingTierId && ps.tierId !== incomingTierId) {
+      if (ps.tierId) {
+        // Tier changed on the same pool key: drop any cached verified fit from the old tier.
+        ps.lastVerifiedFit = null;
+      }
+      ps.tierId = incomingTierId;
+      tierIdChanged = true;
+      dirty = true;
+    }
 
     const upgradedSamples = reconcilePoolSamplesPricing(ps, {
       currentSig,
@@ -752,7 +822,7 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
       }
       ps.samples.push({ ...persistedSample, tsMode: 'completed_v2', pricingSig: currentSig, familyVersion: FAMILY_CLASSIFIER_VERSION });
       if (ps.samples.length > MAX_SAMPLES_PER_POOL) {
-        ps.samples.splice(0, ps.samples.length - MAX_SAMPLES_PER_POOL);
+        evictOverflowSamples(ps);
       }
       addedSample = true;
       dirty = true;
@@ -897,7 +967,7 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
               last.totalBaseUSD > 0 &&
               (fetchedAtMs - last.t0) / 1000 <= SHORT_WINDOW_MAX_SEC
             ) {
-              const expectedRef = (ps.fit?.refBeta ?? 0) > 0 ? ps.fit!.refBeta : getPoolPriorRefBeta(pk);
+              const expectedRef = (ps.fit?.refBeta ?? 0) > 0 ? ps.fit!.refBeta : getPoolPriorRefBeta(pk, ps.tierId);
               const curRate = last.du5 / last.totalBaseUSD;
               const mergedDu5 = last.du5 + Math.max(0, du5);
               const mergedRate = mergedDu5 / last.totalBaseUSD;
@@ -1174,7 +1244,7 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
     }
 
     const schemaStale = ps.fit && ps.fit.schemaVersion !== FIT_SCHEMA_VERSION;
-    if (addedSample || upgradedSamples || schemaStale || (!ps.fit && ps.samples.length > 0)) {
+    if (addedSample || upgradedSamples || schemaStale || tierIdChanged || (!ps.fit && ps.samples.length > 0)) {
       const nextFit = solvePoolFitModel(ps, pk);
       // Once a new quota-cap regime is firmly confirmed (>=5 clean inliers, high quality, no drift),
       // prune pre-regime samples so obsolete tier history doesn't linger in quota-model-fit.json.
@@ -1189,6 +1259,7 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
         const kept = ps.samples.filter((s) => (s.t1 || s.t0) >= cutoffMs);
         if (kept.length >= 5 && kept.length < ps.samples.length) {
           ps.samples = kept;
+          ps.lastVerifiedFit = null;
           const keptGammas = kept
             .filter((s) => s.du5 >= 0.015 && (s.du7 ?? 0) >= 0.003)
             .map((s) => s.du5 / s.du7!)
@@ -1242,7 +1313,7 @@ export function predictFamilyAggregateQuota(
 
   if (!fit || !(fit.refBeta > 0)) {
     if (!POOL_FULL5H_PRIORS[poolKey]) return null;
-    const refBeta = getPoolPriorRefBeta(poolKey);
+    const refBeta = getPoolPriorRefBeta(poolKey, ps?.tierId);
     const kPrior = getFamilyPriorK(family);
     const beta = kPrior * refBeta;
     const pct5h = beta * baseUSD;

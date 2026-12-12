@@ -69,6 +69,8 @@ export function buildGenMetadataBlob({
   genSec = 4.0,
   contextTree = null,
   extraKv = [],
+  retryAttempts = [],
+  topError = '',
 }: {
   modelId?: string;
   modelDisplay?: string;
@@ -84,6 +86,8 @@ export function buildGenMetadataBlob({
   genSec?: number;
   contextTree?: Buffer | null;
   extraKv?: [string, string][];
+  retryAttempts?: Array<{ error?: string; outcome?: number; waitSec?: number; traceId?: string; includeUsage?: boolean }>;
+  topError?: string;
 } = {}): Buffer {
   const usage = Buffer.concat([
     vField(2, newIn),
@@ -105,11 +109,25 @@ export function buildGenMetadataBlob({
     bField(19, modelId),
     bField(21, modelDisplay),
   ];
+  for (const att of retryAttempts || []) {
+    const attParts: Buffer[] = [bField(2, att.includeUsage ? usage : vField(1, modelEnum))];
+    if (att.error) attParts.push(bField(3, att.error));
+    if (att.traceId) attParts.push(bField(4, att.traceId));
+    if (typeof att.outcome === 'number') attParts.push(vField(5, att.outcome));
+    if (typeof att.waitSec === 'number' && att.waitSec > 0) attParts.push(bField(7, durationMsg(att.waitSec)));
+    innerParts.push(bField(17, Buffer.concat(attParts)));
+  }
   for (const [k, v] of extraKv) {
     innerParts.push(bField(20, Buffer.concat([bField(1, k), bField(2, v)])));
   }
   const inner = Buffer.concat(innerParts);
-  return bField(1, inner);
+  const topParts: Buffer[] = [bField(1, inner)];
+  if (topError) topParts.push(bField(5, topError));
+  return Buffer.concat(topParts);
+}
+
+export function buildApiErrorStepPayload(message: string): Buffer {
+  return bField(24, bField(3, bField(2, message)));
 }
 
 export function buildStepMetadata({

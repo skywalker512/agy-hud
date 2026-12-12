@@ -2,7 +2,8 @@ export type Lang = 'en' | 'zh';
 export type HudTab = 'live' | 'calls' | 'quota' | 'pulse';
 export type ChartMetric = 'tps' | 'ttft' | 'out' | 'cache' | 'ctx' | 'quota';
 export type ConvMode = 'auto' | 'latest' | 'custom';
-export type SessionKind = 'main' | 'side_question' | 'subagent';
+export type SessionKind = 'main' | 'side_question' | 'subagent' | 'fork' | 'promoted';
+export type ForkOrigin = 'side_question' | 'fork' | 'promoted_side';
 
 export interface PoolQuotaUsageItem {
   pct5h: number;
@@ -23,6 +24,26 @@ export interface ToolCallItem {
 }
 
 export type QuotaFitSource = 'fitted' | 'provisional' | 'prior';
+
+export type RetryErrorCategory =
+  | 'capacity'
+  | 'rate_limit'
+  | 'network'
+  | 'canceled'
+  | 'auth'
+  | 'bad_request'
+  | 'server'
+  | 'other';
+
+export interface RetryAttemptInfo {
+  attempt: number;
+  error: string;
+  summary: string;
+  category: RetryErrorCategory;
+  httpStatus: number | null;
+  retryable: boolean;
+  waitSec: number;
+}
 
 export type CacheDiagKind =
   | 'side_cold'
@@ -57,7 +78,11 @@ export interface RevertEvent {
 
 export interface ForkInfo {
   parentCascadeId: string;
+  forkOrigin?: ForkOrigin;
   forkStepIndex: number;
+  promotedFromCascadeId?: string;
+  promotedStepIndex?: number | null;
+  promotedSourceExisted?: boolean;
   inheritedCalls: number;
   ownCalls: number;
   firstOwnGmIdx: number | null;
@@ -153,6 +178,14 @@ export interface Invocation {
   toolGenSec: number;
   stepToolCount: number;
   isToolStall: boolean;
+  retryCount?: number;
+  retryWaitSec?: number;
+  retryErrorSummary?: string;
+  retryErrorCategory?: RetryErrorCategory;
+  retryHttpStatus?: number | null;
+  callFailed?: boolean;
+  callCanceled?: boolean;
+  retryAttempts?: RetryAttemptInfo[];
   hasThinking?: boolean;
   hasReply?: boolean;
   toolCount?: number;
@@ -234,6 +267,12 @@ export interface ActiveStep {
   replyTruncated?: boolean;
   toolCalls: ToolCallItem[];
   retryInfo?: RetryContextInfo | null;
+  retryAttempt?: number;
+  retryError?: string;
+  retrySummary?: string;
+  retryCategory?: RetryErrorCategory;
+  retryHttpStatus?: number | null;
+  firstRetryAtMs?: number;
 }
 
 export interface PendingCompact {
@@ -304,6 +343,11 @@ export interface TelemetrySummary {
   safetyBlockedCount?: number;
   safetyWastedSec?: number;
   safetyWastedCostUSD?: number;
+  retryCallCount?: number;
+  totalRetries?: number;
+  totalRetryWaitSec?: number;
+  failedCallCount?: number;
+  canceledCallCount?: number;
   sessionQuota?: SessionQuotaUsage | null;
 }
 
@@ -1056,7 +1100,7 @@ export interface GeminiPulseSnapshot {
   error?: string;
 }
 
-export type AdvisoryKind = 'safety_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind = 'safety_retry' | 'api_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
 export interface AdvisoryAction {

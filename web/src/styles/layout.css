@@ -145,8 +145,13 @@
   }
   .status-badge.wait .dot,
   .status-badge.live .dot,
-  .status-badge.compact .dot {
+  .status-badge.compact .dot,
+  .status-badge.retry .dot {
     animation: hud-pulse 1.15s ease-in-out infinite;
+  }
+  .status-badge.retry {
+    @apply text-hud-bad;
+    background: var(--tint-bad);
   }
   .status-badge.live {
     @apply text-hud-ok;
@@ -195,11 +200,13 @@
     background: color-mix(in srgb, var(--hud-warn) 9%, var(--hud-card));
     border-color: color-mix(in srgb, var(--hud-warn) 32%, transparent);
   }
-  .model-pill.is-safety {
+  .model-pill.is-safety,
+  .model-pill.is-retry {
     background: color-mix(in srgb, var(--hud-bad) 10%, var(--hud-card));
     border-color: color-mix(in srgb, var(--hud-bad) 38%, transparent);
   }
-  .model-pill.is-safety .model-dot {
+  .model-pill.is-safety .model-dot,
+  .model-pill.is-retry .model-dot {
     background: var(--hud-bad);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--hud-bad) 22%, transparent);
     animation: hud-pulse 0.9s ease-in-out infinite;
@@ -219,6 +226,10 @@
     @apply bg-hud-warn opacity-100;
     animation: hud-pulse 1.1s ease-in-out infinite;
   }
+  .model-pill.is-retry .model-dot {
+    @apply bg-hud-bad opacity-100;
+    animation: hud-pulse 0.9s ease-in-out infinite;
+  }
 
   /* Restrained neutral MAIN pill, subtle color only for SQ/SUB */
   .rel-kind-pill {
@@ -232,6 +243,14 @@
   .rel-kind-pill.kind-sub {
     @apply text-hud-accent-ink;
     background: var(--tint-accent);
+  }
+  .rel-kind-pill.kind-fork {
+    @apply text-seg-cache;
+    background: color-mix(in srgb, var(--seg-cache) 14%, transparent);
+  }
+  .rel-kind-pill.kind-promoted {
+    @apply text-hud-ok;
+    background: var(--tint-ok);
   }
   .rel-kind-pill.kind-main {
     @apply text-hud-muted bg-hud-fill;

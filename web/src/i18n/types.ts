@@ -54,6 +54,8 @@ export interface Translations {
   histTitle: string;
   histHint: string;
   badgeWait: (s: string) => string;
+  badgeApiRetry: (n: number, s: string) => string;
+  badgeApiRetryTip: (n: number, err: string) => string;
   badgeGen: (s: string) => string;
   badgeSafetyRetry: (attempt: number, rem: number | null, s: string) => string;
   badgeSafetyRetryTip: (blocked: number, rem: number | null, totalWait: string, reason: string) => string;
@@ -72,6 +74,7 @@ export interface Translations {
   waitFirstCall: (id: string) => string;
   sessionMeta: (turns: number, steps: number, calls: number) => string;
   modelWaiting: (m: string) => string;
+  modelRetrying: (m: string, n: number) => string;
   modelRunning: (m: string) => string;
   modelSafetyRetry: (m: string, rem: number | null, attempt: number) => string;
   modelCompact: (m: string) => string;
@@ -111,6 +114,18 @@ export interface Translations {
     stallNote?: string,
   ) => string;
   histStallNote: (sec: string) => string;
+  histRetryNote: (count: number, waitStr: string, reason: string) => string;
+  histFailedTag: string;
+  histCanceledTag: string;
+  liveRetryBadge: (n: number) => string;
+  liveRetryDetail: (n: number, reason: string, totalWaitSec: string, startTm: string) => string;
+  heroRetrySub: (reason: string, totalWaitSec: string) => string;
+  chipRetries: (n: number) => string;
+  inspPhaseRetry: string;
+  inspRetriesTitle: (count: number, waitStr: string) => string;
+  inspRetryWait: (sec: string) => string;
+  inspRetryTerminal: string;
+  kpiTimeRetryNote: (retries: number, waitStr: string) => string;
   histPhaseLine: (thkSec: string, tcSec: string, n: number) => string;
   histFull: (
     idx: number,
@@ -179,6 +194,8 @@ export interface Translations {
   kindMain: string;
   kindSq: string;
   kindSub: string;
+  kindFork: string;
+  kindPromoted: string;
   backParent: (lbl: string) => string;
   linkedCount: (n: number) => string;
   linkedRunningCount: (active: number, total: number) => string;
@@ -613,9 +630,22 @@ export interface Translations {
     isStreaming: boolean,
   ) => string;
   chipSafetyBlocked: (n: number) => string;
-  forkDividerText: (stepIdx: number, inheritedCalls: number, coldCostStr: string) => string;
+  forkDividerText: (
+    stepIdx: number,
+    inheritedCalls: number,
+    coldCostStr: string,
+    forkOrigin?: string,
+    promotedStepIdx?: number | null,
+  ) => string;
   forkDividerToggle: (showing: boolean, inheritedCalls: number) => string;
-  forkDividerTip: (stepIdx: number, inheritedCalls: number, firstHitPct: string, coldCostStr: string) => string;
+  forkDividerTip: (
+    stepIdx: number,
+    inheritedCalls: number,
+    firstHitPct: string,
+    coldCostStr: string,
+    forkOrigin?: string,
+    promotedStepIdx?: number | null,
+  ) => string;
   revertDividerText: (stepIdx: number, count: number, kept: boolean | null, hitPct: string) => string;
   revertDividerTip: (stepIdx: number, count: number, gapStr: string, hitPct: string, sessionKept: boolean | null) => string;
   sideChildColdBadge: (firstHitPct: string, coldCostStr: string) => string;

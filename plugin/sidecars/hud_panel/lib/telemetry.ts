@@ -17,6 +17,7 @@ import { computeCallCost, resolveModelPricing } from './pricing.ts';
 import {
   classifyStepError,
   cleanErrorReasonText,
+  parseApiErrorStepPayload,
   parseCompactPayload,
   parseContextBreakdown,
   parseErrorStepPayload,
@@ -25,6 +26,11 @@ import {
   parsePlannerPayload,
   parseStepMetadata,
   parseUserPromptPayload,
+  resolveParentLineage,
+  type ForkOrigin,
+  type ParentReference,
+  type ParsedApiErrorStep,
+  type RetryErrorCategory,
   type StepErrorKind,
 } from './protobuf.ts';
 
@@ -52,6 +58,21 @@ export interface LatestTurnSafetySummary {
   retriesRemaining: number | null;
   lastBlockedAtMs: number;
   shortMessage: string;
+}
+
+export interface TrailingRetryState {
+  stepIdx: number;
+  turnIndex: number | null;
+  attemptCount: number;
+  firstAttemptAtMs: number;
+  lastAttemptAtMs: number;
+  error: string;
+  summary: string;
+  category: RetryErrorCategory;
+  httpStatus: number | null;
+  model: string;
+  modelId: string;
+  modelDisplay: string;
 }
 
 export type CacheDiagKind =
@@ -87,7 +108,11 @@ export interface RevertEvent {
 
 export interface ForkInfo {
   parentCascadeId: string;
+  forkOrigin?: ForkOrigin;
   forkStepIndex: number;
+  promotedFromCascadeId?: string;
+  promotedStepIndex?: number | null;
+  promotedSourceExisted?: boolean;
   inheritedCalls: number;
   ownCalls: number;
   firstOwnGmIdx: number | null;
@@ -273,28 +298,35 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     } catch { /* table missing */ }
 
     let forkParentCascadeId = '';
+    let forkOrigin: ForkOrigin | null = null;
     let forkStepIndex: number | null = null;
-    const rawRevertCounts = new Map<number, number>();
+    let promotedFromCascadeId = '';
+    let promotedStepIndex: number | null = null;
+    let promotedSourceExisted = false;
+    let ownedCascadeIds = new Set<string>(ownCascadeId ? [ownCascadeId] : []);
+    let rawRevertCounts = new Map<number, number>();
     try {
       const prRows: any[] = db.prepare('SELECT data FROM parent_references ORDER BY idx ASC').all();
-      let lastExternalFork: { parentCascadeId: string; stepIndex: number } | null = null;
+      const parsedRefs: ParentReference[] = [];
       for (const pr of prRows) {
         if (!pr?.data) continue;
-        const ref = parseParentReference(pr.data);
-        if (ref.parentCascadeId && ownCascadeId && ref.parentCascadeId !== ownCascadeId) {
-          if (ref.stepIndex !== null && ref.stepIndex >= 0) {
-            lastExternalFork = { parentCascadeId: ref.parentCascadeId, stepIndex: ref.stepIndex };
-          }
-        } else if (ref.parentCascadeId && ownCascadeId && ref.parentCascadeId === ownCascadeId) {
-          if (ref.stepIndex !== null && ref.stepIndex >= 0) {
-            rawRevertCounts.set(ref.stepIndex, (rawRevertCounts.get(ref.stepIndex) || 0) + 1);
-          }
-        }
+        parsedRefs.push(parseParentReference(pr.data));
       }
-      if (trajectoryType === 22 && lastExternalFork) {
-        forkParentCascadeId = lastExternalFork.parentCascadeId;
-        forkStepIndex = lastExternalFork.stepIndex;
-      }
+      const existingIds = conversations.length > 0 ? new Set<string>(conversations.map((c) => c.id)) : null;
+      const dbDir = dbPath ? dirname(dbPath) : '';
+      const doesConvExist = (id: string) => {
+        if (existingIds) return existingIds.has(id);
+        return dbDir ? statSafe(join(dbDir, `${id}.db`)).size > 0 : false;
+      };
+      const lineage = resolveParentLineage(parsedRefs, ownCascadeId, trajectoryType, doesConvExist);
+      forkOrigin = lineage.forkOrigin;
+      forkParentCascadeId = lineage.forkParentCascadeId;
+      forkStepIndex = lineage.forkStepIndex;
+      promotedFromCascadeId = lineage.promotedFromCascadeId;
+      promotedStepIndex = lineage.promotedStepIndex;
+      promotedSourceExisted = lineage.promotedSourceExisted;
+      ownedCascadeIds = lineage.ownedCascadeIds;
+      rawRevertCounts = lineage.selfRevertCounts;
     } catch { /* table missing */ }
 
     const plannerByStepIdx = new Map<number, any>();
@@ -306,6 +338,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     const errorStepByStepIdx = new Map<number, any>();
     const turns: any[] = [];
     const stepMetaList: any[] = [];
+    const apiErrorByStepIdx = new Map<number, { stepIdx: number; meta: any; parsed: ParsedApiErrorStep }>();
     const toolIntervals: [number, number][] = [];
     let userTurns = 0;
     let toolStepCount = 0;
@@ -392,6 +425,10 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
             lastPlannerEntry.retryMessage = errInfo.message;
           }
         }
+        const parsedErr = parseApiErrorStepPayload(s.step_payload);
+        if (parsedErr) {
+          apiErrorByStepIdx.set(s.idx, { stepIdx: s.idx, meta, parsed: parsedErr });
+        }
       } else if (s.step_type === 23) {
         const isDone = TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0 || meta.completedAtMs > 0;
         if (isDone) {
@@ -429,6 +466,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     }
 
     let activeStepRaw: any = null;
+    let activeStepListIdx = -1;
     for (let i = stepMetaList.length - 1; i >= 0; i--) {
       const { s, meta } = stepMetaList[i];
       const isCheckpointRunning = s.step_type === 23
@@ -441,6 +479,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       ) && !meta.endAtMs);
       if (isRunning) {
         const liveContent = s.step_type === 15 && s.step_payload ? parsePlannerPayload(s.step_payload, true) : null;
+        activeStepListIdx = i;
         activeStepRaw = {
           idx: s.idx,
           stepType: s.step_type,
@@ -464,6 +503,46 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         break;
       }
     }
+
+    const collectRetryClusterBefore = (endExclusive: number) => {
+      const cluster: Array<{ stepIdx: number; meta: any; parsed: ParsedApiErrorStep }> = [];
+      for (let i = endExclusive - 1; i >= 0; i--) {
+        const { s } = stepMetaList[i];
+        if (s.step_type === 17) {
+          const entry = apiErrorByStepIdx.get(s.idx);
+          if (entry && entry.parsed.isRetryAttempt) {
+            cluster.push(entry);
+            continue;
+          }
+          break;
+        }
+        if (s.step_type === 101) continue;
+        break;
+      }
+      if (!cluster.length) return null;
+      cluster.reverse();
+      const first = cluster[0];
+      const last = cluster[cluster.length - 1];
+      const attemptCount = Math.max(cluster.length, last.parsed.attempt || cluster.length);
+      return {
+        stepIdx: last.stepIdx,
+        attemptCount,
+        firstAttemptAtMs: first.meta.createdAtMs || last.meta.createdAtMs || 0,
+        lastAttemptAtMs: last.meta.createdAtMs || 0,
+        error: last.parsed.rawError,
+        summary: last.parsed.summary,
+        category: last.parsed.category,
+        httpStatus: last.parsed.httpStatus,
+        modelEnum: last.meta.modelEnum ?? first.meta.modelEnum ?? null,
+      };
+    };
+
+    const trailingRetryRaw = !activeStepRaw
+      ? collectRetryClusterBefore(stepMetaList.length)
+      : null;
+    const activePriorRetryRaw = activeStepRaw && activeStepRaw.stepType === 15 && activeStepListIdx > 0
+      ? collectRetryClusterBefore(activeStepListIdx)
+      : null;
 
     const invocations: any[] = [];
     const localEnumMap = new Map<number, { model: string; modelId: string; modelDisplay: string }>();
@@ -540,7 +619,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
 
       const isInherited = forkStepIndex !== null && (
         (resolvedStepIdx !== null && resolvedStepIdx <= forkStepIndex)
-        || Boolean(parsed.cascadeId && ownCascadeId && parsed.cascadeId !== ownCascadeId)
+        || Boolean(parsed.cascadeId && ownedCascadeIds.size > 0 && !ownedCascadeIds.has(parsed.cascadeId))
       );
 
       const errorMessage = linked?.retryMessage || linked?.errorMessage || '';
@@ -797,6 +876,37 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         model: resolved?.model || '',
         modelId: resolved?.modelId || '',
         modelDisplay: resolved?.modelDisplay || '',
+        ...(activePriorRetryRaw
+          ? {
+              retryAttempt: activePriorRetryRaw.attemptCount,
+              retryError: activePriorRetryRaw.error,
+              retrySummary: activePriorRetryRaw.summary,
+              retryCategory: activePriorRetryRaw.category,
+              retryHttpStatus: activePriorRetryRaw.httpStatus,
+              firstRetryAtMs: activePriorRetryRaw.firstAttemptAtMs,
+            }
+          : {}),
+      };
+    }
+
+    let trailingRetry: TrailingRetryState | null = null;
+    if (trailingRetryRaw) {
+      const lastInvModel = invocations.length ? invocations[invocations.length - 1] : null;
+      const resolved = resolveEnumModel(trailingRetryRaw.modelEnum, localEnumMap, conversations);
+      const turn = findTurnForStep(turns, trailingRetryRaw.stepIdx) || (turns.length ? turns[turns.length - 1] : null);
+      trailingRetry = {
+        stepIdx: trailingRetryRaw.stepIdx,
+        turnIndex: turn ? turn.turnIndex : null,
+        attemptCount: trailingRetryRaw.attemptCount,
+        firstAttemptAtMs: trailingRetryRaw.firstAttemptAtMs,
+        lastAttemptAtMs: trailingRetryRaw.lastAttemptAtMs,
+        error: trailingRetryRaw.error,
+        summary: trailingRetryRaw.summary,
+        category: trailingRetryRaw.category,
+        httpStatus: trailingRetryRaw.httpStatus,
+        model: resolved?.model || lastInvModel?.model || '',
+        modelId: resolved?.modelId || lastInvModel?.modelId || '',
+        modelDisplay: resolved?.modelDisplay || lastInvModel?.modelDisplay || '',
       };
     }
 
@@ -869,7 +979,11 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       }
       forkInfo = {
         parentCascadeId: forkParentCascadeId,
+        ...(forkOrigin ? { forkOrigin } : {}),
         forkStepIndex,
+        ...(promotedFromCascadeId ? { promotedFromCascadeId } : {}),
+        ...(promotedStepIndex !== null ? { promotedStepIndex } : {}),
+        ...(promotedFromCascadeId ? { promotedSourceExisted } : {}),
         inheritedCalls: inheritedList.length,
         ownCalls: ownList.length,
         firstOwnGmIdx: firstOwn ? firstOwn.idx : null,
@@ -1034,6 +1148,11 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     let safetyBlockedCount = 0;
     let safetyWastedSec = 0;
     let safetyWastedCostUSD = 0;
+    let retryCallCount = 0;
+    let totalRetries = 0;
+    let totalRetryWaitSec = 0;
+    let failedCallCount = 0;
+    let canceledCallCount = 0;
 
     for (const inv of summaryInvocations) {
       totalOutput += inv.outputTokens;
@@ -1043,6 +1162,17 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       totalNewInput += inv.newInput;
       totalTtftSec += inv.ttftSec;
       totalE2eSec += inv.totalSec;
+      if ((inv.retryCount || 0) > 0) {
+        retryCallCount += 1;
+        totalRetries += inv.retryCount;
+      }
+      if ((inv.retryWaitSec || 0) > 0) {
+        totalRetryWaitSec += inv.retryWaitSec;
+      }
+      if (inv.callFailed) {
+        if (inv.callCanceled) canceledCallCount += 1;
+        else failedCallCount += 1;
+      }
       if (inv.priced) {
         pricedCount += 1;
         totalCostUSD += inv.costUSD;
@@ -1171,10 +1301,16 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         safetyBlockedCount,
         safetyWastedSec: Number(safetyWastedSec.toFixed(2)),
         safetyWastedCostUSD: Number(safetyWastedCostUSD.toFixed(5)),
+        retryCallCount,
+        totalRetries,
+        totalRetryWaitSec: Number(totalRetryWaitSec.toFixed(3)),
+        failedCallCount,
+        canceledCallCount,
       },
       activeStep,
       activeRetry,
       latestTurnSafety,
+      trailingRetry,
       pendingCompact: pendingCompactRaw
         ? {
             stepIdx: pendingCompactRaw.idx,
@@ -1199,7 +1335,14 @@ export function getTelemetryCached(target, conversations) {
   const cacheKey = `${target.id}|${target.dbPath || ''}|${target.key}|${getLsModelCatalogVersion()}`;
   const slotKey = target.id || cacheKey;
   const hit = telemetryCache.get(slotKey);
-  if (hit && hit.cacheKey === cacheKey) {
+  const promotedId = hit?.telemetry?.forkInfo?.promotedFromCascadeId || '';
+  const promotedChanged = Boolean(
+    promotedId
+    && Array.isArray(conversations)
+    && conversations.length > 0
+    && Boolean(hit.telemetry.forkInfo.promotedSourceExisted) !== conversations.some((c) => c.id === promotedId),
+  );
+  if (hit && hit.cacheKey === cacheKey && !promotedChanged) {
     telemetryCache.delete(slotKey);
     telemetryCache.set(slotKey, hit);
     return hit;
@@ -1290,10 +1433,16 @@ export function createEmptyTelemetry() {
       safetyBlockedCount: 0,
       safetyWastedSec: 0,
       safetyWastedCostUSD: 0,
+      retryCallCount: 0,
+      totalRetries: 0,
+      totalRetryWaitSec: 0,
+      failedCallCount: 0,
+      canceledCallCount: 0,
     },
     activeStep: null,
     activeRetry: null,
     latestTurnSafety: null,
+    trailingRetry: null,
     pendingCompact: null,
     compactions: [],
     reverts: [],

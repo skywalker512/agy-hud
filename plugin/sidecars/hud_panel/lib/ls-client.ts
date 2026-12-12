@@ -12,6 +12,7 @@ import {
   QUOTA_TTL_MS,
 } from './constants.ts';
 import {
+  classifyApiError,
   classifyStepError,
   cleanErrorReasonText,
   extractRetriesRemaining,
@@ -502,6 +503,45 @@ function extractLsRetryContext(tailSlice: any[], beforeIdx: number) {
   };
 }
 
+function extractLsRetryErrorInfo(st: any): {
+  attempt: number | null;
+  isRetryAttempt: boolean;
+  rawError: string;
+  summary: string;
+  category: ReturnType<typeof classifyApiError>['category'];
+  httpStatus: number | null;
+} | null {
+  if (!st || typeof st !== 'object') return null;
+  const typeStr = String(st.type || '');
+  const errObj = st.errorMessage || st.error || null;
+  if (!errObj && !/ERROR/i.test(typeStr)) return null;
+  const raw = String(
+    errObj?.error?.userErrorMessage
+      || errObj?.error?.shortError
+      || errObj?.error?.fullError
+      || errObj?.userErrorMessage
+      || errObj?.shortError
+      || errObj?.message
+      || errObj?.errorMessage
+      || '',
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return null;
+  const m = /^API error\s*\(attempt\s+(\d+)\)\s*:\s*/i.exec(raw);
+  const attempt = m ? Number(m[1]) : null;
+  const isRetryAttempt = Boolean(m && attempt !== null && Number.isFinite(attempt) && attempt >= 1);
+  const cls = classifyApiError(raw);
+  return {
+    attempt,
+    isRetryAttempt,
+    rawError: clipText(raw, 280),
+    summary: cls.summary,
+    category: cls.category,
+    httpStatus: cls.httpStatus,
+  };
+}
+
 export function extractLiveStepFromTrajectory({
   stepCount = 0,
   runStatus = '',
@@ -529,6 +569,42 @@ export function extractLiveStepFromTrajectory({
 
   let sawUserInputBarrier = false;
   let lastKnownModel: { model: string; modelId: string; modelDisplay: string } | null = null;
+  const trailingRetries: Array<{
+    idx: number;
+    createdAtMs: number;
+    info: NonNullable<ReturnType<typeof extractLsRetryErrorInfo>>;
+    model: { model: string; modelId: string; modelDisplay: string };
+  }> = [];
+
+  const collectPriorRetries = (beforeIdx: number) => {
+    const cluster: Array<{
+      createdAtMs: number;
+      info: NonNullable<ReturnType<typeof extractLsRetryErrorInfo>>;
+    }> = [];
+    for (let j = beforeIdx - 1; j >= 0; j--) {
+      const prev = tailSlice[j];
+      if (!prev) break;
+      const errInfo = extractLsRetryErrorInfo(prev);
+      if (errInfo && errInfo.isRetryAttempt) {
+        cluster.push({ createdAtMs: parseIsoMs(prev.metadata?.createdAt), info: errInfo });
+        continue;
+      }
+      if (String(prev.type || '').includes('EPHEMERAL')) continue;
+      break;
+    }
+    if (!cluster.length) return null;
+    cluster.reverse();
+    const first = cluster[0];
+    const last = cluster[cluster.length - 1];
+    return {
+      retryAttempt: Math.max(cluster.length, last.info.attempt || cluster.length),
+      retryError: last.info.rawError,
+      retrySummary: last.info.summary,
+      retryCategory: last.info.category,
+      retryHttpStatus: last.info.httpStatus,
+      firstRetryAtMs: first.createdAtMs || last.createdAtMs || 0,
+    };
+  };
 
   for (let i = tailSlice.length - 1; i >= 0; i--) {
     const st = tailSlice[i];
@@ -599,6 +675,7 @@ export function extractLiveStepFromTrajectory({
         });
 
         const retryInfo = extractLsRetryContext(tailSlice, i);
+        const priorRetry = collectPriorRetries(i);
         const liveStep = {
           idx,
           stepType: 15,
@@ -619,9 +696,11 @@ export function extractLiveStepFromTrajectory({
           replyTruncated: rLive.truncatedHead,
           toolCalls,
           ...(retryInfo ? { retryInfo } : {}),
+          ...(priorRetry || {}),
         };
         const retrySig = retryInfo ? `:r${retryInfo.blockedCount}:${retryInfo.retriesRemaining ?? ''}` : '';
-        const sig = `${stepCount}:${idx}:15:${activeInfo.code}:${streamStartMs ? 1 : 0}:${tLive.totalChars}:${rLive.totalChars}:${toolCalls.length}:${toolArgsChars}${retrySig}`;
+        const priorRetrySig = priorRetry?.retryAttempt ? `:a${priorRetry.retryAttempt}` : '';
+        const sig = `${stepCount}:${idx}:15:${activeInfo.code}:${streamStartMs ? 1 : 0}:${tLive.totalChars}:${rLive.totalChars}:${toolCalls.length}:${toolArgsChars}${priorRetrySig}${retrySig}`;
         return { available: true, sig, liveStep };
       }
 
@@ -676,9 +755,53 @@ export function extractLiveStepFromTrajectory({
       continue;
     }
 
+    if (!sawUserInputBarrier) {
+      const errInfo = extractLsRetryErrorInfo(st);
+      if (errInfo && errInfo.isRetryAttempt) {
+        trailingRetries.push({ idx, createdAtMs, info: errInfo, model: mInfo });
+        continue;
+      }
+    }
+
     if (st.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' || st.type === 'CORTEX_STEP_TYPE_FINISH') {
       break;
     }
+  }
+
+  if (trailingRetries.length > 0) {
+    trailingRetries.reverse();
+    const first = trailingRetries[0];
+    const last = trailingRetries[trailingRetries.length - 1];
+    const attemptCount = Math.max(trailingRetries.length, last.info.attempt || trailingRetries.length);
+    const retryModel = (last.model.modelDisplay || last.model.model)
+      ? last.model
+      : (lastKnownModel || { model: '', modelId: '', modelDisplay: '' });
+    const liveStep = {
+      idx: last.idx,
+      stepType: 17,
+      status: 2,
+      statusName: 'RETRYING',
+      createdAtMs: last.createdAtMs || parseIsoMs(lastModifiedTime) || nowMs,
+      streamStartMs: 0,
+      modelEnum: null,
+      model: retryModel.model,
+      modelId: retryModel.modelId,
+      modelDisplay: retryModel.modelDisplay,
+      toolName: '',
+      thinkingPreview: '',
+      thinkingChars: 0,
+      replyPreview: '',
+      replyChars: 0,
+      toolCalls: [],
+      retryAttempt: attemptCount,
+      retryError: last.info.rawError,
+      retrySummary: last.info.summary,
+      retryCategory: last.info.category,
+      retryHttpStatus: last.info.httpStatus,
+      firstRetryAtMs: first.createdAtMs || last.createdAtMs || parseIsoMs(lastModifiedTime) || nowMs,
+    };
+    const sig = `${stepCount}:${last.idx}:17:${attemptCount}:${last.info.category}:${last.info.httpStatus ?? ''}`;
+    return { available: true, sig, liveStep };
   }
 
   const fallbackTs = parseIsoMs(lastModifiedTime) || nowMs;

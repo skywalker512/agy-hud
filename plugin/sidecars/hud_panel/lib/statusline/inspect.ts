@@ -240,6 +240,9 @@ export async function buildInspectReport(
       flags.push('LOW-CACHE');
     }
     if (inv.isBuffered) flags.push('BUF');
+    if ((inv.retryCount || 0) > 0) flags.push(`RETRY-${inv.retryCount}x`);
+    if (inv.callFailed && !inv.callCanceled) flags.push('FAIL');
+    if (inv.callCanceled) flags.push('CANCELED');
     return {
       seq: invs.length - idx,
       model: inv.modelDisplay || inv.model || 'Unknown',
@@ -357,6 +360,14 @@ export async function buildInspectReport(
     if (p.remainingPct5h !== null && p.remainingPct5h <= 15) {
       hints.push(`${p.label} 5h quota is low (${p.remainingPct5h.toFixed(0)}% remaining).`);
     }
+  }
+  if (typeof latest?.retryCount === 'number' && latest.retryCount > 0) {
+    const waitNote = typeof latest.retryWaitSec === 'number' && latest.retryWaitSec > 0
+      ? ` (+${latest.retryWaitSec.toFixed(1)}s backoff)`
+      : '';
+    hints.push(
+      `Latest turn hit ${latest.retryCount} API ${latest.retryCount === 1 ? 'retry' : 'retries'}${waitNote}${latest.retryErrorSummary ? `: ${latest.retryErrorSummary}` : ''}.`,
+    );
   }
   if (typeof latest?.ttftSec === 'number' && latest.ttftSec >= 4.0) {
     hints.push(`Latest turn TTFT was elevated (${latest.ttftSec.toFixed(2)}s).`);

@@ -56,6 +56,8 @@ export const zh: Translations = {
   histTitle: '逐次调用明细',
   histHint: '点击行展开详情',
   badgeWait: (s) => `等首字 ${s}s`,
+  badgeApiRetry: (n, s) => `重试 #${n} · ${s}s`,
+  badgeApiRetryTip: (n, err) => `接口自动退避重试中（第 ${n} 次）${err ? `：${err}` : ''}`,
   badgeGen: (s) => `生成中 ${s}s`,
   badgeSafetyRetry: (attempt, rem, s) =>
     rem === 0
@@ -90,6 +92,7 @@ export const zh: Translations = {
   waitFirstCall: (id) => (id ? `会话 ${id}… · 等待首次模型调用` : '新对话 · 等待首次模型调用'),
   sessionMeta: (turns, steps, calls) => `${turns}轮 ${steps}步 · ${calls}次`,
   modelWaiting: (m) => `等首字 · ${m}`,
+  modelRetrying: (m, n) => `重试 #${n} · ${m}`,
   modelRunning: (m) => `生成中 · ${m}`,
   modelSafetyRetry: (m, rem, attempt) =>
     rem === 0
@@ -132,6 +135,22 @@ export const zh: Translations = {
   histDetail: (tm, cached, newIn, out, thk, _ttft, gen, stallNote = '') =>
     `${tm ? tm + ' · ' : ''}生成 ${gen}${stallNote} · 输入 ${cached}+${newIn} · 输出 ${out} (思 ${thk})`,
   histStallNote: (sec) => ` · 工具等待 ${sec}`,
+  histRetryNote: (count, waitStr, reason) =>
+    ` · 重试 ${count}×${waitStr ? ` +${waitStr}` : ''}${reason ? ` (${reason})` : ''}`,
+  histFailedTag: '失败',
+  histCanceledTag: '已取消',
+  liveRetryBadge: (n) => `重试 #${n}`,
+  liveRetryDetail: (n, reason, totalWaitSec, startTm) =>
+    `第 ${n} 次尝试失败（${reason || '接口异常'}）· 已退避等待 ${totalWaitSec}s…${startTm ? `（始于 ${startTm}）` : ''}`,
+  heroRetrySub: (reason, totalWaitSec) => `${reason || '接口异常'} · 退避 ${totalWaitSec}s`,
+  chipRetries: (n) => `重试 (${n})`,
+  inspPhaseRetry: '重试退避',
+  inspRetriesTitle: (count, waitStr) =>
+    `接口重试记录（${count} 次${waitStr ? ` · 退避 +${waitStr}` : ''}）`,
+  inspRetryWait: (sec) => `退避 ${sec}`,
+  inspRetryTerminal: '最终终止',
+  kpiTimeRetryNote: (retries, waitStr) =>
+    `\n接口重试退避：${retries} 次${waitStr ? `（共 +${waitStr}）` : ''}`,
   histPhaseLine: (thkSec, tcSec, n) => `\n阶段: 思考 ${thkSec} · 工具生成 ${tcSec}${n ? `（${n} 个工具）` : ''}`,
   histFull: (idx, model, tm, cPct, cached, newIn, out, thk, vis, ttft, gen, e2e, ctxUsed, ctxLim, ctxPct) =>
     `#${idx} · ${model}${tm ? ' · ' + tm : ''}\n输入: 缓存 ${cached} + 新增 ${newIn}（命中 ${cPct}）\n输出: ${out} tok（思考 ${thk} / 可见 ${vis}）\n耗时: TTFT ${ttft} · 生成 ${gen} · E2E ${e2e} tok/s\n上下文: ${ctxUsed} / ${ctxLim}（${ctxPct.toFixed(1)}%）`,
@@ -186,6 +205,8 @@ export const zh: Translations = {
   kindMain: '主会话',
   kindSq: 'SIDE Q',
   kindSub: '子会话',
+  kindFork: '分支',
+  kindPromoted: '子转主',
   backParent: (lbl) => `返回父会话 · ${lbl}`,
   linkedCount: (n) => `${n} 个关联会话`,
   linkedRunningCount: (active, total) => `${active}/${total} 运行中`,
@@ -193,7 +214,7 @@ export const zh: Translations = {
     kind === 'gen' ? '生成中' : kind === 'tool' ? '工具中' : kind === 'compact' ? '压缩中' : '进行中',
   childFinishedBadge: '已结束',
   childHeaderRunning: (n) => `${n} 进行中`,
-  linkedTitle: '挂载子会话 / Side Q',
+  linkedTitle: '关联子会话 / 分支 / Side Q',
   linkedHint: '点击跳转查看',
   jumpAction: '进入',
   linkedMeta: (calls, outStr, costStr, quotaStr = '') =>
@@ -700,12 +721,29 @@ export const zh: Translations = {
   safetyRetryLiveDetail: (blocked, attempt, rem, wastedStr, costStr, isStreaming) =>
     `已连续触发 ${blocked} 次内容安全拦截${wastedStr ? `（前序已耗 ${wastedStr}${costStr ? ` / ${costStr}` : ''}）` : ''} · 正在${isStreaming ? '重新输出' : '静默等待'}第 ${attempt} 次尝试${rem === 0 ? '（最后一次）' : rem !== null ? ` · 剩余重试 ${rem} 次` : ''}`,
   chipSafetyBlocked: (n) => `安全拦截 ×${n}`,
-  forkDividerText: (stepIdx, inheritedCalls, coldCostStr) =>
-    `自父对话 step #${stepIdx} 分叉 · ${inheritedCalls} 条父历史已去重${coldCostStr ? ` · 首轮冷启 +${coldCostStr}` : ''}`,
+  forkDividerText: (stepIdx, inheritedCalls, coldCostStr, forkOrigin, promotedStepIdx) => {
+    const coldPart = coldCostStr ? ` · 首轮冷启 +${coldCostStr}` : '';
+    if (forkOrigin === 'promoted_side') {
+      const promoPart = typeof promotedStepIdx === 'number' && promotedStepIdx > stepIdx
+        ? `（#${stepIdx} 分叉 · #${promotedStepIdx} 转主）`
+        : `（#${stepIdx} 分叉）`;
+      return `子对话转主${promoPart} · ${inheritedCalls} 条父历史已去重${coldPart}`;
+    }
+    if (forkOrigin === 'fork') {
+      return `自主对话 step #${stepIdx} Fork · ${inheritedCalls} 条父历史已去重${coldPart}`;
+    }
+    return `自父对话 step #${stepIdx} 分叉 · ${inheritedCalls} 条父历史已去重${coldPart}`;
+  },
   forkDividerToggle: (showing, inheritedCalls) =>
     showing ? `收起 ${inheritedCalls} 条父历史` : `展开 ${inheritedCalls} 条父历史`,
-  forkDividerTip: (stepIdx, inheritedCalls, firstHitPct, coldCostStr) =>
-    `当前 Side（/btw）对话于父对话 step #${stepIdx} 处分叉\n分叉前继承的 ${inheritedCalls} 条父对话调用已从本会话统计与全局总账中剔除，避免重复计费。\nSide 首轮命中率：${firstHitPct}${coldCostStr ? `（冷启动多花 +${coldCostStr}）` : ''}`,
+  forkDividerTip: (stepIdx, inheritedCalls, firstHitPct, coldCostStr, forkOrigin, promotedStepIdx) => {
+    const header = forkOrigin === 'promoted_side'
+      ? `由子对话（Side Q）转为主会话${typeof promotedStepIdx === 'number' && promotedStepIdx > stepIdx ? `（于 step #${promotedStepIdx} 转主，最初自父对话 step #${stepIdx} 分叉）` : `（自父对话 step #${stepIdx} 分叉）`}`
+      : forkOrigin === 'fork'
+        ? `当前分支会话自父主对话 step #${stepIdx} 处 Fork 创建`
+        : `当前 Side（/btw）对话于父对话 step #${stepIdx} 处分叉`;
+    return `${header}\n分叉前继承的 ${inheritedCalls} 条父对话调用已从本会话统计与全局总账中剔除，避免重复计费。\n本分支首轮命中率：${firstHitPct}${coldCostStr ? `（冷启动多花 +${coldCostStr}）` : ''}`;
+  },
   revertDividerText: (stepIdx, count, kept, hitPct) =>
     `撤回至 step #${stepIdx}${count > 1 ? ` (×${count})` : ''}${kept === true ? ` · 缓存续上 ${hitPct}` : kept === false ? ` · 缓存已过期` : ''}`,
   revertDividerTip: (stepIdx, count, gapStr, hitPct, sessionKept) =>

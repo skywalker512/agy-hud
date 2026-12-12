@@ -71,7 +71,7 @@ export function buildAccountQuotaLedger({
     const w5 = (p.windows || []).find((w) => w.spanKey === '5h');
     const w7 = (p.windows || []).find((w) => w.spanKey === '7d');
     const gamma = p.fitSummary?.gamma || ps.gamma || getPoolPriorGamma(calPoolKey) || 4;
-    const full5h = p.fitSummary?.full5hUSD || w5?.estFullUSD || getPoolPriorFull5h(calPoolKey) || 0;
+    const full5h = p.fitSummary?.full5hUSD || w5?.estFullUSD || getPoolPriorFull5h(calPoolKey, ps.tierId) || 0;
     const full7d = p.fitSummary?.full7dUSD || w7?.estFullUSD || (full5h > 0 && gamma > 0 ? full5h * gamma : 0);
     const estQuality: 'high' | 'provisional' = hasTrustedPoolFit(ps.fit, 2) && ps.fit?.quality === 'high' ? 'high' : 'provisional';
 

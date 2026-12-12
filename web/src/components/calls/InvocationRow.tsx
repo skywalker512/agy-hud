@@ -89,7 +89,19 @@ function InvocationRowImpl({
   const cTier = cacheTier(r.cacheHitPct);
   const tTier = ttftTier(r.ttftSec);
 
+  const retryCount = Math.max(0, r.retryCount || 0);
+  const retryWaitSec = Math.max(0, r.retryWaitSec || 0);
+  const retryAttempts = r.retryAttempts || [];
+  const retryPillTip = retryAttempts.length > 0
+    ? retryAttempts
+        .map((a) => `#${a.attempt}: ${a.summary}${a.waitSec > 0 ? ` (+${fmtSec(a.waitSec)})` : ''}${a.error ? `\n  ${a.error}` : ''}`)
+        .join('\n')
+    : r.retryErrorSummary || undefined;
+
   const stallNote = r.isToolStall && r.toolGenSec > 0 ? t.histStallNote(fmtSec(r.toolGenSec)) : '';
+  const retryNote = retryCount > 0
+    ? t.histRetryNote(retryCount, retryWaitSec >= 0.5 ? fmtSec(retryWaitSec) : '', r.retryErrorSummary || '')
+    : '';
   const detail = t.histDetail(
     fmtClock(r.timestampMs),
     fmtNum(r.cachedInput),
@@ -98,7 +110,7 @@ function InvocationRowImpl({
     r.thinkingTokens,
     fmtSec(r.ttftSec),
     fmtSec(r.genSec),
-    stallNote,
+    `${stallNote}${retryNote}`,
   );
 
   const safeGenSec = Math.max(0, Number.isFinite(r.genSec) ? r.genSec : 0);
@@ -136,17 +148,23 @@ function InvocationRowImpl({
   const thinkSec = Math.max(0, Math.min(genSec, r.thinkSec || 0));
   const toolSec = Math.max(0, Math.min(genSec - thinkSec, r.toolGenSec || 0));
   const streamSec = Math.max(0, genSec - thinkSec - toolSec);
-  const phaseTotalSec = ttftSec + thinkSec + toolSec + streamSec;
-  const displayTotalSec = Math.max(r.totalSec || 0, phaseTotalSec);
+  const phaseTotalSec = retryWaitSec + ttftSec + thinkSec + toolSec + streamSec;
+  const displayTotalSec = Math.max((r.totalSec || 0) + retryWaitSec, phaseTotalSec);
 
-  const hairlineTotal = ttftSec + genSec;
+  const hairlineTotal = retryWaitSec + ttftSec + genSec;
+  const hairlineRetryPct = hairlineTotal > 0 ? (retryWaitSec / hairlineTotal) * 100 : 0;
   const hairlineTtftPct = hairlineTotal > 0 ? (ttftSec / hairlineTotal) * 100 : 0;
   const hairlineThinkPct = hairlineTotal > 0 ? (thinkSec / hairlineTotal) * 100 : 0;
   const hairlineToolPct = hairlineTotal > 0 ? (toolSec / hairlineTotal) * 100 : 0;
-  const hairlineStreamPct = hairlineTotal > 0 ? Math.max(0, 100 - hairlineTtftPct - hairlineThinkPct - hairlineToolPct) : 0;
+  const hairlineStreamPct = hairlineTotal > 0
+    ? Math.max(0, 100 - hairlineRetryPct - hairlineTtftPct - hairlineThinkPct - hairlineToolPct)
+    : 0;
 
   const waterfallSegments: BarSegment[] = useMemo(() => {
     const rawItems: Array<{ key: string; label: string; value: number; colorClass: string; extraClass?: string }> = [];
+    if (retryWaitSec > 0) {
+      rawItems.push({ key: 'retry', label: t.inspPhaseRetry, value: retryWaitSec, colorClass: 'bg-hud-bad' });
+    }
     if (ttftSec > 0) {
       rawItems.push({ key: 'ttft', label: t.inspPhaseTtft, value: ttftSec, colorClass: 'bg-seg-input' });
     }
@@ -180,7 +198,7 @@ function InvocationRowImpl({
         widthPct: widths[idx],
       };
     });
-  }, [ttftSec, thinkSec, toolSec, streamSec, genSec, r.isToolStall, t]);
+  }, [retryWaitSec, ttftSec, thinkSec, toolSec, streamSec, genSec, r.isToolStall, t]);
 
   // Prompt & output composition widths
   const promptTotal = Math.max(0, (r.cachedInput || 0) + (r.newInput || 0));
@@ -310,6 +328,24 @@ function InvocationRowImpl({
           )}
           {r.isBuffered && <span className="row-micro-pill is-buf">{t.inspBufTag}</span>}
           {r.isToolStall && r.toolGenSec > 0 && <span className="row-micro-pill is-stall">{t.inspStallTag}</span>}
+          {r.callFailed && !r.callCanceled && (
+            <span className="row-micro-pill is-retry-bad cursor-help" data-tip={retryPillTip}>
+              {t.histFailedTag}
+            </span>
+          )}
+          {r.callCanceled && (
+            <span className="row-micro-pill is-buf cursor-help" data-tip={retryPillTip}>
+              {t.histCanceledTag}
+            </span>
+          )}
+          {retryCount > 0 && (
+            <span
+              className={`row-micro-pill ${retryCount >= 3 || retryWaitSec >= 15 ? 'is-retry-bad' : 'is-retry'} cursor-help`}
+              data-tip={retryPillTip}
+            >
+              ↻ {retryCount}×{retryWaitSec >= 0.5 ? ` +${fmtSec(retryWaitSec)}` : ''}
+            </span>
+          )}
           {r.priced && (
             <span className="font-hud-mono text-[10px] text-hud-muted tabular-nums whitespace-nowrap">
               {fmtUsd(r.costUSD)}
@@ -349,6 +385,9 @@ function InvocationRowImpl({
       {/* 2px Bottom-Edge Latency Proportion Hairline (collapsed state) */}
       {!expanded && hairlineTotal > 0 && (
         <div className="row-latency-hairline" aria-hidden="true">
+          {hairlineRetryPct > 0 && (
+            <span className="bg-hud-bad" style={{ width: `${hairlineRetryPct.toFixed(2)}%` }} />
+          )}
           {hairlineTtftPct > 0 && (
             <span className="bg-seg-input" style={{ width: `${hairlineTtftPct.toFixed(2)}%` }} />
           )}
@@ -558,6 +597,41 @@ function InvocationRowImpl({
                   ))}
                 </div>
               </div>
+
+              {/* 2b. API Retries & Errors Breakdown (only when retries/errors occurred) */}
+              {retryAttempts.length > 0 && (
+                <div
+                  className="rounded-md bg-hud-card px-2.5 py-2 flex flex-col gap-1.5 min-w-0"
+                  style={{ border: '1px solid color-mix(in srgb, var(--hud-bad) 28%, var(--hud-hairline))' }}
+                >
+                  <div className="flex items-center justify-between gap-2 font-hud-mono text-[9.5px] text-hud-bad tabular-nums">
+                    <span className="font-hud font-semibold uppercase tracking-[0.04em]">
+                      {t.inspRetriesTitle(retryCount || retryAttempts.length, retryWaitSec > 0 ? fmtSec(retryWaitSec) : '')}
+                    </span>
+                    {r.retryErrorSummary && <span className="truncate opacity-85">{r.retryErrorSummary}</span>}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {retryAttempts.map((att) => (
+                      <div
+                        key={`att-${att.attempt}`}
+                        className="flex items-baseline justify-between gap-2 font-hud-mono text-[10px] leading-[1.35] min-w-0"
+                        data-tip={att.error}
+                      >
+                        <div className="flex items-baseline gap-1.5 min-w-0 flex-1">
+                          <span className="text-hud-bad font-semibold shrink-0">#{att.attempt}</span>
+                          <span className="text-hud-fg font-medium shrink-0">{att.summary}</span>
+                          {att.error && (
+                            <span className="text-hud-muted truncate text-[9.5px]">{att.error}</span>
+                          )}
+                        </div>
+                        <span className="text-hud-muted shrink-0 tabular-nums">
+                          {att.waitSec > 0 ? t.inspRetryWait(fmtSec(att.waitSec)) : (!att.retryable ? t.inspRetryTerminal : '')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* 3. Token Composition Bar + Deduplicated Metadata Footer */}
               <div className="rounded-md bg-hud-card px-2.5 py-2 flex flex-col gap-1.5 min-w-0" style={{ border: '1px solid var(--hud-hairline)' }}>

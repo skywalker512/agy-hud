@@ -14,7 +14,7 @@
 import { getCurrentPricingSig, poolKeyForModel, resolveModelPricing } from './pricing.ts';
 
 export const FIT_STORE_VERSION = 1;
-export const FIT_SCHEMA_VERSION = 7;
+export const FIT_SCHEMA_VERSION = 8;
 export const FAMILY_CLASSIFIER_VERSION = 2;
 export const SHORT_WINDOW_MAX_SEC = 900; // <= 15m short windows train model parameters; long windows only evaluate external burn
 
@@ -70,8 +70,18 @@ export const POOL_GAMMA_PRIORS = Object.freeze({
   claude_gpt: 2.0,
 });
 
-export function resolveMatchedPriorRefBeta(poolKind: string, refBeta: number): number {
-  const defaultPrior = getPoolPriorRefBeta(poolKind);
+export function getTierAwarePriorFull5h(poolKind: string, tierId?: string): number | null {
+  const idLower = String(tierId || '').trim().toLowerCase();
+  if (poolKind === 'gemini' && idLower) {
+    if (idLower === 'g1-ultra-tier' || /ultra[-_]?20x/i.test(idLower)) return 600.0;
+    if (idLower === 'g1-ultra-lite-tier' || /ultra[-_]?lite|ultra[-_]?5x/i.test(idLower)) return 150.0;
+    if (idLower === 'g1-pro-tier' || /\bpro[-_]?tier\b/i.test(idLower)) return 30.0;
+  }
+  return POOL_FULL5H_PRIORS[poolKind] || null;
+}
+
+export function resolveMatchedPriorRefBeta(poolKind: string, refBeta: number, tierId?: string): number {
+  const defaultPrior = getPoolPriorRefBeta(poolKind, tierId);
   const knownCaps = POOL_KNOWN_FULL5H_CAPS[poolKind];
   if (!knownCaps?.length || !(refBeta > 0)) return defaultPrior;
   const estFull = 100 / refBeta;
@@ -91,8 +101,8 @@ export function hasPoolPrior(poolKind) {
   return Boolean(POOL_FULL5H_PRIORS[poolKind] > 0);
 }
 
-export function getPoolPriorFull5h(poolKind) {
-  return POOL_FULL5H_PRIORS[poolKind] || null;
+export function getPoolPriorFull5h(poolKind, tierId?: string) {
+  return getTierAwarePriorFull5h(poolKind, tierId);
 }
 
 export function getPoolPriorGamma(poolKind) {
@@ -103,8 +113,8 @@ export function getFamilyPriorK(family) {
   return FAMILY_K_PRIORS[family] || 1.0;
 }
 
-export function getPoolPriorRefBeta(poolKind) {
-  const full = POOL_FULL5H_PRIORS[poolKind] || 50.0;
+export function getPoolPriorRefBeta(poolKind, tierId?: string) {
+  const full = getTierAwarePriorFull5h(poolKind, tierId) || 50.0;
   return 100 / full;
 }
 
@@ -371,7 +381,9 @@ export interface QuotaPoolState {
   winPeaks7d?: QuotaWindowPeak[];
   resetEvents?: QuotaResetEvent[];
   pendingRewind?: QuotaRewindCandidate | null;
+  tierId?: string;
   fit?: QuotaPoolFit | null;
+  lastVerifiedFit?: QuotaPoolFit | null;
   pricingSig?: string;
 }
 
@@ -569,17 +581,10 @@ function isWithinSingleSamplePriorBand(val: number, priorBeta: number) {
   return val >= priorBeta * SINGLE_SAMPLE_PRIOR_LO && val <= priorBeta * SINGLE_SAMPLE_PRIOR_HI;
 }
 
-/**
- * 1D consensus-cluster estimator (RANSAC mode): finds the highest-weight cluster of rates
- * agreeing within ±tolRel, preferring the most recent cluster on ties. Immune to heavy
- * asymmetric outlier contamination (both upward external-burn spikes and downward straddles).
- */
-function findConsensusRate(pairs: WeightedPair[], tolRel = 0.06): number {
-  if (!pairs.length) return 0;
-  if (pairs.length < 4) return weightedQuantile(pairs, 0.5);
-
+function findDenseCluster(pairs: WeightedPair[], tolRel: number) {
   let bestWeight = -1;
   let bestCount = 0;
+  let bestMed = 0;
   let bestCluster: WeightedPair[] = [];
 
   for (let i = 0; i < pairs.length; i++) {
@@ -593,17 +598,61 @@ function findConsensusRate(pairs: WeightedPair[], tolRel = 0.06): number {
         cluster.push(pairs[j]);
       }
     }
+    if (cluster.length < 2) continue;
+    const med = weightedQuantile(cluster, 0.5);
+    const beatsWeight = wSum > bestWeight + 1e-9;
+    const tiedWeight = Math.abs(wSum - bestWeight) <= 1e-9;
+    // On weight ties, prefer higher count, then lower rate (external remote burn is strictly upward).
     if (
-      cluster.length >= 2
-      && (wSum > bestWeight + 1e-9 || (Math.abs(wSum - bestWeight) <= 1e-9 && cluster.length >= bestCount))
+      beatsWeight
+      || (tiedWeight && (cluster.length > bestCount || (cluster.length === bestCount && (bestMed <= 0 || med < bestMed))))
     ) {
       bestWeight = wSum;
       bestCount = cluster.length;
+      bestMed = med;
       bestCluster = cluster;
     }
   }
 
-  return bestCluster.length >= 2 ? weightedQuantile(bestCluster, 0.5) : weightedQuantile(pairs, 0.5);
+  return { weight: bestWeight, count: bestCount, med: bestMed, cluster: bestCluster };
+}
+
+/**
+ * Multi-scale 1D consensus-cluster estimator (sharp-core RANSAC mode): searches a tight
+ * inner core first so razor-sharp true billing peaks (<1.5% spread) beat wider smeared
+ * remote-burn coincidences, while preserving broad-tolerance fallback for variable cache mixes.
+ */
+function findConsensusRate(pairs: WeightedPair[], tolRel = 0.06): number {
+  if (!pairs.length) return 0;
+  if (pairs.length < 4) return weightedQuantile(pairs, 0.5);
+
+  const broad = findDenseCluster(pairs, tolRel);
+  const sharpTol = tolRel >= 0.12 ? Math.min(0.04, tolRel * 0.3) : Math.min(0.015, tolRel * 0.25);
+  if (sharpTol < tolRel * 0.8) {
+    const sharp = findDenseCluster(pairs, sharpTol);
+    if (sharp.count >= 3 && sharp.med > 0) {
+      if (broad.count < 2 || Math.abs(broad.med - sharp.med) / sharp.med <= tolRel) {
+        return sharp.med;
+      }
+      let broadCoreWeight = 0;
+      let broadCoreCount = 0;
+      for (const p of broad.cluster) {
+        if (Math.abs(p.val - broad.med) / broad.med <= sharpTol) {
+          broadCoreWeight += p.weight;
+          broadCoreCount += 1;
+        }
+      }
+      if (
+        sharp.weight > broadCoreWeight * 1.05
+        || (sharp.count >= 3 && broadCoreCount < 3)
+        || (Math.abs(sharp.weight - broadCoreWeight) <= 0.05 * Math.max(sharp.weight, broadCoreWeight) && sharp.med < broad.med)
+      ) {
+        return sharp.med;
+      }
+    }
+  }
+
+  return broad.count >= 2 ? broad.med : weightedQuantile(pairs, 0.5);
 }
 
 /**
@@ -673,16 +722,24 @@ function initializeFamilyBetas(fittedFamilies: string[], trainSet: QuotaSample[]
         }
       }
     }
-    let cleanMaxAgree = 0;
+    const tightTol = PER_TOKEN_FAMILIES.has(fam) ? 0.08 : 0.02;
+    let cleanTightMax = 0;
     for (let i = 0; i < cleanPurePairs.length; i++) {
       const c = cleanPurePairs[i].val;
-      const cnt = cleanPurePairs.filter((p) => Math.abs(p.val - c) / c <= 0.08).length;
-      if (cnt > cleanMaxAgree) cleanMaxAgree = cnt;
+      const cnt = cleanPurePairs.filter((p) => Math.abs(p.val - c) / c <= tightTol).length;
+      if (cnt > cleanTightMax) cleanTightMax = cnt;
+    }
+    let allTightMax = 0;
+    for (let i = 0; i < allPurePairs.length; i++) {
+      const c = allPurePairs[i].val;
+      const cnt = allPurePairs.filter((p) => Math.abs(p.val - c) / c <= tightTol).length;
+      if (cnt > allTightMax) allTightMax = cnt;
     }
     const useCleanPure = cleanPurePairs.length >= 2 && (
-      cleanMaxAgree >= 4
+      cleanPurePairs.length === allPurePairs.length
       || allPurePairs.length < 6
-      || cleanPurePairs.length * 2 >= allPurePairs.length
+      || (cleanTightMax >= 4 && cleanTightMax * 2 >= allTightMax)
+      || (cleanPurePairs.length * 2 >= allPurePairs.length && allTightMax < Math.max(4, cleanTightMax * 2))
     );
     const purePairs = useCleanPure ? cleanPurePairs : allPurePairs;
     if (!useCleanPure) {
@@ -938,6 +995,9 @@ function collectOosHoldoutErrors(
   inlierCount: number,
 ): number[] {
   const cleanOos: number[] = [];
+  const cleanExactOos: number[] = [];
+  let cleanDownwardOutliers = 0;
+  let cleanUpwardRemoteOos = 0;
   const dirtyOos: number[] = [];
   for (const s of holdoutSet) {
     const pred = predictSamplePct(s, tempModels, refBetaCurr);
@@ -946,12 +1006,27 @@ function collectOosHoldoutErrors(
     if (s.boundaryClean) {
       if (s.du5 >= pred * 0.55 && s.du5 <= pred * 1.8) {
         cleanOos.push(relErr);
+        if (relErr <= 0.005) cleanExactOos.push(relErr);
+        else if (s.du5 < pred * 0.985) cleanDownwardOutliers += 1;
+        else if (s.du5 > pred * 1.05) cleanUpwardRemoteOos += 1;
       }
     } else if (Math.abs(Math.log(s.du5 / pred)) <= 0.25) {
       dirtyOos.push(relErr);
     }
   }
   if (cleanOos.length > 0 && (dirtyOos.length === 0 || (cleanOos.length >= 2 && cleanOos.length >= dirtyOos.length))) {
+    // One-sided remote-burn guard: when >=3 clean holdouts match exact billing (<=0.5% error),
+    // zero clean holdouts sit below pred (-1.5%), and every remaining holdout sits >+5% above pred,
+    // those upward excesses are unobserved remote device burn rather than model drift.
+    const minCleanExact = inlierCount >= 8 ? 2 : 3;
+    if (
+      cleanExactOos.length >= minCleanExact
+      && cleanDownwardOutliers === 0
+      && cleanUpwardRemoteOos > 0
+      && cleanExactOos.length + cleanUpwardRemoteOos === cleanOos.length
+    ) {
+      return cleanExactOos;
+    }
     return cleanOos;
   }
   // When holdouts come predominantly from concurrent/dirty sessions (or only 1-2 stray clean holdouts
@@ -966,6 +1041,7 @@ function collectOosHoldoutErrors(
 
 function evaluateResidualsAndQuality({
   poolKind,
+  tierId,
   fittedFamilies,
   famShortTrainWins,
   trainSet,
@@ -1067,7 +1143,7 @@ function evaluateResidualsAndQuality({
     driftReasons.push(`oos_exceeded(${oosMedianPct.toFixed(2)}%>${GEMINI_OOS_MAX_PCT}%)`);
   }
 
-  const effectivePriorRefBeta = resolveMatchedPriorRefBeta(poolKind, refBeta);
+  const effectivePriorRefBeta = resolveMatchedPriorRefBeta(poolKind, refBeta, tierId);
   for (const st of fittedStats) {
     if (nominalSet.has(st.fam)) continue;
     const priorBetaAbs = st.kPrior * effectivePriorRefBeta;
@@ -1220,14 +1296,18 @@ function samplePriorNormalizedRate(s: QuotaSample): number | null {
 function detectRegimeShiftSlice(
   primarySet: QuotaSample[],
   poolKind: string,
+  allShortSamples: QuotaSample[] = primarySet,
 ): { activePrimary: QuotaSample[]; regimeStartMs: number | null; shifted: boolean } {
   if (primarySet.length < REGIME_MIN_OLD_SAMPLES + REGIME_MIN_NEW_INLIERS) {
     return { activePrimary: primarySet, regimeStartMs: null, shifted: false };
   }
 
   const rates = primarySet.map(samplePriorNormalizedRate);
-  const coreTol = poolKind === 'claude_gpt' ? 0.15 : 0.10;
-  const bandTol = 0.35;
+  const allShortWithRates = allShortSamples
+    .map((s) => ({ ts: s.t1 || s.t0, rate: samplePriorNormalizedRate(s) }))
+    .filter((x): x is { ts: number; rate: number } => x.rate !== null);
+  const baseCoreTol = poolKind === 'claude_gpt' ? 0.15 : 0.10;
+  const baseBandTol = 0.35;
 
   let bestSplitIdx = -1;
   let lockedTailMed: number | null = null;
@@ -1249,6 +1329,32 @@ function detectRegimeShiftSlice(
     const tailMed = median(tailCleanRates);
     if (!(tailMed > 0)) continue;
 
+    const oldRates: number[] = [];
+    for (let i = 0; i < splitIdx; i++) {
+      if (rates[i] !== null) oldRates.push(rates[i]!);
+    }
+    if (oldRates.length < REGIME_MIN_OLD_SAMPLES) continue;
+
+    const oldMed = median(oldRates);
+    if (!(oldMed > 0)) continue;
+
+    const ratio = Math.max(tailMed / oldMed, oldMed / tailMed);
+    if (ratio < REGIME_MIN_STEP_RATIO) continue;
+
+    // If a downward shift's "new" tailMed already appeared >=2 times in oldRates, oldMed was simply
+    // pulled upward by remote-device concurrency and tailMed is the SAME pre-existing lower-envelope cap.
+    if (tailMed < oldMed) {
+      const oldMatchesTail = oldRates.filter((r) => Math.abs(r - tailMed) / tailMed <= baseCoreTol).length;
+      if (oldMatchesTail >= 2) continue;
+    }
+
+    // Asymmetric remote-burn guard: upward shifts (higher beta / smaller implied cap) can be mimicked
+    // by sustained remote-device concurrency. On Gemini, genuine upward tier/price changes produce a
+    // tight new billing core (<=3% spread) with zero exact hits back at oldMed across ALL short windows.
+    const isUpwardGeminiShift = poolKind !== 'claude_gpt' && tailMed > oldMed;
+    const coreTol = isUpwardGeminiShift ? 0.03 : baseCoreTol;
+    const bandTol = isUpwardGeminiShift ? 0.15 : baseBandTol;
+
     // Boundary sample itself must sit in the new regime band (preferring tight core).
     if (Math.abs(boundaryRate - tailMed) / tailMed > coreTol) continue;
 
@@ -1269,21 +1375,17 @@ function detectRegimeShiftSlice(
     const tailBand = tailCleanRates.filter((r) => Math.abs(r - tailMed) / tailMed <= bandTol).length;
     if (tailCore < REGIME_MIN_NEW_INLIERS || tailBand / tailCleanRates.length < 0.6) continue;
 
-    const oldRates: number[] = [];
-    for (let i = 0; i < splitIdx; i++) {
-      if (rates[i] !== null) oldRates.push(rates[i]!);
-    }
-    if (oldRates.length < REGIME_MIN_OLD_SAMPLES) continue;
-
-    const oldMed = median(oldRates);
-    if (!(oldMed > 0)) continue;
-
-    const ratio = Math.max(tailMed / oldMed, oldMed / tailMed);
-    if (ratio < REGIME_MIN_STEP_RATIO) continue;
-
     // Zero samples in the new regime tail may revert back into the old regime band.
     const revertedToOld = tailRates.some((r) => Math.abs(r - oldMed) / oldMed <= REGIME_OLD_BAND);
     if (revertedToOld) continue;
+
+    if (isUpwardGeminiShift) {
+      const splitStartMs = primarySet[splitIdx]?.t0 || primarySet[splitIdx]?.t1 || 0;
+      const exactOldHitInAllShort = allShortWithRates.some(
+        (x) => x.ts >= splitStartMs && Math.abs(x.rate - oldMed) / oldMed <= 0.03,
+      );
+      if (exactOldHitInAllShort) continue;
+    }
 
     bestSplitIdx = splitIdx;
     if (lockedTailMed === null) lockedTailMed = tailMed;
@@ -1305,8 +1407,13 @@ function solvePoolFitOnPrimary(
   allSamples: QuotaSample[],
   shortClean: QuotaSample[],
   rawPrimarySet: QuotaSample[],
+  allShortSamples: QuotaSample[] = rawPrimarySet,
 ): QuotaPoolFit {
-  const { activePrimary: primarySet, regimeStartMs, shifted } = detectRegimeShiftSlice(rawPrimarySet, poolKind);
+  const { activePrimary: primarySet, regimeStartMs, shifted } = detectRegimeShiftSlice(
+    rawPrimarySet,
+    poolKind,
+    allShortSamples,
+  );
   const effectiveSamples = shifted && regimeStartMs !== null
     ? allSamples.filter((s) => (s.t1 || s.t0) >= regimeStartMs)
     : allSamples;
@@ -1351,6 +1458,7 @@ function solvePoolFitOnPrimary(
 
   const stats = evaluateResidualsAndQuality({
     poolKind,
+    tierId: poolState.tierId,
     fittedFamilies,
     famShortTrainWins,
     trainSet,
@@ -1417,7 +1525,7 @@ function solvePoolFitOnPrimary(
       if (Number.isFinite(chainRate) && chainRate > 0.01 && chainRate < stats.refBeta * 0.96) {
         const scale = stats.refBeta > 0 ? chainRate / stats.refBeta : 1;
         stats.refBeta = chainRate;
-        const matchedPrior = resolveMatchedPriorRefBeta(poolKind, chainRate);
+        const matchedPrior = resolveMatchedPriorRefBeta(poolKind, chainRate, poolState.tierId);
         for (const st of stats.fittedStats) {
           st.beta = Math.max(0.01, Math.min(200, st.beta * scale));
           st.se = st.se * scale;
@@ -1432,7 +1540,7 @@ function solvePoolFitOnPrimary(
     }
   }
 
-  const matchedPriorRefBeta = resolveMatchedPriorRefBeta(poolKind, stats.refBeta);
+  const matchedPriorRefBeta = resolveMatchedPriorRefBeta(poolKind, stats.refBeta, poolState.tierId);
   const models = buildModelsMap({
     fittedStats: stats.fittedStats,
     tokenModels,
@@ -1496,6 +1604,29 @@ function solvePoolFitOnPrimary(
   };
 }
 
+function fitQualityRank(fit: QuotaPoolFit): number {
+  if (fit.quality === 'high' && !fit.driftWarning) return 3;
+  if (!fit.driftWarning && fit.inlierCount >= 4) return 2;
+  if (!fit.driftWarning) return 1;
+  return 0;
+}
+
+function isBetterPoolFit(cand: QuotaPoolFit, cur: QuotaPoolFit): boolean {
+  const candRank = fitQualityRank(cand);
+  const curRank = fitQualityRank(cur);
+  if (candRank > curRank) {
+    return candRank === 3 ? cand.inlierCount >= 6 : cand.inlierCount >= 4;
+  }
+  if (
+    candRank === curRank
+    && cand.inlierCount >= Math.max(6, cur.inlierCount + 2)
+    && cand.relErrPct < cur.relErrPct * 0.6
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function solvePoolFitModel(poolState: QuotaPoolState, explicitPoolKind = ''): QuotaPoolFit | null {
   const rawSamples = Array.isArray(poolState?.samples) ? poolState.samples : [];
   if (!rawSamples.length) {
@@ -1505,7 +1636,7 @@ export function solvePoolFitModel(poolState: QuotaPoolState, explicitPoolKind = 
 
   const allSamples = coalesceZeroDeltaSamples(rawSamples);
   const poolKind = inferPoolKindFromState(poolState, explicitPoolKind);
-  const priorRefBeta = getPoolPriorRefBeta(poolKind);
+  const priorRefBeta = getPoolPriorRefBeta(poolKind, poolState.tierId);
 
   const shortClean = allSamples.filter((s) => s.isShort && s.boundaryClean && s.totalBaseUSD > 0 && s.du5 > 0);
   const shortAny = allSamples.filter((s) => s.isShort && s.totalBaseUSD > 0 && s.du5 > 0);
@@ -1517,12 +1648,10 @@ export function solvePoolFitModel(poolState: QuotaPoolState, explicitPoolKind = 
     return priorFit;
   }
 
-  // Prefer clean-only training when clean samples are sufficient (>=6, or >=50% of short samples,
-  // or small startup <6 total). Avoid discarding a large multi-agent consensus pool when only 1-5
-  // stray/stale boundaryClean samples exist alongside dozens of dirty short windows.
-  const useCleanOnly = shortClean.length > 0 && (
+  const hasCleanSubset = shortClean.length > 0 && shortClean.length < shortAny.length;
+  const preferCleanFirst = shortClean.length > 0 && (
     shortClean.length === shortAny.length
-    || shortClean.length >= 6
+    || shortClean.length >= 4
     || shortAny.length < 6
     || shortClean.length * 2 >= shortAny.length
   );
@@ -1533,22 +1662,55 @@ export function solvePoolFitModel(poolState: QuotaPoolState, explicitPoolKind = 
     priorRefBeta,
     allSamples,
     shortClean,
-    useCleanOnly ? shortClean : shortAny,
+    preferCleanFirst ? shortClean : shortAny,
+    shortAny,
   );
 
-  // Secondary safeguard: if a small minority of clean samples (<=1/3 of shortAny) fails to form
-  // even a 4-inlier consensus (e.g. legacy stale non-forced TTL snapshots), fall back to shortAny
-  // when shortAny reaches a verified high-quality consensus with zero drift.
-  if (
-    useCleanOnly
-    && shortClean.length < shortAny.length
-    && shortAny.length >= shortClean.length * 3
-    && fit.quality !== 'high'
-    && fit.inlierCount < 4
-  ) {
-    const anyFit = solvePoolFitOnPrimary(poolState, poolKind, priorRefBeta, allSamples, shortClean, shortAny);
-    if (anyFit.quality === 'high' && !anyFit.driftWarning && anyFit.inlierCount >= 6) {
+  // Dual-candidate selection: whenever the clean-only subset fails to achieve a verified high-quality
+  // zero-drift fit (e.g., >80% remote-device contamination inside boundaryClean windows), evaluate
+  // the full shortAny pool and adopt it whenever it reaches strictly stronger verified consensus.
+  if (hasCleanSubset && preferCleanFirst && (fit.quality !== 'high' || fit.driftWarning)) {
+    const anyFit = solvePoolFitOnPrimary(poolState, poolKind, priorRefBeta, allSamples, shortClean, shortAny, shortAny);
+    if (isBetterPoolFit(anyFit, fit)) {
       fit = anyFit;
+    }
+  }
+
+  // Verified-fit preservation: remember the latest high-confidence zero-drift fit for this pool
+  // (same pricingSig & schemaVersion) so prolonged multi-day remote-device concurrency cannot
+  // degrade a verified cap into a noisy provisional estimate, while still allowing tight empirical
+  // drift or genuine regime shifts to surface immediately.
+  const currentSig = poolState.pricingSig || getCurrentPricingSig();
+  const prevVerified = poolState.lastVerifiedFit;
+  const prevVerifiedValid = Boolean(
+    prevVerified
+    && prevVerified.quality === 'high'
+    && !prevVerified.driftWarning
+    && prevVerified.refBeta > 0
+    && (prevVerified.full5hUSD ?? 0) > 0
+    && prevVerified.pricingSig === currentSig
+    && prevVerified.schemaVersion === FIT_SCHEMA_VERSION,
+  );
+
+  if (fit.quality === 'high' && !fit.driftWarning && fit.inlierCount >= 6 && fit.holdoutCount >= 2) {
+    poolState.lastVerifiedFit = structuredClone(fit);
+  } else if (prevVerifiedValid && !fit.regimeStartMs) {
+    const hasTightEmpiricalDrift = fit.inlierCount >= 6
+      && fit.relErrPct <= 2.0
+      && (fit.oosRelErrPct === null || fit.oosRelErrPct <= 1.5);
+    if (!hasTightEmpiricalDrift) {
+      const activeGamma = (poolState.gamma ?? 0) > 0 ? poolState.gamma! : prevVerified!.gamma;
+      const full5hUSD = prevVerified!.full5hUSD;
+      const full7dUSD = full5hUSD !== null && full5hUSD > 0 && activeGamma !== null && activeGamma > 0
+        ? full5hUSD * activeGamma
+        : prevVerified!.full7dUSD;
+      fit = {
+        ...structuredClone(prevVerified!),
+        gamma: activeGamma,
+        full7dUSD,
+        sampleCount: allSamples.length,
+        updatedAtMs: Date.now(),
+      };
     }
   }
 

@@ -2011,3 +2011,254 @@ test('sparse or stale boundaryClean samples never hijack a large dirty consensus
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('sharp-core consensus, asymmetric regime guard, and dual-candidate selection resist >80% remote burn while preserving genuine upward shifts', () => {
+  const sig = getCurrentPricingSig();
+  const baseTs = 1_980_000_000_000;
+  const makeS = (idx: number, usd: number, beta: number, boundaryClean: boolean, calls = 1) => {
+    const du5 = usd * beta;
+    return {
+      t0: baseTs + idx * 20_000,
+      t1: baseTs + idx * 20_000 + 16_000,
+      dtSec: 16,
+      du5,
+      du7: du5 / 4,
+      source: '5h_delta' as const,
+      boundaryClean,
+      isShort: true,
+      tsMode: 'completed_v2' as const,
+      pricingSig: sig,
+      byModel: { 'gemini-4-neon': usd },
+      byModelTokens: { 'gemini-4-neon': [usd / 6, 0, usd / 30] },
+      callCount: calls,
+      totalBaseUSD: usd,
+      nominalFamilies: [],
+    };
+  };
+
+  // 1) Pure boundaryClean pool with >80% remote burn including a 6-sample smeared coincidence around beta~0.54 ($741.4 7d)
+  //    plus 5 consecutive scattered remote-burn tail spikes (0.62..1.58). Sharp-core consensus + asymmetric upward regime guard
+  //    + one-sided clean OOS guard must recover $600/$2400 (high, no drift, no false regime shift).
+  const smeared54 = [0.509, 0.518, 0.531, 0.539, 0.552, 0.566];
+  const scatteredRemote = [
+    0.22, 0.28, 0.34, 0.39, 0.41, 0.45, 0.68, 0.75, 0.88, 0.96,
+    1.15, 1.32, 1.75, 2.1, 2.8, 0.25, 0.31, 0.42, 0.61, 0.79,
+    0.92, 1.08, 1.45, 0.26, 0.37, 0.48, 0.72, 0.85, 1.19, 0.29,
+    0.36, 0.44, 0.65, 0.82,
+  ];
+  const cleanContam: any[] = [];
+  let seq = 0;
+  for (let i = 0; i < 45; i++) {
+    const usd = 0.05 + (i % 5) * 0.03;
+    if (i % 5 === 0) {
+      cleanContam.push(makeS(seq++, usd, 100 / 600 + ((i % 3) - 1) * 0.0001, true, 2));
+    } else if (i % 6 === 1 && smeared54.length > 0) {
+      cleanContam.push(makeS(seq++, usd, smeared54.shift()!, true, 1));
+    } else {
+      cleanContam.push(makeS(seq++, usd, scatteredRemote[i % scatteredRemote.length], true, 1));
+    }
+  }
+  for (const b of smeared54) cleanContam.push(makeS(seq++, 0.06, b, true, 1));
+  cleanContam.push(makeS(seq++, 0.08, 100 / 600, true, 1));
+  cleanContam.push(makeS(seq++, 0.07, 100 / 600, true, 1));
+  for (const tailB of [1.04, 1.105, 1.586, 0.626, 0.866]) {
+    cleanContam.push(makeS(seq++, 0.04, tailB, true, 1));
+  }
+
+  const fitCleanOnly = solvePoolFitModel({ gamma: 4.0, pricingSig: sig, samples: cleanContam }, 'gemini')!;
+  assert.ok(Math.abs((fitCleanOnly.full5hUSD ?? 0) - 600) < 2.0, `expected ~$600 despite 80% remote burn, got ${fitCleanOnly.full5hUSD}`);
+  assert.ok(Math.abs((fitCleanOnly.full7dUSD ?? 0) - 2400) < 8.0, `expected ~$2400 7d cap, got ${fitCleanOnly.full7dUSD}`);
+  assert.equal(fitCleanOnly.quality, 'high', `expected high quality, got ${fitCleanOnly.quality} (${(fitCleanOnly.driftReasons || []).join(',')})`);
+  assert.equal(fitCleanOnly.driftWarning, false);
+  assert.equal(fitCleanOnly.regimeStartMs, undefined);
+
+  // 2) Mixed pool where shortClean has 85% remote burn and fails high quality, while shortAny has 36 exact $600 samples:
+  //    dual-candidate selection must promote shortAny even when shortClean has >=6 samples and noisy inlierCount >= 4.
+  const mixedSamples: any[] = [];
+  for (let i = 0; i < 60; i++) {
+    const usd = 0.06 + (i % 4) * 0.04;
+    if (i < 12) {
+      const beta = i < 2 ? 100 / 600 : 0.51 + (i % 5) * 0.015;
+      mixedSamples.push(makeS(i, usd, beta, true, 1));
+    } else {
+      const beta = i % 4 === 0 ? 0.75 + (i % 3) * 0.3 : 100 / 600;
+      mixedSamples.push(makeS(i, usd, beta, false, 2));
+    }
+  }
+  const fitMixed = solvePoolFitModel({ gamma: 4.0, pricingSig: sig, samples: mixedSamples }, 'gemini')!;
+  assert.ok(Math.abs((fitMixed.full5hUSD ?? 0) - 600) < 2.0, `expected ~$600 via shortAny promotion, got ${fitMixed.full5hUSD}`);
+  assert.equal(fitMixed.quality, 'high');
+  assert.equal(fitMixed.driftWarning, false);
+
+  // 3) Genuine upward regime shift ($600 20x -> $150 5x tier downgrade) with tight new tail MUST still trigger
+  //    and supersede a prior lastVerifiedFit at $600!
+  const downgradeSamples = [
+    ...Array.from({ length: 24 }, (_, i) => makeS(i, 0.08 + (i % 3) * 0.02, 100 / 600, true, 1)),
+    ...Array.from({ length: 8 }, (_, i) => makeS(24 + i, 0.08 + (i % 3) * 0.02, 100 / 150, true, 1)),
+  ];
+  const psDowngrade: any = { gamma: 4.0, pricingSig: sig, samples: downgradeSamples.slice(0, 24) };
+  const beforeDown = solvePoolFitModel(psDowngrade, 'gemini')!;
+  assert.ok(Math.abs((beforeDown.full5hUSD ?? 0) - 600) < 1.0);
+  assert.ok(psDowngrade.lastVerifiedFit && Math.abs((psDowngrade.lastVerifiedFit.full5hUSD ?? 0) - 600) < 1.0);
+
+  psDowngrade.samples = downgradeSamples;
+  const afterDown = solvePoolFitModel(psDowngrade, 'gemini')!;
+  assert.ok(Math.abs((afterDown.full5hUSD ?? 0) - 150) < 1.0, `expected genuine $600->$150 downgrade, got ${afterDown.full5hUSD}`);
+  assert.equal(afterDown.quality, 'high');
+  assert.equal(afterDown.driftWarning, false);
+  assert.equal(afterDown.regimeStartMs, downgradeSamples[24].t0);
+});
+
+test('tier-aware priors, lastVerifiedFit preservation under prolonged remote burn, non-suppression of tight empirical drift, and outlier-first eviction', () => {
+  const sig = getCurrentPricingSig();
+  const baseTs = 1_985_000_000_000;
+  const makeS = (idx: number, usd: number, beta: number, boundaryClean = true, calls = 1) => {
+    const du5 = usd * beta;
+    return {
+      t0: baseTs + idx * 20_000,
+      t1: baseTs + idx * 20_000 + 16_000,
+      dtSec: 16,
+      du5,
+      du7: du5 / 4,
+      source: '5h_delta' as const,
+      boundaryClean,
+      isShort: true,
+      tsMode: 'completed_v2' as const,
+      pricingSig: sig,
+      byModel: { 'gemini-4-neon': usd },
+      byModelTokens: { 'gemini-4-neon': [usd / 6, 0, usd / 30] },
+      callCount: calls,
+      totalBaseUSD: usd,
+      nominalFamilies: [],
+    };
+  };
+
+  // 1) Tier-aware cold-start prior: g1-ultra-tier starts at $600/$2400, g1-pro-tier starts at $30/$120
+  const ultraCold = solvePoolFitModel({
+    tierId: 'g1-ultra-tier',
+    gamma: 4.0,
+    pricingSig: sig,
+    samples: [{ ...makeS(0, 0.5, 100 / 600, false, 1), isShort: false, dtSec: 1800 }],
+  }, 'gemini')!;
+  assert.ok(Math.abs((ultraCold.full5hUSD ?? 0) - 600) < 0.5, `expected $600 cold prior for g1-ultra-tier, got ${ultraCold.full5hUSD}`);
+  assert.ok(Math.abs((ultraCold.full7dUSD ?? 0) - 2400) < 2.0);
+
+  const proCold = solvePoolFitModel({
+    tierId: 'g1-pro-tier',
+    gamma: 4.0,
+    pricingSig: sig,
+    samples: [{ ...makeS(0, 0.5, 100 / 30, false, 1), isShort: false, dtSec: 1800 }],
+  }, 'gemini')!;
+  assert.ok(Math.abs((proCold.full5hUSD ?? 0) - 30) < 0.5, `expected $30 cold prior for g1-pro-tier, got ${proCold.full5hUSD}`);
+
+  // 2) Prolonged remote burn flooding all samples preserves lastVerifiedFit ($600/$2400)
+  const psVerified: any = {
+    tierId: 'g1-ultra-tier',
+    gamma: 4.0,
+    pricingSig: sig,
+    samples: Array.from({ length: 24 }, (_, i) => makeS(i, 0.08 + (i % 4) * 0.02, 100 / 600, true, 1)),
+  };
+  const verifiedFit = solvePoolFitModel(psVerified, 'gemini')!;
+  assert.equal(verifiedFit.quality, 'high');
+  assert.ok(Math.abs((verifiedFit.full5hUSD ?? 0) - 600) < 0.5);
+  assert.ok(psVerified.lastVerifiedFit);
+
+  psVerified.samples = Array.from({ length: 30 }, (_, i) => makeS(100 + i, 0.05, 0.35 + (i % 11) * 0.27, true, 1));
+  const preservedFit = solvePoolFitModel(psVerified, 'gemini')!;
+  assert.equal(preservedFit.quality, 'high');
+  assert.equal(preservedFit.driftWarning, false);
+  assert.ok(Math.abs((preservedFit.full5hUSD ?? 0) - 600) < 0.5, `expected preserved $600 fit, got ${preservedFit.full5hUSD}`);
+
+  // 3) Tight empirical drift (+20% off prior, OOS < 0.5%) must NOT be masked by lastVerifiedFit
+  const psDrift: any = {
+    gamma: 4.0,
+    pricingSig: sig,
+    samples: Array.from({ length: 24 }, (_, i) => makeS(i, 0.08 + (i % 4) * 0.02, 2 / 3, true, 1)),
+  };
+  solvePoolFitModel(psDrift, 'gemini');
+  assert.ok(psDrift.lastVerifiedFit);
+  psDrift.samples = Array.from({ length: 24 }, (_, i) => makeS(100 + i, 0.08 + (i % 4) * 0.02, 0.80, true, 1));
+  const realDriftFit = solvePoolFitModel(psDrift, 'gemini')!;
+  assert.equal(realDriftFit.driftWarning, true, 'tight +20% empirical drift must not be masked by lastVerifiedFit');
+  assert.equal(realDriftFit.quality, 'provisional');
+
+  // 4) Outlier-first eviction via ingestQuotaObservation keeps verified anchors alive past 200-sample overflow
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-outlier-evict-'));
+  const fitPath = join(dir, 'quota-model-fit.json');
+  try {
+    const t0 = 1_990_000_000_000;
+    const reset5h = t0 + 4 * 3_600_000;
+    const reset7d = t0 + 6 * 24 * 3_600_000;
+    const makeQ = (ts: number, u5: number, u7: number, tierId = 'g1-ultra-tier') => ({
+      available: true,
+      planName: 'Pro',
+      tierName: 'Google AI Ultra',
+      tierId,
+      teamsTier: 'TEAMS_TIER_PRO',
+      email: 'evict@example.com',
+      source: 'summary',
+      summaryFresh: true,
+      reqStartedAtMs: ts - 80,
+      fetchedAtMs: ts,
+      pools: [{
+        label: 'Gemini',
+        remainingPct: 100 - u5,
+        resetAtMs: reset5h,
+        windows: [
+          { spanKey: '5h', label: '5h', remainingPct: 100 - u5, resetAtMs: reset5h },
+          { spanKey: '7d', label: '7d', remainingPct: 100 - u7, resetAtMs: reset7d },
+        ],
+      }],
+    });
+    const poolKey = `${buildAccountTierKey(makeQ(t0, 0, 0))}|gemini`;
+    const seededSamples = [
+      ...Array.from({ length: 35 }, (_, i) => makeS(i, 0.10, 100 / 600, true, 1)),
+      ...Array.from({ length: 165 }, (_, i) => makeS(35 + i, 0.05, 0.55 + (i % 7) * 0.25, true, 1)),
+    ];
+    const seededPs: any = {
+      tierId: 'g1-ultra-tier',
+      gamma: 4.0,
+      pricingSig: sig,
+      samples: seededSamples,
+      lastSnap: {
+        fetchedAtMs: t0,
+        reqStartedAtMs: t0 - 80,
+        boundaryClean: true,
+        w5ResetAtMs: reset5h,
+        w5UsedPct: 10.0,
+        w7ResetAtMs: reset7d,
+        w7UsedPct: 2.5,
+      },
+    };
+    solvePoolFitModel(seededPs, 'gemini');
+    assert.equal(seededPs.fit.quality, 'high');
+    writeFileSync(fitPath, JSON.stringify({ version: 1, pools: { [poolKey]: seededPs } }));
+
+    let u5 = 10.0;
+    let u7 = 2.5;
+    let latestStore: any = null;
+    for (let k = 1; k <= 25; k++) {
+      const ts = t0 + k * 25_000;
+      const call = { ...makeGeminiCall(ts - 10_000, 'gemini-4-neon', 20_000, 0, 1_000), source: 'app' };
+      const remoteDu5 = call.costUSD * (0.7 + (k % 5) * 0.3);
+      u5 += remoteDu5;
+      u7 += remoteDu5 / 4;
+      latestStore = ingestQuotaObservation(
+        makeQ(ts, u5, u7),
+        { summaries: [{ latestTsMs: ts - 10_000, recentCalls: [call] }] },
+        { fitPath, nowMs: ts },
+      );
+    }
+    const finalPs = latestStore.pools[poolKey];
+    assert.equal(finalPs.samples.length, 200);
+    assert.equal(finalPs.tierId, 'g1-ultra-tier');
+    const survivingExact = finalPs.samples.filter(
+      (s: any) => s.totalBaseUSD > 0 && Math.abs(s.du5 / s.totalBaseUSD - 100 / 600) / (100 / 600) <= 0.02,
+    ).length;
+    assert.equal(survivingExact, 35, `expected all 35 scarce verified anchors preserved via outlier-first eviction, got ${survivingExact}`);
+    assert.ok(Math.abs((finalPs.fit?.full5hUSD ?? 0) - 600) < 1.5, `expected ~$600 after 25 overflow remote-burn polls, got ${finalPs.fit?.full5hUSD}`);
+    assert.equal(finalPs.fit?.quality, 'high');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -17,6 +17,7 @@ import {
   getConversationGraph,
   listConversations,
   pickTargetConversation,
+  readTelemetry,
   resolveAllAppDataDirs,
   summarizeConversationDb,
 } from '../server.ts';
@@ -877,6 +878,179 @@ test('buildSessionInfo exposes live vs ended child status and honors authoritati
     assert.equal(liveById.get(toolChildId)?.isActive, true);
     assert.equal(liveById.get(endedChildId)?.isActive, false);
     assert.notEqual(liveInfo.childKeys, offlineInfo.childKeys, 'childKeys must change when child active state flips');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('main fork and promoted Side-Q->Main conversations deduplicate inherited calls, preserve absorbed Side-Q calls, bind direct parent, and stay auto-targetable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-hud-fork-promo-'));
+  try {
+    const convDir = join(root, 'conversations');
+    const annoDir = join(root, 'annotations');
+    mkdirSync(convDir, { recursive: true });
+    mkdirSync(annoDir, { recursive: true });
+
+    const mainId = '11111111-1111-4111-8111-111111111111';
+    const forkId = '22222222-2222-4222-8222-222222222222';
+    const deletedSide1Id = '33333333-3333-4333-8333-333333333333';
+    const promoted1Id = '44444444-4444-4444-8444-444444444444';
+    const deletedSide2Id = '55555555-5555-4555-8555-555555555555';
+    const promoted2Id = '66666666-6666-4666-8666-666666666666';
+
+    const buildPr = (parentCascadeId: string, stepIndex: number, parentTrajectoryType: number) => Buffer.concat([
+      bField(1, 'aaaaaaaa-0000-4000-8000-000000000001'),
+      vField(2, stepIndex),
+      vField(3, parentTrajectoryType),
+      vField(4, 15),
+      vField(5, 2),
+      bField(6, parentCascadeId),
+    ]);
+    const buildGm = (cascadeId: string, lastStepIdx: number, outTok = 100) => buildGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelDisplay: 'Gemini 4 Neon (High)',
+      cached: 40_000,
+      newIn: 2_000,
+      output: outTok,
+      extraKv: [
+        ['cascade_id', cascadeId],
+        ['last_step_index', String(lastStepIdx)],
+      ],
+    });
+    const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+    const writeDb = (
+      id: string,
+      tt: number,
+      prs: Buffer[],
+      calls: Array<{ stepIdx: number; cascadeId: string; ts: number; outTok?: number }>,
+      title: string,
+    ) => {
+      const db = createSchema(join(convDir, `${id}.db`));
+      db.prepare('INSERT INTO trajectory_meta (trajectory_type) VALUES (?)').run(tt);
+      const insPr = db.prepare('INSERT INTO parent_references (idx, data) VALUES (?, ?)');
+      prs.forEach((p, idx) => insPr.run(idx, p));
+      const insGm = db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)');
+      const insStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)');
+      calls.forEach((c, gmIdx) => {
+        insGm.run(gmIdx, buildGm(c.cascadeId, c.stepIdx - 1, c.outTok ?? 100));
+        insStep.run(
+          c.stepIdx,
+          15,
+          3,
+          buildStepMetadata({ createdSec: c.ts, streamStartSec: c.ts + 1, completedSec: c.ts + 2, gmIdx }),
+          buildPlannerStepPayload({ reply: `r-${c.stepIdx}` }),
+        );
+      });
+      db.close();
+      writeFileSync(join(annoDir, `${id}.pbtxt`), `title:"${title}"\n`);
+    };
+
+    // 1. Main conversation: 3 own calls at steps 2, 5, 8
+    writeDb(mainId, 4, [], [
+      { stepIdx: 2, cascadeId: mainId, ts: nowSec - 300 },
+      { stepIdx: 5, cascadeId: mainId, ts: nowSec - 290 },
+      { stepIdx: 8, cascadeId: mainId, ts: nowSec - 280 },
+    ], 'Main Root');
+
+    // 2. Direct Fork from Main at step 5: inherits 2 calls from Main + 2 own calls at steps 10, 12
+    writeDb(forkId, 4, [
+      buildPr(mainId, 5, 4),
+    ], [
+      { stepIdx: 2, cascadeId: mainId, ts: nowSec - 300 },
+      { stepIdx: 5, cascadeId: mainId, ts: nowSec - 290 },
+      { stepIdx: 10, cascadeId: forkId, ts: nowSec - 200 },
+      { stepIdx: 12, cascadeId: forkId, ts: nowSec - 190 },
+    ], 'Main Fork Branch');
+
+    // 3. Promoted Side-Q #1 -> Main: branched from Main @ step 5 into deletedSide1Id (2 calls @ 7, 9),
+    //    then promoted @ step 9 into promoted1Id (2 own calls @ 14, 16)
+    writeDb(promoted1Id, 4, [
+      buildPr(mainId, 5, 4),
+      buildPr(deletedSide1Id, 9, 22),
+    ], [
+      { stepIdx: 2, cascadeId: mainId, ts: nowSec - 300 },
+      { stepIdx: 5, cascadeId: mainId, ts: nowSec - 290 },
+      { stepIdx: 7, cascadeId: deletedSide1Id, ts: nowSec - 250 },
+      { stepIdx: 9, cascadeId: deletedSide1Id, ts: nowSec - 240 },
+      { stepIdx: 14, cascadeId: promoted1Id, ts: nowSec - 150 },
+      { stepIdx: 16, cascadeId: promoted1Id, ts: nowSec - 140 },
+    ], 'Promoted Level 1');
+
+    // 4. Promoted Side-Q #2 -> Main chained from promoted1Id @ step 14 into deletedSide2Id (1 call @ 18),
+    //    then promoted @ step 18 into promoted2Id (1 own call @ 22 — newest overall)
+    writeDb(promoted2Id, 4, [
+      buildPr(mainId, 5, 4),
+      buildPr(deletedSide1Id, 9, 22),
+      buildPr(promoted1Id, 14, 4),
+      buildPr(deletedSide2Id, 18, 22),
+    ], [
+      { stepIdx: 2, cascadeId: mainId, ts: nowSec - 300 },
+      { stepIdx: 5, cascadeId: mainId, ts: nowSec - 290 },
+      { stepIdx: 7, cascadeId: deletedSide1Id, ts: nowSec - 250 },
+      { stepIdx: 9, cascadeId: deletedSide1Id, ts: nowSec - 240 },
+      { stepIdx: 14, cascadeId: promoted1Id, ts: nowSec - 150 },
+      { stepIdx: 18, cascadeId: deletedSide2Id, ts: nowSec - 80 },
+      { stepIdx: 22, cascadeId: promoted2Id, ts: nowSec - 10 },
+    ], 'Promoted Level 2');
+
+    const convs = listConversations(convDir, annoDir, 0);
+    const graph = getConversationGraph(convs, { syncAll: true });
+
+    // Exact per-conversation deduplicated counts (no double-counting, no lost promoted Side-Q calls)
+    assert.equal(graph.byId.get(mainId).calls, 3);
+    assert.equal(graph.byId.get(forkId).calls, 2);
+    assert.equal(graph.byId.get(forkId).inheritedCalls, 2);
+    assert.equal(graph.byId.get(promoted1Id).calls, 4); // 2 absorbed from deletedSide1Id + 2 post-promotion
+    assert.equal(graph.byId.get(promoted1Id).inheritedCalls, 2);
+    assert.equal(graph.byId.get(promoted2Id).calls, 2); // 1 absorbed from deletedSide2Id + 1 post-promotion
+    assert.equal(graph.byId.get(promoted2Id).inheritedCalls, 5);
+
+    // Exact account-wide conservation: 3 + 2 + 4 + 2 = 11 total calls
+    const history = buildAccountHistory(graph);
+    assert.equal(history.totalCalls, 11);
+
+    // Lineage links: direct parent & accurate kinds (NOT 'subagent', NOT skipping to grandparent!)
+    assert.deepEqual(graph.parentLinks.get(forkId), { parentId: mainId, kind: 'fork' });
+    assert.deepEqual(graph.parentLinks.get(promoted1Id), { parentId: mainId, kind: 'promoted' });
+    assert.deepEqual(graph.parentLinks.get(promoted2Id), { parentId: promoted1Id, kind: 'promoted' });
+
+    const promo2Info = buildSessionInfo(promoted2Id, graph);
+    assert.equal(promo2Info.kind, 'promoted');
+    assert.equal(promo2Info.parentSession?.id, promoted1Id);
+    assert.equal(promo2Info.rootTreeTotals?.rootId, mainId);
+    assert.equal(promo2Info.rootTreeTotals?.calls, 11);
+
+    const forkInfoSession = buildSessionInfo(forkId, graph);
+    assert.equal(forkInfoSession.kind, 'fork');
+    assert.equal(forkInfoSession.parentSession?.id, mainId);
+
+    // Auto target selection MUST include promoted & forked main conversations (newest is promoted2Id)
+    const picked = pickTargetConversation({
+      mode: 'auto',
+      explicitConvId: '',
+      conversations: convs,
+      graph,
+      lsSummaries: null,
+    });
+    assert.equal(picked?.id, promoted2Id);
+
+    // readTelemetry parity for direct fork and promoted Side-Q -> Main
+    const forkTel = readTelemetry(join(convDir, `${forkId}.db`), convs);
+    assert.equal(forkTel.summary.count, 2);
+    assert.equal(forkTel.summary.inheritedCount, 2);
+    assert.equal(forkTel.forkInfo?.forkOrigin, 'fork');
+    assert.equal(forkTel.forkInfo?.parentCascadeId, mainId);
+    assert.equal(forkTel.forkInfo?.forkStepIndex, 5);
+
+    const promo2Tel = readTelemetry(join(convDir, `${promoted2Id}.db`), convs);
+    assert.equal(promo2Tel.summary.count, 2);
+    assert.equal(promo2Tel.summary.inheritedCount, 5);
+    assert.equal(promo2Tel.forkInfo?.forkOrigin, 'promoted_side');
+    assert.equal(promo2Tel.forkInfo?.parentCascadeId, promoted1Id);
+    assert.equal(promo2Tel.forkInfo?.forkStepIndex, 14);
+    assert.equal(promo2Tel.forkInfo?.promotedFromCascadeId, deletedSide2Id);
+    assert.equal(promo2Tel.forkInfo?.promotedStepIndex, 18);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

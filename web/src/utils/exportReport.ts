@@ -88,6 +88,16 @@ export function formatCallMarkdown(
   lines.push(
     `| ${isZh ? '耗时 (TTFT / 生成 / 总计)' : 'Latency (TTFT / Gen / Total)'} | ${fmtSec(inv.ttftSec)} / ${fmtSec(inv.genSec)} / ${fmtSec(totalSec)} |`,
   );
+  if ((inv.retryCount || 0) > 0 || inv.callFailed) {
+    const retryWait = inv.retryWaitSec && inv.retryWaitSec > 0 ? ` (+${fmtSec(inv.retryWaitSec)})` : '';
+    const errLbl = inv.retryErrorSummary ? ` · ${escMdCell(inv.retryErrorSummary)}` : '';
+    const statusLbl = inv.callFailed
+      ? (inv.callCanceled ? (isZh ? '已取消' : 'Canceled') : (isZh ? '失败' : 'Failed'))
+      : `${inv.retryCount || 0}×`;
+    lines.push(
+      `| ${isZh ? '接口重试' : 'API Retries'} | ${statusLbl}${retryWait}${errLbl} |`,
+    );
+  }
   if (thinkSec > 0 || toolSec > 0) {
     lines.push(
       `| ${isZh ? '阶段拆分' : 'Phase Split'} | ${isZh ? '首字' : 'TTFT'} ${fmtSec(inv.ttftSec)} · ${isZh ? '思考' : 'Think'} ${fmtSec(thinkSec)} · ${inv.isToolStall ? 'TC-WAIT' : isZh ? '工具' : 'Tool'} ${fmtSec(toolSec)} · ${isZh ? '流式' : 'Stream'} ${fmtSec(streamSec)} |`,

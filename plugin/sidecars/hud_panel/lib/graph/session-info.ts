@@ -185,7 +185,15 @@ export function buildSessionInfo(
   const parentSum = effectiveParentId ? graph.byId.get(effectiveParentId) : null;
   const kind = link
     ? link.kind
-    : (workerLookup ? 'subagent' : (s?.trajectoryType === 22 ? 'side_question' : 'main'));
+    : (workerLookup
+        ? 'subagent'
+        : (s?.trajectoryType === 22
+            ? 'side_question'
+            : s?.forkOrigin === 'promoted_side'
+              ? 'promoted'
+              : s?.forkOrigin === 'fork'
+                ? 'fork'
+                : 'main'));
   const title = graph.sqTitleOverrides.get(targetId)
     || s?.title
     || (coordSwarm?.swarmTitle || workerLookup?.member.meta.taskTitle || '');

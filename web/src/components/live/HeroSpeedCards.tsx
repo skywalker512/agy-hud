@@ -93,14 +93,15 @@ export function HeroSpeedCards({
   let ttftDisp = { num: '--', unit: '' };
   let ttftSub = 'Avg -- · E2E --';
 
+  const isRetrying = Boolean(found && activeStep?.stepType === 17);
   const isStreaming = Boolean(found && activeStep?.stepType === 15);
   const safetyRetry = isStreaming && activeStep?.retryInfo?.kind === 'safety_filter' ? activeStep.retryInfo : null;
   const isActivelyGenerating = Boolean(isStreaming && activeStep && activeStep.streamStartMs > 0);
   const isWaitingTtft = Boolean(isStreaming && activeStep && !(activeStep.streamStartMs > 0));
 
   const baselineTtft = avgTtftSec > 0 ? avgTtftSec : latest?.ttftSec || 1.8;
-  const liveStartMs = activeStep?.createdAtMs || serverTimeMs || nowMs;
-  const liveWaitSec = isWaitingTtft ? Math.max(0, (nowMs - liveStartMs) / 1000) : 0;
+  const liveStartMs = (isRetrying ? activeStep?.firstRetryAtMs : 0) || activeStep?.createdAtMs || serverTimeMs || nowMs;
+  const liveWaitSec = isWaitingTtft || isRetrying ? Math.max(0, (nowMs - liveStartMs) / 1000) : 0;
   const liveLockedTtftSec =
     isActivelyGenerating && activeStep && activeStep.createdAtMs > 0 && activeStep.streamStartMs >= activeStep.createdAtMs
       ? (activeStep.streamStartMs - activeStep.createdAtMs) / 1000
@@ -144,8 +145,12 @@ export function HeroSpeedCards({
     ttftSub = t.ttftHeroSub(avgRef, fmtTps(latest.e2eTps));
   }
 
-  // Live in-flight First-Token Stopwatch overrides the TTFT Hero card in real time
-  if (isWaitingTtft) {
+  // Live in-flight First-Token / Retry Stopwatch overrides the TTFT Hero card in real time
+  if (isRetrying && activeStep) {
+    const waitFmt = liveWaitSec < 10 ? liveWaitSec.toFixed(1) : liveWaitSec.toFixed(0);
+    ttftDisp = { num: waitFmt, unit: 's' };
+    ttftSub = t.heroRetrySub(activeStep.retrySummary || (activeStep.retryHttpStatus ? `HTTP ${activeStep.retryHttpStatus}` : ''), waitFmt);
+  } else if (isWaitingTtft) {
     ttftDisp = { num: liveWaitSec < 10 ? liveWaitSec.toFixed(1) : liveWaitSec.toFixed(0), unit: 's' };
     const avgRef = fmtSec(baselineTtft);
     if (safetyRetry) {
@@ -172,7 +177,9 @@ export function HeroSpeedCards({
   }
 
   let livePill: { cls: string; text: string } | null = null;
-  if (isStreaming) {
+  if (isRetrying && activeStep) {
+    livePill = { cls: 'live-pill is-bad', text: t.liveRetryBadge(activeStep.retryAttempt || 1) };
+  } else if (isStreaming) {
     if (safetyRetry) {
       livePill = {
         cls: 'live-pill is-bad',
@@ -191,7 +198,9 @@ export function HeroSpeedCards({
   }
 
   let ttftLivePill: { cls: string; text: string } | null = null;
-  if (safetyRetry) {
+  if (isRetrying && activeStep) {
+    ttftLivePill = { cls: 'live-pill is-bad', text: t.liveRetryBadge(activeStep.retryAttempt || 1) };
+  } else if (safetyRetry) {
     ttftLivePill = {
       cls: 'live-pill is-bad',
       text: t.safetyRetryHeroBadge(safetyRetry.attemptNumber, safetyRetry.retriesRemaining),

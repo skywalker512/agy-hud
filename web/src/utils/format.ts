@@ -261,12 +261,16 @@ export function shortTitleLabel(title: string | undefined, id: string | undefine
 export function kindBadgeText(kind: SessionKind, t: Translations): string {
   if (kind === 'side_question') return t.kindSq;
   if (kind === 'subagent') return t.kindSub;
+  if (kind === 'fork') return t.kindFork;
+  if (kind === 'promoted') return t.kindPromoted;
   return t.kindMain;
 }
 
 export function kindBadgeClass(kind: SessionKind): string {
   if (kind === 'side_question') return 'kind-sq';
   if (kind === 'subagent') return 'kind-sub';
+  if (kind === 'fork') return 'kind-fork';
+  if (kind === 'promoted') return 'kind-promoted';
   return 'kind-main';
 }
 
@@ -371,6 +375,7 @@ export function computeHeadroomTurns(snap: StatsSnapshot | null): HeadroomEstima
 export interface LiveStageFormatted {
   isCompact: boolean;
   isStreaming: boolean;
+  isRetrying?: boolean;
   badge: string;
   rightText: string;
   detail: string;
@@ -384,6 +389,20 @@ export function formatLiveStage(
   latestContext = 0,
 ): LiveStageFormatted {
   const startMs = active.createdAtMs || serverTimeMs || nowMs;
+  if (active.stepType === 17) {
+    const attempt = active.retryAttempt || 1;
+    const firstMs = active.firstRetryAtMs || startMs;
+    const totalWaitSec = Math.max(0, (nowMs - firstMs) / 1000).toFixed(1);
+    const reason = active.retrySummary || (active.retryHttpStatus ? `HTTP ${active.retryHttpStatus}` : '');
+    return {
+      isCompact: false,
+      isStreaming: false,
+      isRetrying: true,
+      badge: t.liveRetryBadge(attempt),
+      rightText: `${totalWaitSec}s`,
+      detail: t.liveRetryDetail(attempt, reason, totalWaitSec, fmtClock(firstMs)),
+    };
+  }
   if (active.stepType === 23) {
     const sec = Math.max(0, (nowMs - startMs) / 1000).toFixed(1);
     const ctxStr = latestContext > 0 ? fmtNum(latestContext) : '';

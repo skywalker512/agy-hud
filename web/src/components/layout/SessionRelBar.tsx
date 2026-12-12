@@ -5,6 +5,7 @@ import {
   fmtUsd,
   formatSessionQuotaCompact,
   formatSessionQuotaTip,
+  kindBadgeClass,
   kindBadgeText,
   shortTitleLabel,
 } from '../../utils/format';
@@ -180,6 +181,10 @@ export function SessionRelBar({
         <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full border font-hud text-[9.5px] font-semibold swarm-pill-working shrink-0">
           <span className="swarm-dot-working w-[5px] h-[5px] rounded-full shrink-0" aria-hidden="true" />
           <span>{kindBadgeText(kind, t)} · {t.childRunningBadge(selfActiveKind)}</span>
+        </span>
+      ) : kind === 'fork' || kind === 'promoted' ? (
+        <span className={`rel-kind-pill ${kindBadgeClass(kind)} shrink-0`}>
+          {kindBadgeText(kind, t)}
         </span>
       ) : (
         <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded font-hud text-[9.5px] font-medium bg-hud-fill text-hud-muted shrink-0">

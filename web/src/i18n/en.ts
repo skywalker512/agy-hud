@@ -56,6 +56,8 @@ export const en: Translations = {
   histTitle: 'CALL LOG',
   histHint: 'Click row to expand',
   badgeWait: (s) => `WAIT TTFT ${s}s`,
+  badgeApiRetry: (n, s) => `RETRY #${n} · ${s}s`,
+  badgeApiRetryTip: (n, err) => `API call retrying (attempt #${n})${err ? `: ${err}` : ''}`,
   badgeGen: (s) => `STREAM ${s}s`,
   badgeSafetyRetry: (attempt, rem, s) =>
     rem === 0
@@ -90,6 +92,7 @@ export const en: Translations = {
   waitFirstCall: (id) => (id ? `Conv ${id}… · waiting for call` : 'New conversation · waiting for call'),
   sessionMeta: (turns, steps, calls) => `${turns} turns · ${steps} steps · ${calls} calls`,
   modelWaiting: (m) => `Waiting TTFT · ${m}`,
+  modelRetrying: (m, n) => `Retrying #${n} · ${m}`,
   modelRunning: (m) => `Streaming · ${m}`,
   modelSafetyRetry: (m, rem, attempt) =>
     rem === 0
@@ -132,6 +135,22 @@ export const en: Translations = {
   histDetail: (tm, cached, newIn, out, thk, _ttft, gen, stallNote = '') =>
     `${tm ? tm + ' · ' : ''}GEN ${gen}${stallNote} · IN ${cached}+${newIn} · OUT ${out} (THK ${thk})`,
   histStallNote: (sec) => ` · TC-WAIT ${sec}`,
+  histRetryNote: (count, waitStr, reason) =>
+    ` · ${count}× retry${waitStr ? ` +${waitStr}` : ''}${reason ? ` (${reason})` : ''}`,
+  histFailedTag: 'FAIL',
+  histCanceledTag: 'CANCELED',
+  liveRetryBadge: (n) => `RETRY #${n}`,
+  liveRetryDetail: (n, reason, totalWaitSec, startTm) =>
+    `Attempt #${n} failed (${reason || 'API error'}) · backing off ${totalWaitSec}s…${startTm ? ` (since ${startTm})` : ''}`,
+  heroRetrySub: (reason, totalWaitSec) => `${reason || 'API error'} · wait ${totalWaitSec}s`,
+  chipRetries: (n) => `Retries (${n})`,
+  inspPhaseRetry: 'Retry Wait',
+  inspRetriesTitle: (count, waitStr) =>
+    `API Retries (${count}×${waitStr ? ` · +${waitStr} backoff` : ''})`,
+  inspRetryWait: (sec) => `wait ${sec}`,
+  inspRetryTerminal: 'terminated',
+  kpiTimeRetryNote: (retries, waitStr) =>
+    `\nAPI retry backoff: ${retries} ${retries === 1 ? 'retry' : 'retries'}${waitStr ? ` (+${waitStr})` : ''}`,
   histPhaseLine: (thkSec, tcSec, n) => `\nPHASE: THK ${thkSec} · TOOL GEN ${tcSec}${n ? ` (${n} tool${n > 1 ? 's' : ''})` : ''}`,
   histFull: (idx, model, tm, cPct, cached, newIn, out, thk, vis, ttft, gen, e2e, ctxUsed, ctxLim, ctxPct) =>
     `#${idx} · ${model}${tm ? ' · ' + tm : ''}\nIN: ${cached} cached + ${newIn} new (${cPct} hit)\nOUT: ${out} tok (THK ${thk} / VIS ${vis})\nTIME: TTFT ${ttft} · GEN ${gen} · E2E ${e2e} tok/s\nCTX: ${ctxUsed} / ${ctxLim} (${ctxPct.toFixed(1)}%)`,
@@ -186,6 +205,8 @@ export const en: Translations = {
   kindMain: 'MAIN',
   kindSq: 'SIDE Q',
   kindSub: 'SUBAGENT',
+  kindFork: 'FORK',
+  kindPromoted: 'SIDE→MAIN',
   backParent: (lbl) => `Parent · ${lbl}`,
   linkedCount: (n) => `${n} Linked`,
   linkedRunningCount: (active, total) => `${active}/${total} running`,
@@ -193,7 +214,7 @@ export const en: Translations = {
     kind === 'gen' ? 'Generating' : kind === 'tool' ? 'Tool' : kind === 'compact' ? 'Compacting' : 'Running',
   childFinishedBadge: 'Ended',
   childHeaderRunning: (n) => `${n} running`,
-  linkedTitle: 'SUBAGENTS / SIDE Q',
+  linkedTitle: 'SUBAGENTS / FORKS / SIDE Q',
   linkedHint: 'Click to inspect',
   jumpAction: 'Open',
   linkedMeta: (calls, outStr, costStr, quotaStr = '') =>
@@ -700,12 +721,34 @@ export const en: Translations = {
   safetyRetryLiveDetail: (blocked, attempt, rem, wastedStr, costStr, isStreaming) =>
     `Blocked ${blocked}× by content safety filters${wastedStr ? ` (${wastedStr}${costStr ? ` / ${costStr}` : ''} burned)` : ''} · ${isStreaming ? 'streaming' : 'waiting on'} attempt #${attempt}${rem === 0 ? ' (final retry)' : rem !== null ? ` · ${rem} retries left` : ''}`,
   chipSafetyBlocked: (n) => `Safety ×${n}`,
-  forkDividerText: (stepIdx, inheritedCalls, coldCostStr) =>
-    `Branched @ step #${stepIdx} · ${inheritedCalls} inherited${coldCostStr ? ` · 1st cold +${coldCostStr}` : ''}`,
+  forkDividerText: (stepIdx, inheritedCalls, coldCostStr, forkOrigin, promotedStepIdx) => {
+    const coldPart = coldCostStr ? ` · 1st cold +${coldCostStr}` : '';
+    if (forkOrigin === 'promoted_side') {
+      const promoPart = typeof promotedStepIdx === 'number' && promotedStepIdx > stepIdx
+        ? ` → Main @ #${promotedStepIdx}`
+        : ' → Main';
+      return `Side${promoPart} (fork #${stepIdx}) · ${inheritedCalls} inherited${coldPart}`;
+    }
+    if (forkOrigin === 'fork') {
+      return `Forked @ step #${stepIdx} · ${inheritedCalls} inherited${coldPart}`;
+    }
+    return `Branched @ step #${stepIdx} · ${inheritedCalls} inherited${coldPart}`;
+  },
   forkDividerToggle: (showing, inheritedCalls) =>
     showing ? `Hide ${inheritedCalls} parent` : `Show ${inheritedCalls} parent`,
-  forkDividerTip: (stepIdx, inheritedCalls, firstHitPct, coldCostStr) =>
-    `Side (/btw) conversation forked from parent at step #${stepIdx}\n${inheritedCalls} parent calls before fork are excluded from Side totals & global spend to avoid double-counting.\n1st side call cache: ${firstHitPct}${coldCostStr ? ` (cold penalty +${coldCostStr})` : ''}`,
+  forkDividerTip: (stepIdx, inheritedCalls, firstHitPct, coldCostStr, forkOrigin, promotedStepIdx) => {
+    const header = forkOrigin === 'promoted_side'
+      ? `Promoted from Side Q to Main conversation${typeof promotedStepIdx === 'number' && promotedStepIdx > stepIdx ? ` at step #${promotedStepIdx}` : ''} (originally branched from parent at step #${stepIdx})`
+      : forkOrigin === 'fork'
+        ? `Conversation forked from parent main conversation at step #${stepIdx}`
+        : `Side (/btw) conversation forked from parent at step #${stepIdx}`;
+    const label = forkOrigin === 'promoted_side'
+      ? 'promoted conversation'
+      : forkOrigin === 'fork'
+        ? 'fork'
+        : 'Side';
+    return `${header}\n${inheritedCalls} parent calls before fork are excluded from ${label} totals & global spend to avoid double-counting.\n1st own call cache: ${firstHitPct}${coldCostStr ? ` (cold penalty +${coldCostStr})` : ''}`;
+  },
   revertDividerText: (stepIdx, count, kept, hitPct) =>
     `Reverted to step #${stepIdx}${count > 1 ? ` (×${count})` : ''}${kept === true ? ` · Cache kept ${hitPct}` : kept === false ? ` · Cache expired` : ''}`,
   revertDividerTip: (stepIdx, count, gapStr, hitPct, sessionKept) =>

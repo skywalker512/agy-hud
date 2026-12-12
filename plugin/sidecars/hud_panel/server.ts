@@ -25,9 +25,11 @@ import {
   resolveModelPricing,
 } from './lib/pricing.ts';
 import {
+  classifyApiError,
   isCompactPromptText,
   iterFields,
   parseAnnotationPbtxt,
+  parseApiErrorStepPayload,
   parseContextBreakdown,
   parseGenRow,
   parseParentReference,
@@ -384,7 +386,15 @@ async function startServer() {
     const recentList = sortedRecent.slice(0, 15).map((c) => {
       const s = graph.byId.get(c.id);
       const link = graph.parentLinks.get(c.id);
-      const kind = link ? link.kind : (s?.trajectoryType === 22 ? 'side_question' : 'main');
+      const kind = link
+        ? link.kind
+        : (s?.trajectoryType === 22
+            ? 'side_question'
+            : s?.forkOrigin === 'promoted_side'
+              ? 'promoted'
+              : s?.forkOrigin === 'fork'
+                ? 'fork'
+                : 'main');
       const effMs = conversationEffectiveMs(c, graph, lsSummaries, nowMs);
       const swarmMeta = getConversationSwarmMeta(c.id, graph);
       return {
@@ -408,7 +418,13 @@ async function startServer() {
     const targetKeyPart = target
       ? `${target.key}|${target.annoKey}`
       : `pending:${paneEmpty ? 'empty' : 'conv'}`;
-    const etag = `${mode}|${targetId}|${targetKeyPart}|${childKeys}|${swarmSig || graph.swarmIndex?.sig || ''}|${recentList[0]?.id || ''}|${quotaSig}|${histSig}|${liveSig}|${getLsModelCatalogVersion()}|${getGeminiPulseVersion()}`;
+    const cachedTargetTel = target ? getTelemetryCached(target, conversations).telemetry : null;
+    const retryFreshFlag = cachedTargetTel?.trailingRetry
+      && cachedTargetTel.trailingRetry.lastAttemptAtMs > 0
+      && (nowMs - cachedTargetTel.trailingRetry.lastAttemptAtMs) <= 120_000
+      ? `r1:${cachedTargetTel.trailingRetry.stepIdx}:${cachedTargetTel.trailingRetry.attemptCount}`
+      : 'r0';
+    const etag = `${mode}|${targetId}|${targetKeyPart}|${childKeys}|${swarmSig || graph.swarmIndex?.sig || ''}|${recentList[0]?.id || ''}|${quotaSig}|${histSig}|${liveSig}|${retryFreshFlag}|${getLsModelCatalogVersion()}|${getGeminiPulseVersion()}`;
     if (data.etag && data.etag === etag) {
       return { unchanged: true, etag, bootId: BOOT_ID, assetKey, serverTimeMs: Date.now() };
     }
@@ -417,9 +433,15 @@ async function startServer() {
       ? resolveTranscriptPaths(target?.appDataDir || appDataDir, targetId, appDataRoots)
       : { jsonlPath: '', jsonlFullPath: '', jsonlExists: false, jsonlFullExists: false };
     try {
-      const telemetry: any = target
-        ? toLightTelemetryPayload(getTelemetryCached(target, conversations).telemetry)
+      const telemetry: any = cachedTargetTel
+        ? toLightTelemetryPayload(cachedTargetTel)
         : createEmptyTelemetry();
+      const trailingRetry = telemetry.trailingRetry || null;
+      const isTrailingRetryFresh = Boolean(
+        trailingRetry
+        && trailingRetry.lastAttemptAtMs > 0
+        && nowMs - trailingRetry.lastAttemptAtMs <= 180_000,
+      );
       if (liveOverlay?.liveStep) {
         let lsStep = liveOverlay.liveStep;
         if (lsStep.syntheticFallback && telemetry.pendingCompact) {
@@ -429,15 +451,48 @@ async function startServer() {
             statusName: 'COMPACTING',
             createdAtMs: telemetry.pendingCompact.startedAtMs || telemetry.pendingCompact.createdAtMs || lsStep.createdAtMs,
           };
+        } else if (lsStep.syntheticFallback && isTrailingRetryFresh && trailingRetry) {
+          lsStep = {
+            ...lsStep,
+            idx: trailingRetry.stepIdx,
+            stepType: 17,
+            status: 2,
+            statusName: 'RETRYING',
+            createdAtMs: trailingRetry.lastAttemptAtMs || lsStep.createdAtMs,
+            streamStartMs: 0,
+            retryAttempt: trailingRetry.attemptCount,
+            retryError: trailingRetry.error,
+            retrySummary: trailingRetry.summary,
+            retryCategory: trailingRetry.category,
+            retryHttpStatus: trailingRetry.httpStatus,
+            firstRetryAtMs: trailingRetry.firstAttemptAtMs || trailingRetry.lastAttemptAtMs,
+            syntheticFallback: false,
+          };
+        } else if (
+          lsStep.stepType === 15
+          && !lsStep.retryAttempt
+          && isTrailingRetryFresh
+          && trailingRetry
+          && lsStep.idx >= trailingRetry.stepIdx
+        ) {
+          lsStep = {
+            ...lsStep,
+            retryAttempt: trailingRetry.attemptCount,
+            retryError: trailingRetry.error,
+            retrySummary: trailingRetry.summary,
+            retryCategory: trailingRetry.category,
+            retryHttpStatus: trailingRetry.httpStatus,
+            firstRetryAtMs: trailingRetry.firstAttemptAtMs || trailingRetry.lastAttemptAtMs,
+          };
         }
         const latestTurn = telemetry.turns?.length ? telemetry.turns[telemetry.turns.length - 1] : null;
         const fallbackModel = telemetry.currentModel || telemetry.latest || null;
         const resolvedModel = (lsStep.modelDisplay || lsStep.model)
           ? lsStep
           : {
-              model: fallbackModel?.model || '',
-              modelId: fallbackModel?.modelId || '',
-              modelDisplay: fallbackModel?.modelDisplay || '',
+              model: fallbackModel?.model || trailingRetry?.model || '',
+              modelId: fallbackModel?.modelId || trailingRetry?.modelId || '',
+              modelDisplay: fallbackModel?.modelDisplay || trailingRetry?.modelDisplay || '',
             };
         const lsRetry = lsStep.stepType === 15 ? lsStep.retryInfo || null : null;
         const dbRetry = lsStep.stepType === 15 ? telemetry.activeRetry || null : null;
@@ -492,6 +547,52 @@ async function startServer() {
                 toolName: '',
               }
             : null;
+        }
+      } else if (
+        !telemetry.activeStep
+        && trailingRetry
+        && trailingRetry.lastAttemptAtMs > 0
+        && nowMs - trailingRetry.lastAttemptAtMs <= 120_000
+      ) {
+        const fbModel = telemetry.currentModel || telemetry.latest || null;
+        const model = trailingRetry.model || fbModel?.model || '';
+        const modelId = trailingRetry.modelId || fbModel?.modelId || '';
+        const modelDisplay = trailingRetry.modelDisplay || fbModel?.modelDisplay || '';
+        telemetry.activeStep = {
+          idx: trailingRetry.stepIdx,
+          stepType: 17,
+          status: 2,
+          statusName: 'RETRYING',
+          turnIndex: trailingRetry.turnIndex,
+          createdAtMs: trailingRetry.lastAttemptAtMs,
+          streamStartMs: 0,
+          modelEnum: null,
+          model,
+          modelId,
+          modelDisplay,
+          toolName: '',
+          thinkingPreview: '',
+          thinkingChars: 0,
+          replyPreview: '',
+          replyChars: 0,
+          toolCalls: [],
+          retryAttempt: trailingRetry.attemptCount,
+          retryError: trailingRetry.error,
+          retrySummary: trailingRetry.summary,
+          retryCategory: trailingRetry.category,
+          retryHttpStatus: trailingRetry.httpStatus,
+          firstRetryAtMs: trailingRetry.firstAttemptAtMs || trailingRetry.lastAttemptAtMs,
+        };
+        if (modelDisplay || model) {
+          telemetry.currentModel = {
+            model,
+            modelId,
+            modelDisplay,
+            isActive: true,
+            stepType: 17,
+            toolName: '',
+            statusName: 'RETRYING',
+          };
         }
       }
       const fittedQuota = attachQuotaBudgetEstimates(accountQuota, graph);
@@ -766,6 +867,7 @@ export {
   buildGlobalCallsReport,
   buildSessionInfo,
   buildSwarmOverview,
+  classifyApiError,
   clearSwarmCache,
   clipLiveStreamText,
   clipText,
@@ -796,6 +898,7 @@ export {
   mergeIntervalDurationSec,
   normalizeLsBaseUrl,
   parseAnnotationPbtxt,
+  parseApiErrorStepPayload,
   parseBoardJsonl,
   parseContextBreakdown,
   parseGenRow,

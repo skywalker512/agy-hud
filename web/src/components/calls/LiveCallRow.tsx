@@ -20,27 +20,29 @@ export function LiveCallRow({
   t,
 }: LiveCallRowProps) {
   const nowMs = useStopwatchMs();
-  if (!activeStep || (activeStep.stepType !== 15 && activeStep.stepType !== 23)) {
+  if (!activeStep || (activeStep.stepType !== 15 && activeStep.stepType !== 17 && activeStep.stepType !== 23)) {
     return null;
   }
 
   const isCompact = activeStep.stepType === 23;
-  const safetyRetry = !isCompact && activeStep.retryInfo?.kind === 'safety_filter' ? activeStep.retryInfo : null;
+  const isRetrying = activeStep.stepType === 17;
+  const safetyRetry = !isCompact && !isRetrying && activeStep.retryInfo?.kind === 'safety_filter' ? activeStep.retryInfo : null;
   const idxLabel = isCompact ? t.compactBadge : `#${invCount + 1}`;
   const modelTag = formatModelTag(activeStep.modelId, activeStep.modelDisplay, activeStep.model) || 'Pending';
   const st = formatLiveStage(activeStep, serverTimeMs, nowMs, t, latestContext);
-  const pillCls = safetyRetry ? 'safety' : st.isCompact ? 'compact' : st.isStreaming ? 'stream' : 'wait';
+  const pillCls = isRetrying ? 'retry' : safetyRetry ? 'safety' : st.isCompact ? 'compact' : st.isStreaming ? 'stream' : 'wait';
   const badgeText = safetyRetry
     ? t.safetyRetryBadge(safetyRetry.retriesRemaining, safetyRetry.attemptNumber)
     : st.badge;
 
-  const startMs = activeStep.createdAtMs || serverTimeMs || nowMs;
-  const liveTtftSec = !isCompact
+  const startMs = (isRetrying ? activeStep.firstRetryAtMs : 0) || activeStep.createdAtMs || serverTimeMs || nowMs;
+  const liveTtftSec = !isCompact && !isRetrying
     ? st.isStreaming && activeStep.createdAtMs > 0 && activeStep.streamStartMs >= activeStep.createdAtMs
       ? (activeStep.streamStartMs - activeStep.createdAtMs) / 1000
       : Math.max(0, (nowMs - startMs) / 1000)
     : null;
-  const liveGenSec = !isCompact && st.isStreaming && activeStep.streamStartMs > 0
+  const liveRetrySec = isRetrying ? Math.max(0, (nowMs - startMs) / 1000) : null;
+  const liveGenSec = !isCompact && !isRetrying && st.isStreaming && activeStep.streamStartMs > 0
     ? Math.max(0, (nowMs - activeStep.streamStartMs) / 1000)
     : null;
   const liveTtftTier = liveTtftSec !== null ? ttftTier(liveTtftSec) : 'fast';
@@ -64,14 +66,16 @@ export function LiveCallRow({
 
   const hasLiveBody =
     !isCompact &&
+    !isRetrying &&
     Boolean(
       activeStep.thinkingPreview ||
         activeStep.replyPreview ||
         (activeStep.toolCalls && activeStep.toolCalls.length > 0),
     );
 
-  const liveWaitCls =
-    !isCompact && !st.isStreaming && liveTtftSec !== null && !safetyRetry
+  const liveWaitCls = isRetrying
+    ? ' is-retrying is-waiting-stalled'
+    : !isCompact && !st.isStreaming && liveTtftSec !== null && !safetyRetry
       ? liveTtftTier === 'slow'
         ? ' is-waiting-stalled'
         : liveTtftTier === 'mid'
@@ -105,9 +109,22 @@ export function LiveCallRow({
               ))}
             </span>
           )}
+          {!isRetrying && (activeStep.retryAttempt || 0) > 0 && (
+            <span
+              className="row-micro-pill is-retry cursor-help"
+              data-tip={activeStep.retryError || activeStep.retrySummary || ''}
+            >
+              ↻ {activeStep.retryAttempt}×
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isCompact && liveTtftSec !== null ? (
+          {isRetrying && liveRetrySec !== null ? (
+            <span className="ttft-pill slow">
+              <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+              <span>WAIT {liveRetrySec.toFixed(1)}s…</span>
+            </span>
+          ) : !isCompact && liveTtftSec !== null ? (
             <>
               <span className={`ttft-pill ${safetyRetry ? 'slow' : liveTtftTier}`}>
                 {!st.isStreaming && <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />}

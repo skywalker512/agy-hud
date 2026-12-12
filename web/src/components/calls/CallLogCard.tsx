@@ -96,6 +96,14 @@ function matchesSearch(
   if (modelTag.includes(q)) return true;
   if (r.modelDisplay && r.modelDisplay.toLowerCase().includes(q)) return true;
   if (r.model && r.model.toLowerCase().includes(q)) return true;
+  if ((r.retryCount || 0) > 0 || r.callFailed) {
+    if (q === 'retry' || q === 'retries' || q === '重试' || q === 'error' || q === 'fail') return true;
+    if (r.retryErrorSummary && r.retryErrorSummary.toLowerCase().includes(q)) return true;
+    if (r.retryHttpStatus && String(r.retryHttpStatus).includes(q)) return true;
+    if (r.retryAttempts?.some((a) => a.error.toLowerCase().includes(q) || a.summary.toLowerCase().includes(q))) {
+      return true;
+    }
+  }
 
   if (r.turnIndex != null) {
     const turn = turnMap.get(r.turnIndex);
@@ -191,6 +199,7 @@ export function CallLogCard({
   const [lowCacheOnly, setLowCacheOnly] = useState(false);
   const [stallBufOnly, setStallBufOnly] = useState(false);
   const [safetyBlockedOnly, setSafetyBlockedOnly] = useState(false);
+  const [retriesOnly, setRetriesOnly] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
@@ -208,6 +217,7 @@ export function CallLogCard({
     setLowCacheOnly(false);
     setStallBufOnly(false);
     setSafetyBlockedOnly(false);
+    setRetriesOnly(false);
     setHighlightedIdx(null);
     setShowInherited(false);
     setExportMenuOpen(false);
@@ -246,19 +256,21 @@ export function CallLogCard({
     let lowCache = 0;
     let stallBuf = 0;
     let safetyBlocked = 0;
+    let retries = 0;
     for (const r of modelScopedInvs) {
       if (r.ttftSec > 3) slowTtft += 1;
       if (r.cacheHitPct !== null && r.cacheHitPct < 60) lowCache += 1;
       if (r.isToolStall || r.isBuffered) stallBuf += 1;
       if (r.isSafetyBlocked) safetyBlocked += 1;
+      if ((r.retryCount || 0) > 0 || r.callFailed) retries += 1;
     }
-    return { slowTtft, lowCache, stallBuf, safetyBlocked };
+    return { slowTtft, lowCache, stallBuf, safetyBlocked, retries };
   }, [modelScopedInvs]);
 
   const trimmedSearch = searchQuery.trim().toLowerCase();
   const hasInvFilter =
     isFull &&
-    (Boolean(trimmedSearch) || Boolean(activeModelFilter) || slowTtftOnly || lowCacheOnly || stallBufOnly || safetyBlockedOnly);
+    (Boolean(trimmedSearch) || Boolean(activeModelFilter) || slowTtftOnly || lowCacheOnly || stallBufOnly || safetyBlockedOnly || retriesOnly);
   const isFlatMode = isFull && !compactOnly && (sortBy !== 'timeline' || hasInvFilter);
   const hasAnyActiveFilter = isFull && (hasInvFilter || compactOnly || sortBy !== 'timeline');
 
@@ -269,6 +281,7 @@ export function CallLogCard({
     setLowCacheOnly(false);
     setStallBufOnly(false);
     setSafetyBlockedOnly(false);
+    setRetriesOnly(false);
     if (compactOnly) onSetCompactOnly ? onSetCompactOnly(false) : onToggleCompactOnly();
     onClearModel?.();
   };
@@ -282,6 +295,7 @@ export function CallLogCard({
       if (lowCacheOnly && !(r.cacheHitPct !== null && r.cacheHitPct < 60)) return false;
       if (stallBufOnly && !(r.isToolStall || r.isBuffered)) return false;
       if (safetyBlockedOnly && !r.isSafetyBlocked) return false;
+      if (retriesOnly && !((r.retryCount || 0) > 0 || r.callFailed)) return false;
       if (trimmedSearch && !matchesSearch(r, trimmedSearch, convId, turnByIdx, detailCache)) return false;
       return true;
     });
@@ -313,6 +327,7 @@ export function CallLogCard({
     lowCacheOnly,
     stallBufOnly,
     safetyBlockedOnly,
+    retriesOnly,
     trimmedSearch,
     convId,
     turnByIdx,
@@ -337,6 +352,7 @@ export function CallLogCard({
     if (lowCacheOnly && !(target.cacheHitPct !== null && target.cacheHitPct < 60)) setLowCacheOnly(false);
     if (stallBufOnly && !(target.isToolStall || target.isBuffered)) setStallBufOnly(false);
     if (safetyBlockedOnly && !target.isSafetyBlocked) setSafetyBlockedOnly(false);
+    if (retriesOnly && !((target.retryCount || 0) > 0 || target.callFailed)) setRetriesOnly(false);
     if (trimmedSearch && !matchesSearch(target, trimmedSearch, convId, turnByIdx, detailCache)) {
       setSearchQuery('');
     }
@@ -419,7 +435,7 @@ export function CallLogCard({
   const hasLiveRow = Boolean(
     activeStep &&
       !activeStepAlreadyCommitted &&
-      (activeStep.stepType === 15 || activeStep.stepType === 23),
+      (activeStep.stepType === 15 || activeStep.stepType === 17 || activeStep.stepType === 23),
   );
   const hasLiveCompactRow = Boolean(hasLiveRow && activeStep?.stepType === 23);
   const allFolded = turns.length > 0 && turns.every((u) => collapsedTurns.has(u.turnIndex));
@@ -590,9 +606,24 @@ export function CallLogCard({
             <div
               key={`fork-${f.forkStepIndex}`}
               className="event-divider is-fork"
-              data-tip={t.forkDividerTip(f.forkStepIndex, f.inheritedCalls, firstHitStr, coldStr)}
+              data-tip={t.forkDividerTip(
+                f.forkStepIndex,
+                f.inheritedCalls,
+                firstHitStr,
+                coldStr,
+                f.forkOrigin,
+                f.promotedStepIndex,
+              )}
             >
-              <span className="truncate">{t.forkDividerText(f.forkStepIndex, f.inheritedCalls, coldStr)}</span>
+              <span className="truncate">
+                {t.forkDividerText(
+                  f.forkStepIndex,
+                  f.inheritedCalls,
+                  coldStr,
+                  f.forkOrigin,
+                  f.promotedStepIndex,
+                )}
+              </span>
               {isFull && (
                 <button
                   type="button"
@@ -729,8 +760,9 @@ export function CallLogCard({
   const showSlowChip = anomalyCounts.slowTtft > 0 || slowTtftOnly;
   const showLowCacheChip = anomalyCounts.lowCache > 0 || lowCacheOnly;
   const showStallChip = anomalyCounts.stallBuf > 0 || stallBufOnly;
+  const showRetriesChip = anomalyCounts.retries > 0 || retriesOnly;
   const showCompactChip = effectiveCompactions.length > 0 || compactOnly;
-  const hasChipRow = Boolean(activeModelFilter) || showSafetyChip || showSlowChip || showLowCacheChip || showStallChip || showCompactChip;
+  const hasChipRow = Boolean(activeModelFilter) || showSafetyChip || showSlowChip || showLowCacheChip || showStallChip || showRetriesChip || showCompactChip;
 
   return (
     <section id={isRecent ? undefined : 'call-log-card'} className="hud-card">
@@ -939,6 +971,18 @@ export function CallLogCard({
                   }}
                 >
                   {t.chipStallBuf(anomalyCounts.stallBuf)}
+                </button>
+              )}
+              {showRetriesChip && (
+                <button
+                  type="button"
+                  className={`anomaly-chip is-bad${retriesOnly ? ' is-active' : ''}`}
+                  onClick={() => {
+                    if (compactOnly) onSetCompactOnly ? onSetCompactOnly(false) : onToggleCompactOnly();
+                    setRetriesOnly((p) => !p);
+                  }}
+                >
+                  {t.chipRetries(anomalyCounts.retries)}
                 </button>
               )}
               {showCompactChip && (

@@ -192,6 +192,60 @@ test('evaluateHudAdvisories stays calm when healthy and triggers all 3 v1.3 rule
   });
   assert.equal(calm.length, 0);
 
+  // 1b. Live API retry advisory takes top priority and suppresses ttft_attribution
+  const liveRetryAdvs = evaluateHudAdvisories({
+    nowMs,
+    telemetry: {
+      activeStep: {
+        idx: 11,
+        stepType: 17,
+        statusName: 'RETRYING',
+        createdAtMs: nowMs - 8_000,
+        firstRetryAtMs: nowMs - 45_000,
+        retryAttempt: 4,
+        retrySummary: '503 No capacity',
+        retryCategory: 'capacity',
+        retryHttpStatus: 503,
+        retryError: 'transport error (Unavailable, HTTP 503): No capacity available',
+        modelDisplay: 'Gemini 4 Neon (High)',
+      },
+      summary: { totalRetries: 4, totalRetryWaitSec: 45 },
+    },
+    geminiPulse: {
+      attribution: {
+        verdict: 'account_or_network',
+        currentTtftSec: 12.0,
+        currentNewInput: 2_000,
+      },
+    },
+  });
+  assert.equal(liveRetryAdvs.length, 1);
+  assert.equal(liveRetryAdvs[0].id, 'api_retry');
+  assert.equal(liveRetryAdvs[0].severity, 'bad');
+  assert.match(liveRetryAdvs[0].titleEn, /retrying #4/i);
+  assert.match(liveRetryAdvs[0].titleZh, /重试第 4 次/);
+
+  // 1c. Completed call with retries surfaces historical api_retry advisory
+  const histRetryAdvs = evaluateHudAdvisories({
+    nowMs,
+    telemetry: {
+      latest: {
+        idx: 2,
+        ttftSec: 11.5,
+        retryCount: 5,
+        retryWaitSec: 100.3,
+        retryErrorSummary: '503 No capacity',
+        retryErrorCategory: 'capacity',
+        retryHttpStatus: 503,
+        retryAttempts: [
+          { attempt: 1, summary: '503 No capacity', waitSec: 4.0, retryable: true, error: '503', category: 'capacity', httpStatus: 503 },
+        ],
+      },
+      summary: { totalRetries: 8, totalRetryWaitSec: 140.2 },
+    },
+  });
+  assert.equal(histRetryAdvs.some((a) => a.id === 'api_retry' && a.severity === 'bad'), true);
+
   // 2. Rule 3 (`cold_compact`): high context (78%) + warm cache -> MUST NOT fire; cold cache -> FIRES with /compact copy
   const highCtxTel = {
     latest: {

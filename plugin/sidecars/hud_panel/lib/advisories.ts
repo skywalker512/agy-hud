@@ -12,7 +12,7 @@ import { computePreFlightQuote, type CacheTtlOverview } from './cache-ttl.ts';
 import { resolveModelPricing } from './pricing.ts';
 import { resolveModelFamily } from './quota-fitter.ts';
 
-export type AdvisoryKind = 'safety_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind = 'safety_retry' | 'api_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
 export interface AdvisoryAction {
@@ -433,6 +433,161 @@ function evaluateSafetyRetryAdvisory(
   return null;
 }
 
+function retryCategoryLabelZh(cat: string | null | undefined, httpStatus: number | null | undefined, summary: string): string {
+  const code = httpStatus ? `${httpStatus} ` : '';
+  if (cat === 'capacity') return `${code}容量不足`;
+  if (cat === 'rate_limit') return `${code}触发限流`;
+  if (cat === 'network') return summary.includes('reset') ? '连接被重置' : summary.includes('EOF') ? '流意外中断' : '网络传输波动';
+  if (cat === 'canceled') return '请求已取消';
+  if (cat === 'auth') return `${code}权限校验失败`;
+  if (cat === 'bad_request') return `${code}请求参数异常`;
+  if (cat === 'server') return `${code}服务端异常`;
+  return summary || '接口异常';
+}
+
+function evaluateApiRetryAdvisory(
+  telemetry: any,
+  nowMs: number,
+): { advisory: HudAdvisory; isLive: boolean } | null {
+  const activeStep = telemetry?.activeStep;
+  const s = telemetry?.summary || {};
+  const sessionRetries = Number(s.totalRetries || 0);
+  const sessionRetryWait = Number(s.totalRetryWaitSec || 0);
+
+  // 1) Live active retry backoff right now
+  if (activeStep && activeStep.stepType === 17 && (activeStep.retryAttempt || 0) > 0) {
+    const attempt = Number(activeStep.retryAttempt || 1);
+    const cat = String(activeStep.retryCategory || 'other');
+    const httpStatus = typeof activeStep.retryHttpStatus === 'number' ? activeStep.retryHttpStatus : null;
+    const summaryEn = String(activeStep.retrySummary || 'API error');
+    const summaryZh = retryCategoryLabelZh(cat, httpStatus, summaryEn);
+    const firstMs = Number(activeStep.firstRetryAtMs || activeStep.createdAtMs || 0);
+    const elapsedSec = firstMs > 0 && nowMs >= firstMs ? Math.max(0, (nowMs - firstMs) / 1000) : 0;
+    const modelDisp = String(activeStep.modelDisplay || activeStep.model || '');
+    const severity: AdvisorySeverity =
+      attempt >= 3 || cat === 'capacity' || cat === 'rate_limit' ? 'bad' : 'warn';
+
+    const capacityTipEn = cat === 'capacity'
+      ? 'Antigravity routes through Google internal capacity pools (daily-cloudcode-pa), which can return 503 even when public Gemini Pulse is green. Switching model or effort tier often avoids the queue.'
+      : cat === 'rate_limit'
+        ? 'Upstream returned HTTP 429 rate limit. Pause concurrent Swarm/subagent bursts or switch model family temporarily.'
+        : 'Antigravity is automatically backing off and retrying this request.';
+    const capacityTipZh = cat === 'capacity'
+      ? 'Antigravity 走的是 Google 内部容量池（daily-cloudcode-pa），即使公开 Gemini 大盘全绿也可能报 503 容量不足；持续重试时可尝试切换模型或思考档位绕开拥堵池。'
+      : cat === 'rate_limit'
+        ? '上游返回 429 限流，建议暂缓并行 Swarm/子代理突发请求或临时切换模型。'
+        : 'Antigravity 正在按指数退避自动重试该请求。';
+
+    return {
+      isLive: true,
+      advisory: {
+        id: 'api_retry',
+        severity,
+        sig: `live:${activeStep.idx}:${attempt}:${cat}`,
+        titleEn: `API retrying #${attempt} (${summaryEn})`,
+        titleZh: `接口重试第 ${attempt} 次（${summaryZh}）`,
+        evidenceEn: [
+          elapsedSec >= 1 ? `waited ${fmtSecShort(elapsedSec)}` : '',
+          modelDisp,
+        ].filter(Boolean).join(' · '),
+        evidenceZh: [
+          elapsedSec >= 1 ? `已等待 ${fmtSecShort(elapsedSec)}` : '',
+          modelDisp,
+        ].filter(Boolean).join(' · '),
+        tipEn: [
+          `Attempt #${attempt} failed: ${activeStep.retryError || summaryEn}`,
+          capacityTipEn,
+        ].join('\n'),
+        tipZh: [
+          `第 ${attempt} 次尝试失败：${activeStep.retryError || summaryEn}`,
+          capacityTipZh,
+        ].join('\n'),
+        meta: {
+          live: true,
+          attempt,
+          category: cat,
+          httpStatus,
+        },
+      },
+    };
+  }
+
+  // 2) Latest completed invocation suffered noticeable retries or failed
+  const latest = telemetry?.latest;
+  if (!latest) return null;
+  const retryCount = Number(latest.retryCount || 0);
+  const retryWaitSec = Number(latest.retryWaitSec || 0);
+  const callFailed = Boolean(latest.callFailed && !latest.callCanceled);
+  if (!callFailed && !(retryCount >= 2 || (retryCount >= 1 && retryWaitSec >= 4))) {
+    return null;
+  }
+
+  const cat = String(latest.retryErrorCategory || 'other');
+  const httpStatus = typeof latest.retryHttpStatus === 'number' ? latest.retryHttpStatus : null;
+  const summaryEn = String(latest.retryErrorSummary || 'API error');
+  const summaryZh = retryCategoryLabelZh(cat, httpStatus, summaryEn);
+  const waitStr = retryWaitSec > 0 ? fmtSecShort(retryWaitSec) : '';
+  const severity: AdvisorySeverity =
+    callFailed || retryCount >= 3 || retryWaitSec >= 15 ? 'bad' : 'warn';
+
+  const attemptsList: any[] = Array.isArray(latest.retryAttempts) ? latest.retryAttempts : [];
+  const attemptDetailLines = attemptsList.slice(0, 5).map(
+    (a) => `#${a.attempt}: ${a.summary}${a.waitSec > 0 ? ` (+${fmtSecShort(a.waitSec)} backoff)` : ''}`,
+  );
+  const sessionNoteEn = sessionRetries > retryCount
+    ? `Session total: ${sessionRetries} retries (+${fmtSecShort(sessionRetryWait)} backoff).`
+    : '';
+  const sessionNoteZh = sessionRetries > retryCount
+    ? `本会话累计重试 ${sessionRetries} 次（退避共 +${fmtSecShort(sessionRetryWait)}）。`
+    : '';
+
+  return {
+    isLive: false,
+    advisory: {
+      id: 'api_retry',
+      severity,
+      sig: `inv:${latest.idx}:${retryCount}:${Math.round(retryWaitSec)}:${callFailed ? 1 : 0}`,
+      titleEn: callFailed
+        ? `Last call failed (${summaryEn}${retryCount > 0 ? ` after ${retryCount}× retry` : ''})`
+        : `Last call hit ${retryCount}× ${retryCount === 1 ? 'retry' : 'retries'}${waitStr ? ` (+${waitStr})` : ''} · ${summaryEn}`,
+      titleZh: callFailed
+        ? `上轮调用失败（${summaryZh}${retryCount > 0 ? ` · 重试 ${retryCount} 次后中止` : ''}）`
+        : `上轮触发 ${retryCount} 次重试${waitStr ? `（退避 +${waitStr}）` : ''} · ${summaryZh}`,
+      evidenceEn: [
+        !callFailed && latest.ttftSec > 0 ? `model TTFT ${fmtSecShort(latest.ttftSec)}` : '',
+        sessionRetries > retryCount ? `session ${sessionRetries}×` : '',
+      ].filter(Boolean).join(' · '),
+      evidenceZh: [
+        !callFailed && latest.ttftSec > 0 ? `模型首字 ${fmtSecShort(latest.ttftSec)}` : '',
+        sessionRetries > retryCount ? `会话累计 ${sessionRetries} 次` : '',
+      ].filter(Boolean).join(' · '),
+      tipEn: [
+        callFailed
+          ? `Call #${latest.idx + 1} terminated without output: ${summaryEn}.`
+          : `Call #${latest.idx + 1} succeeded after ${retryCount} retries (+${waitStr || '0s'} backoff before the ${fmtSecShort(latest.ttftSec)} model TTFT).`,
+        ...attemptDetailLines,
+        sessionNoteEn,
+      ].filter(Boolean).join('\n'),
+      tipZh: [
+        callFailed
+          ? `调用 #${latest.idx + 1} 失败终止：${summaryZh}。`
+          : `调用 #${latest.idx + 1} 在经历 ${retryCount} 次重试（退避等待 +${waitStr || '0s'}，不含模型自身 ${fmtSecShort(latest.ttftSec)} 首字耗时）后成功。`,
+        ...attemptDetailLines,
+        sessionNoteZh,
+      ].filter(Boolean).join('\n'),
+      meta: {
+        live: false,
+        invIdx: latest.idx,
+        retryCount,
+        retryWaitSec: Number(retryWaitSec.toFixed(2)),
+        category: cat,
+        httpStatus,
+        callFailed,
+      },
+    },
+  };
+}
+
 function evaluateTtftAttributionAdvisory(
   telemetry: any,
   geminiPulse: any,
@@ -441,9 +596,9 @@ function evaluateTtftAttributionAdvisory(
   if (!attr || attr.verdict === 'normal') return null;
   if (telemetry?.latest?.isSafetyBlocked) return null;
 
-  // Suppress while actively waiting for the very first token of a new call
+  // Suppress while actively waiting for the very first token of a new call or retrying
   const activeStep = telemetry?.activeStep;
-  if (activeStep?.stepType === 15 && !(activeStep.streamStartMs > 0)) {
+  if (activeStep?.stepType === 17 || (activeStep?.stepType === 15 && !(activeStep.streamStartMs > 0))) {
     return null;
   }
 
@@ -643,8 +798,13 @@ export function evaluateHudAdvisories(input: EvaluateAdvisoriesInput): HudAdviso
   const safety = evaluateSafetyRetryAdvisory(input.telemetry, nowMs);
   if (safety) out.push(safety);
 
+  const apiRetry = evaluateApiRetryAdvisory(input.telemetry, nowMs);
+  if (apiRetry?.isLive) out.push(apiRetry.advisory);
+
   const qWall = evaluateQuotaWallAdvisory(input.telemetry, input.accountQuota, nowMs);
   if (qWall) out.push(qWall);
+
+  if (apiRetry && !apiRetry.isLive) out.push(apiRetry.advisory);
 
   const ttft = evaluateTtftAttributionAdvisory(input.telemetry, input.geminiPulse);
   if (ttft) out.push(ttft);

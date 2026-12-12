@@ -188,11 +188,11 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
   if (!m) {
     const isRunning = Boolean(c.isActive);
     const badge = kindBadgeText(c.kind, t);
-    const cls = isRunning ? kindBadgeClass(c.kind) : 'kind-main';
+    const cls = isRunning || c.kind === 'fork' || c.kind === 'promoted' ? kindBadgeClass(c.kind) : 'kind-main';
     const lbl = c.title || sw.subagentRoleFallback(c.subagentType, c.id.slice(0, 8));
     const fullMeta = t.linkedMeta(c.calls || 0, fmtNum(c.outputTokens || 0, t.lang), costStr, qStr);
     const statusLabel = isRunning ? t.childRunningBadge(c.activeKind) : t.childFinishedBadge;
-    const isSide = c.kind === 'side_question';
+    const isSide = c.kind === 'side_question' || c.kind === 'fork' || c.kind === 'promoted';
     const hasSideCold = isSide && (
       (typeof c.firstOwnCacheHitPct === 'number' && c.firstOwnCacheHitPct < 50)
       || (typeof c.sideColdCostUSD === 'number' && c.sideColdCostUSD >= 0.005)

@@ -89,6 +89,14 @@ export function KpiGrid({ found, hasLatest, summary, sessionInfo, t }: KpiGridPr
         }`
       : baseOutTip;
 
+  const retryCountTotal = summary?.totalRetries || 0;
+  const retryWaitExact = retryCountTotal > 0 && (summary?.totalRetryWaitSec || 0) > 0
+    ? fmtKpiDuration(summary?.totalRetryWaitSec)
+    : '';
+  const timeTip =
+    t.kpiTimeTip(modelTimeExact, toolTimeExact, summary?.toolStepCount || 0) +
+    (active && retryCountTotal > 0 ? t.kpiTimeRetryNote(retryCountTotal, retryWaitExact) : '');
+
   return (
     <section className="kpi-strip">
       <div
@@ -126,7 +134,7 @@ export function KpiGrid({ found, hasLatest, summary, sessionInfo, t }: KpiGridPr
 
       <div
         className="kpi-strip-cell cursor-help"
-        data-tip={t.kpiTimeTip(modelTimeExact, toolTimeExact, summary?.toolStepCount || 0)}
+        data-tip={timeTip}
       >
         <div className="text-[10px] font-hud font-medium text-hud-muted truncate">{t.kpiTimeLabel}</div>
         <div className="mt-0.5 font-hud-mono text-[13px] font-bold text-hud-fg tabular-nums truncate">

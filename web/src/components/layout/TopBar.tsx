@@ -55,6 +55,13 @@ function TopBarStatusBadge({
   } else if (!snap) {
     badgeCls = 'status-badge';
     badgeText = t.connecting;
+  } else if (active && active.stepType === 17) {
+    const baseMs = active.firstRetryAtMs || active.createdAtMs || snap.serverTimeMs || nowMs;
+    const sec = Math.max(0, (nowMs - baseMs) / 1000).toFixed(1);
+    const attempt = active.retryAttempt || 1;
+    badgeCls = 'status-badge retry';
+    badgeText = t.badgeApiRetry(attempt, sec);
+    badgeTip = t.badgeApiRetryTip(attempt, active.retryError || active.retrySummary || '');
   } else if (active && active.stepType === 15) {
     const safetyRetry = active.retryInfo?.kind === 'safety_filter' ? active.retryInfo : null;
     if (safetyRetry) {
@@ -207,9 +214,13 @@ export function TopBar({
         ? ''
         : c.kind === 'side_question'
           ? '[SQ] '
-          : c.kind === 'subagent'
-            ? '[Sub] '
-            : '';
+          : c.kind === 'fork'
+            ? '[Fork] '
+            : c.kind === 'promoted'
+              ? '[S→M] '
+              : c.kind === 'subagent'
+                ? '[Sub] '
+                : '';
       const name = c.title ? shortTitleLabel(c.title, c.id) : `${c.id.slice(0, 8)}…`;
       const qTag = c.quotaUsage ? formatSessionQuotaCompact(c.quotaUsage, true) : '';
       const tm = c.updatedMs ? fmtClock(c.updatedMs) : '';

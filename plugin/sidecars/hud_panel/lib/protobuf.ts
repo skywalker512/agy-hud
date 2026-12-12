@@ -26,11 +26,146 @@ export interface UsageSubmsg {
   sessionId: string;
 }
 
+export type RetryErrorCategory =
+  | 'capacity'
+  | 'rate_limit'
+  | 'network'
+  | 'canceled'
+  | 'auth'
+  | 'bad_request'
+  | 'server'
+  | 'other';
+
+export interface RetryAttemptInfo {
+  attempt: number;
+  error: string;
+  summary: string;
+  category: RetryErrorCategory;
+  httpStatus: number | null;
+  retryable: boolean;
+  waitSec: number;
+}
+
+export interface ParsedApiErrorStep {
+  attempt: number | null;
+  isRetryAttempt: boolean;
+  rawError: string;
+  summary: string;
+  category: RetryErrorCategory;
+  httpStatus: number | null;
+}
+
+export function classifyApiError(rawError: string): {
+  summary: string;
+  category: RetryErrorCategory;
+  httpStatus: number | null;
+} {
+  const clean = String(rawError || '')
+    .replace(/^API error\s*\(attempt\s+\d+\)\s*:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const statusMatch = /\b(?:HTTP|code|status)\s*[:=]?\s*(\d{3})\b/i.exec(clean);
+  const httpStatus = statusMatch ? Number(statusMatch[1]) : null;
+
+  if (/context canceled|canceled by user|cancelled|aborted/i.test(clean)) {
+    return {
+      summary: /by user/i.test(clean) ? 'Canceled by user' : 'Request canceled',
+      category: 'canceled',
+      httpStatus,
+    };
+  }
+  if (httpStatus === 503 || /no capacity|overloaded|\bunavailable\b/i.test(clean)) {
+    const code = httpStatus || 503;
+    return {
+      summary: /no capacity/i.test(clean) ? `${code} No capacity` : `${code} Unavailable`,
+      category: 'capacity',
+      httpStatus: code,
+    };
+  }
+  if (httpStatus === 429 || /resource_exhausted|rate limit|too many requests|quota exceeded/i.test(clean)) {
+    const code = httpStatus || 429;
+    return {
+      summary: `${code} Rate limit`,
+      category: 'rate_limit',
+      httpStatus: code,
+    };
+  }
+  if (httpStatus === 403 || httpStatus === 401 || /permission_denied|unauthenticated/i.test(clean)) {
+    const code = httpStatus || (/unauthenticated/i.test(clean) ? 401 : 403);
+    return {
+      summary: code === 401 ? '401 Unauthenticated' : '403 Permission denied',
+      category: 'auth',
+      httpStatus: code,
+    };
+  }
+  if (httpStatus === 400 || /invalid_argument|malformed function call/i.test(clean)) {
+    return {
+      summary: /malformed function call/i.test(clean)
+        ? 'Malformed tool call'
+        : `${httpStatus || 400} Invalid argument`,
+      category: 'bad_request',
+      httpStatus: httpStatus || (/invalid_argument/i.test(clean) ? 400 : null),
+    };
+  }
+  if (
+    (httpStatus !== null && httpStatus >= 500)
+    || /\binternal\b|deadline_exceeded|gateway timeout|bad gateway/i.test(clean)
+  ) {
+    return {
+      summary: httpStatus ? `${httpStatus} Server error` : 'Server error',
+      category: 'server',
+      httpStatus,
+    };
+  }
+  if (
+    /connection reset|unexpected eof|eof|stream reading error|stream was interrupted|broken pipe|tls|dial tcp|i\/o timeout|timed out|request failed|transport error/i.test(clean)
+  ) {
+    if (/connection reset/i.test(clean)) {
+      return { summary: 'Connection reset', category: 'network', httpStatus };
+    }
+    if (/unexpected eof|\beof\b/i.test(clean)) {
+      return { summary: 'Stream EOF', category: 'network', httpStatus };
+    }
+    if (/stream was interrupted/i.test(clean)) {
+      return { summary: 'Stream interrupted', category: 'network', httpStatus };
+    }
+    if (/timeout|timed out/i.test(clean)) {
+      return { summary: 'Network timeout', category: 'network', httpStatus };
+    }
+    return {
+      summary: httpStatus ? `${httpStatus} Transport error` : 'Network error',
+      category: 'network',
+      httpStatus,
+    };
+  }
+  return {
+    summary: clean ? clipText(clean, 48) : 'API error',
+    category: 'other',
+    httpStatus,
+  };
+}
+
 export interface ParentReference {
   parentTrajectoryId: string;
   stepIndex: number | null;
+  parentTrajectoryType: number | null;
   isResetToStart: boolean;
   parentCascadeId: string;
+}
+
+export type ForkOrigin = 'side_question' | 'fork' | 'promoted_side';
+
+export interface ResolvedParentLineage {
+  orderedParentIds: string[];
+  selfRevertSteps: number[];
+  selfRevertCounts: Map<number, number>;
+  forkOrigin: ForkOrigin | null;
+  forkParentCascadeId: string;
+  forkStepIndex: number | null;
+  promotedFromCascadeId: string;
+  promotedStepIndex: number | null;
+  promotedSourceExisted: boolean;
+  ownedCascadeIds: Set<string>;
 }
 
 export function unescapePbtxtString(raw: string): string {
@@ -199,6 +334,7 @@ const PARENT_REF_MAX_VALID_STEP = 1_000_000_000n;
 export function parseParentReference(buf: Uint8Array): ParentReference {
   let parentTrajectoryId = '';
   let stepIndex: number | null = null;
+  let parentTrajectoryType: number | null = null;
   let isResetToStart = false;
   let parentCascadeId = '';
 
@@ -212,6 +348,8 @@ export function parseParentReference(buf: Uint8Array): ParentReference {
       } else {
         isResetToStart = true;
       }
+    } else if (wt === 0 && fn === 3) {
+      parentTrajectoryType = Number(val);
     } else if (wt === 2 && fn === 6) {
       const s = Buffer.from(val).toString('utf8');
       if (UUID_RE.test(s)) parentCascadeId = s;
@@ -221,14 +359,190 @@ export function parseParentReference(buf: Uint8Array): ParentReference {
   return {
     parentTrajectoryId,
     stepIndex,
+    parentTrajectoryType,
     isResetToStart,
     parentCascadeId,
   };
 }
 
+/**
+ * Resolve conversation lineage from SQLite `parent_references` rows (ordered by `idx ASC`).
+ *
+ * Handles:
+ *  - In-conversation self-reverts (`parentCascadeId === ownCascadeId`)
+ *  - Side Questions (`trajectoryType === 22`)
+ *  - Direct Main Forks (`trajectoryType !== 22`, last external ref has `stepIndex >= 0` & `parentTrajectoryType !== 22`)
+ *  - Promoted Side Questions -> Main (`trajectoryType !== 22`, last external ref has `parentTrajectoryType === 22`):
+ *    when the old Side-Q DB was deleted on promotion, its steps are absorbed as owned calls and
+ *    `forkStepIndex` falls back to the surviving parent ref prior to the promoted Side-Q so zero
+ *    calls are lost and zero ancestor calls are double-counted.
+ *  - Legacy/synthetic subagents whose `parent_references` contain only `parentCascadeId` (no `stepIndex`).
+ */
+export function resolveParentLineage(
+  refs: ParentReference[],
+  ownCascadeId: string,
+  trajectoryType: number,
+  doesConvExist?: (id: string) => boolean,
+): ResolvedParentLineage {
+  const selfRevertCounts = new Map<number, number>();
+  const externalRefs: ParentReference[] = [];
+  const ownedCascadeIds = new Set<string>();
+  if (ownCascadeId) ownedCascadeIds.add(ownCascadeId);
+
+  for (const ref of refs) {
+    if (!ref?.parentCascadeId) continue;
+    if (ownCascadeId && ref.parentCascadeId === ownCascadeId) {
+      if (ref.stepIndex !== null && ref.stepIndex >= 0) {
+        selfRevertCounts.set(ref.stepIndex, (selfRevertCounts.get(ref.stepIndex) || 0) + 1);
+      }
+    } else {
+      externalRefs.push(ref);
+    }
+  }
+
+  const selfRevertSteps = [...selfRevertCounts.keys()].sort((a, b) => a - b);
+  if (!externalRefs.length) {
+    return {
+      orderedParentIds: [],
+      selfRevertSteps,
+      selfRevertCounts,
+      forkOrigin: null,
+      forkParentCascadeId: '',
+      forkStepIndex: null,
+      promotedFromCascadeId: '',
+      promotedStepIndex: null,
+      promotedSourceExisted: false,
+      ownedCascadeIds,
+    };
+  }
+
+  // Most-recent external parent first so graph linkage binds to direct parent rather than root ancestor
+  const orderedParentIds: string[] = [];
+  const seenParents = new Set<string>();
+  for (let i = externalRefs.length - 1; i >= 0; i--) {
+    const pid = externalRefs[i].parentCascadeId;
+    if (pid && !seenParents.has(pid)) {
+      seenParents.add(pid);
+      orderedParentIds.push(pid);
+    }
+  }
+
+  let lastForkIdx = -1;
+  for (let i = externalRefs.length - 1; i >= 0; i--) {
+    if (externalRefs[i].stepIndex !== null && externalRefs[i].stepIndex! >= 0) {
+      lastForkIdx = i;
+      break;
+    }
+  }
+
+  if (lastForkIdx < 0) {
+    return {
+      orderedParentIds,
+      selfRevertSteps,
+      selfRevertCounts,
+      forkOrigin: null,
+      forkParentCascadeId: '',
+      forkStepIndex: null,
+      promotedFromCascadeId: '',
+      promotedStepIndex: null,
+      promotedSourceExisted: false,
+      ownedCascadeIds,
+    };
+  }
+
+  const lastFork = externalRefs[lastForkIdx];
+  if (trajectoryType === 22) {
+    return {
+      orderedParentIds,
+      selfRevertSteps,
+      selfRevertCounts,
+      forkOrigin: 'side_question',
+      forkParentCascadeId: lastFork.parentCascadeId,
+      forkStepIndex: lastFork.stepIndex,
+      promotedFromCascadeId: '',
+      promotedStepIndex: null,
+      promotedSourceExisted: false,
+      ownedCascadeIds,
+    };
+  }
+
+  if (lastFork.parentTrajectoryType === 22) {
+    const promotedFromCascadeId = lastFork.parentCascadeId;
+    const promotedStepIndex = lastFork.stepIndex;
+    const promotedExists = doesConvExist ? Boolean(doesConvExist(promotedFromCascadeId)) : false;
+
+    if (promotedExists) {
+      return {
+        orderedParentIds,
+        selfRevertSteps,
+        selfRevertCounts,
+        forkOrigin: 'promoted_side',
+        forkParentCascadeId: promotedFromCascadeId,
+        forkStepIndex: promotedStepIndex,
+        promotedFromCascadeId,
+        promotedStepIndex,
+        promotedSourceExisted: true,
+        ownedCascadeIds,
+      };
+    }
+
+    // Old Side-Q DB was deleted on promotion: absorb trailing absent Side-Q ref(s) into ownedCascadeIds
+    // and anchor forkStepIndex to the immediate ancestor before the promoted Side-Q.
+    let baseRef: ParentReference | null = null;
+    for (let i = lastForkIdx; i >= 0; i--) {
+      const r = externalRefs[i];
+      if (r.parentTrajectoryType === 22 && !(doesConvExist && doesConvExist(r.parentCascadeId))) {
+        ownedCascadeIds.add(r.parentCascadeId);
+        continue;
+      }
+      if (r.stepIndex !== null && r.stepIndex >= 0) {
+        baseRef = r;
+        break;
+      }
+    }
+
+    const forkParentCascadeId = baseRef?.parentCascadeId || promotedFromCascadeId;
+    const forkStepIndex = baseRef ? baseRef.stepIndex : null;
+    if (baseRef?.parentCascadeId && orderedParentIds[0] !== baseRef.parentCascadeId) {
+      const idx = orderedParentIds.indexOf(baseRef.parentCascadeId);
+      if (idx > 0) orderedParentIds.splice(idx, 1);
+      orderedParentIds.unshift(baseRef.parentCascadeId);
+    }
+
+    return {
+      orderedParentIds,
+      selfRevertSteps,
+      selfRevertCounts,
+      forkOrigin: 'promoted_side',
+      forkParentCascadeId,
+      forkStepIndex,
+      promotedFromCascadeId,
+      promotedStepIndex,
+      promotedSourceExisted: false,
+      ownedCascadeIds,
+    };
+  }
+
+  return {
+    orderedParentIds,
+    selfRevertSteps,
+    selfRevertCounts,
+    forkOrigin: 'fork',
+    forkParentCascadeId: lastFork.parentCascadeId,
+    forkStepIndex: lastFork.stepIndex,
+    promotedFromCascadeId: '',
+    promotedStepIndex: null,
+    promotedSourceExisted: false,
+    ownedCascadeIds,
+  };
+}
+
 export function parseGenRow(idx: number, raw: Uint8Array) {
-  const f1 = iterFields(raw).find((f): f is [number, 2, Uint8Array] => f[0] === 1 && f[1] === 2);
+  const topFields = iterFields(raw);
+  const f1 = topFields.find((f): f is [number, 2, Uint8Array] => f[0] === 1 && f[1] === 2);
   if (!f1) return null;
+  const f5Top = topFields.find((f): f is [number, 2, Uint8Array] => f[0] === 5 && f[1] === 2);
+  const topError = f5Top ? Buffer.from(f5Top[2]).toString('utf8').replace(/\s+/g, ' ').trim() : '';
 
   let modelEnum: number | null = null;
   let modelId = '';
@@ -246,6 +560,9 @@ export function parseGenRow(idx: number, raw: Uint8Array) {
   let parentCascadeId = '';
   let rootCascadeId = '';
   let subagentType = '';
+  const retryAttempts: RetryAttemptInfo[] = [];
+  let attemptSeq = 0;
+  let hasSuccessfulAttempt = false;
 
   for (const [fn, wt, val] of iterFields(f1[2])) {
     if (wt === 0 && fn === 3) {
@@ -269,8 +586,40 @@ export function parseGenRow(idx: number, raw: Uint8Array) {
         }
       }
     } else if (fn === 17) {
-      const f2 = iterFields(val).find((f): f is [number, 2, Uint8Array] => f[0] === 2 && f[1] === 2);
-      if (f2) legacyUsage = parseUsageSubmsg(f2[2]);
+      attemptSeq += 1;
+      let attUsage: UsageSubmsg | null = null;
+      let attErr = '';
+      let attTraceId = '';
+      let attOutcome: number | null = null;
+      let attWaitSec = 0;
+      for (const [af, aw, av] of iterFields(val)) {
+        if (aw === 2 && af === 2) attUsage = parseUsageSubmsg(av);
+        else if (aw === 2 && af === 3) attErr = Buffer.from(av).toString('utf8').replace(/\s+/g, ' ').trim();
+        else if (aw === 2 && af === 4) attTraceId = Buffer.from(av).toString('utf8').trim();
+        else if (aw === 0 && af === 5) attOutcome = Number(av);
+        else if (aw === 2 && af === 7) attWaitSec = readDurationSec(av);
+      }
+      if (attUsage && (attUsage.cachedInput || attUsage.newInput || attUsage.outputTokens)) {
+        legacyUsage = attUsage;
+        hasSuccessfulAttempt = true;
+      } else if (attUsage && !legacyUsage) {
+        legacyUsage = attUsage;
+      }
+      if (attTraceId && !attErr) {
+        hasSuccessfulAttempt = true;
+      }
+      if (attErr) {
+        const cls = classifyApiError(attErr);
+        retryAttempts.push({
+          attempt: attemptSeq,
+          error: clipText(attErr, 280),
+          summary: cls.summary,
+          category: cls.category,
+          httpStatus: cls.httpStatus,
+          retryable: attOutcome === 1 || attWaitSec > 0,
+          waitSec: attWaitSec > 0 ? Number(attWaitSec.toFixed(3)) : 0,
+        });
+      }
     } else if (fn === 20) {
       let k = '';
       let v = '';
@@ -316,6 +665,32 @@ export function parseGenRow(idx: number, raw: Uint8Array) {
   // Flag single-packet or short (<1s) buffered burst flushes (>800 tok/s, e.g. Opus 9s TTFT + 0.76s flush)
   const isBuffered = genSec < 0.5 || (genSec < 1.0 && genTps > 800);
 
+  const hasUsageTokens = totalPromptTokens > 0 || outputTokens > 0;
+  if (!hasUsageTokens && !hasSuccessfulAttempt && topError && retryAttempts.length === 0) {
+    const cls = classifyApiError(topError);
+    retryAttempts.push({
+      attempt: 1,
+      error: clipText(topError, 280),
+      summary: cls.summary,
+      category: cls.category,
+      httpStatus: cls.httpStatus,
+      retryable: false,
+      waitSec: 0,
+    });
+  }
+  const callFailed = !hasUsageTokens && !hasSuccessfulAttempt && (retryAttempts.length > 0 || Boolean(topError));
+  const lastRetryAttempt = retryAttempts.length > 0 ? retryAttempts[retryAttempts.length - 1] : null;
+  const callCanceled = Boolean(
+    callFailed && (lastRetryAttempt?.category === 'canceled' || /context canceled|canceled by user/i.test(topError)),
+  );
+  const retryCount = callFailed
+    ? retryAttempts.filter((a) => a.retryable).length
+    : retryAttempts.length;
+  const retryWaitSec = retryAttempts.reduce((acc, a) => acc + (a.waitSec > 0 ? a.waitSec : 0), 0);
+  const retryErrorSummary = lastRetryAttempt?.summary || '';
+  const retryErrorCategory = lastRetryAttempt?.category || null;
+  const retryHttpStatus = lastRetryAttempt?.httpStatus ?? null;
+
   return {
     idx,
     lastStepIndex,
@@ -346,6 +721,14 @@ export function parseGenRow(idx: number, raw: Uint8Array) {
     totalContext,
     contextLimit: limit,
     contextPct: limit > 0 ? Math.min(100, (totalContext / limit) * 100) : 0,
+    ...(retryCount > 0 ? { retryCount } : {}),
+    ...(retryWaitSec > 0 ? { retryWaitSec: Number(retryWaitSec.toFixed(3)) } : {}),
+    ...(retryErrorSummary ? { retryErrorSummary } : {}),
+    ...(retryErrorCategory ? { retryErrorCategory } : {}),
+    ...(retryHttpStatus !== null ? { retryHttpStatus } : {}),
+    ...(callFailed ? { callFailed: true } : {}),
+    ...(callCanceled ? { callCanceled: true } : {}),
+    ...(retryAttempts.length > 0 ? { retryAttempts } : {}),
   };
 }
 
@@ -788,4 +1171,33 @@ export function parseCompactPayload(payloadBuf: Uint8Array | null | undefined): 
   const f5 = iterFields(f30[2]).find((f): f is [number, 2, Uint8Array] => f[0] === 5 && f[1] === 2);
   if (!f5) return '';
   return clipText(Buffer.from(f5[2]).toString('utf8'), DETAIL_COMPACT_MAX);
+}
+
+export function parseApiErrorStepPayload(payloadBuf: Uint8Array | null | undefined): ParsedApiErrorStep | null {
+  if (!payloadBuf) return null;
+  const f24 = iterFields(payloadBuf).find((f): f is [number, 2, Uint8Array] => f[0] === 24 && f[1] === 2);
+  if (!f24) return null;
+  let message = '';
+  for (const [, wt, val] of iterFields(f24[2])) {
+    if (wt !== 2) continue;
+    for (const [ifn, iwt, ival] of iterFields(val)) {
+      if (iwt === 2 && (ifn === 2 || ifn === 1)) {
+        const str = Buffer.from(ival).toString('utf8').replace(/\s+/g, ' ').trim();
+        if (str.length > message.length) message = str;
+      }
+    }
+  }
+  if (!message) return null;
+  const m = /^API error\s*\(attempt\s+(\d+)\)\s*:\s*/i.exec(message);
+  const attempt = m ? Number(m[1]) : null;
+  const isRetryAttempt = Boolean(m && attempt !== null && Number.isFinite(attempt) && attempt >= 1);
+  const cls = classifyApiError(message);
+  return {
+    attempt,
+    isRetryAttempt,
+    rawError: clipText(message, 280),
+    summary: cls.summary,
+    category: cls.category,
+    httpStatus: cls.httpStatus,
+  };
 }

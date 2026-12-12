@@ -5,7 +5,7 @@
  * Quota budget estimation & decoration live in ./quota-budget.mjs and are re-exported
  * below for backwards compatibility.
  */
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ACTIVE_STEP_STATUSES,
@@ -13,6 +13,7 @@ import {
   KNOWN_MODEL_ENUMS,
   localDayKey,
   parseIsoMs,
+  statSafe,
   SYNC_GRAPH_WARM_LIMIT,
   TERMINAL_STEP_STATUSES,
   UUID_RE,
@@ -34,8 +35,9 @@ import {
   parseParentReference,
   parseStepMetadata,
   parseUserPromptPayload,
+  resolveParentLineage,
 } from './protobuf.ts';
-import type { UsageSubmsg } from './protobuf.ts';
+import type { ForkOrigin, ParentReference, UsageSubmsg } from './protobuf.ts';
 import { loadSwarmIndex } from './swarm.ts';
 
 export {
@@ -87,7 +89,7 @@ export function cleanFallbackPromptTitle(raw: string, maxLen = 96): string {
   return '';
 }
 
-export function summarizeConversationDb(conv) {
+export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
   const anno = conv.annoPath ? parseAnnotationPbtxt(conv.annoPath) : { title: '', sideQuestionIds: [], sideQuestionTitles: {} };
   const parentIds = new Set<string>();
   const fallbackParentIds = new Set<string>();
@@ -119,7 +121,12 @@ export function summarizeConversationDb(conv) {
   const sideColdStarts: SideColdStartSample[] = [];
   const revertCacheEvents: RevertCacheSample[] = [];
   let inheritedCalls = 0;
+  let forkOrigin: ForkOrigin | null = null;
   let forkStepIndex: number | null = null;
+  let promotedFromCascadeId = '';
+  let promotedStepIndex: number | null = null;
+  let promotedSourceExisted = false;
+  let ownedCascadeIds = new Set<string>(conv.id ? [conv.id] : []);
   let firstOwnCacheHitPct: number | null = null;
   let sideColdCostUSD = 0;
   const selfRevertStepSet = new Set<number>();
@@ -147,22 +154,25 @@ export function summarizeConversationDb(conv) {
 
     try {
       const prRows: any[] = db.prepare('SELECT data FROM parent_references ORDER BY idx ASC').all();
-      let lastExternalForkStep: number | null = null;
+      const parsedRefs: ParentReference[] = [];
       for (const pr of prRows) {
         if (!pr?.data) continue;
-        const ref = parseParentReference(pr.data);
-        if (ref.parentCascadeId && ref.parentCascadeId !== conv.id) {
-          parentIds.add(ref.parentCascadeId);
-          if (ref.stepIndex !== null && ref.stepIndex >= 0) {
-            lastExternalForkStep = ref.stepIndex;
-          }
-        } else if (ref.parentCascadeId && ref.parentCascadeId === conv.id && ref.stepIndex !== null && ref.stepIndex >= 0) {
-          selfRevertStepSet.add(ref.stepIndex);
-        }
+        parsedRefs.push(parseParentReference(pr.data));
       }
-      if (trajectoryType === 22 && lastExternalForkStep !== null) {
-        forkStepIndex = lastExternalForkStep;
-      }
+      const dbDir = conv.dbPath ? dirname(conv.dbPath) : '';
+      const doesConvExist = (id: string) => {
+        if (existingConvIds) return existingConvIds.has(id);
+        return dbDir ? statSafe(join(dbDir, `${id}.db`)).size > 0 : false;
+      };
+      const lineage = resolveParentLineage(parsedRefs, conv.id, trajectoryType, doesConvExist);
+      for (const pid of lineage.orderedParentIds) parentIds.add(pid);
+      for (const rs of lineage.selfRevertSteps) selfRevertStepSet.add(rs);
+      forkOrigin = lineage.forkOrigin;
+      forkStepIndex = lineage.forkStepIndex;
+      promotedFromCascadeId = lineage.promotedFromCascadeId;
+      promotedStepIndex = lineage.promotedStepIndex;
+      promotedSourceExisted = lineage.promotedSourceExisted;
+      ownedCascadeIds = lineage.ownedCascadeIds;
     } catch (err) {
       if (!isMissingSchemaError(err)) dbReadFailed = true;
     }
@@ -447,7 +457,7 @@ export function summarizeConversationDb(conv) {
 
         const isInherited = forkStepIndex !== null && (
           (stepIdx !== null && stepIdx <= forkStepIndex)
-          || Boolean(parsed.cascadeId && parsed.cascadeId !== conv.id)
+          || Boolean(parsed.cascadeId && !ownedCascadeIds.has(parsed.cascadeId))
         );
 
         if (isInherited) {
@@ -662,7 +672,11 @@ export function summarizeConversationDb(conv) {
     subagentType,
     calls,
     inheritedCalls,
+    forkOrigin,
     forkStepIndex,
+    promotedFromCascadeId,
+    promotedStepIndex,
+    promotedSourceExisted,
     ownCacheHitPct,
     firstOwnCacheHitPct,
     sideColdCostUSD: Number(sideColdCostUSD.toFixed(5)),
@@ -733,6 +747,7 @@ export function getConversationGraph(
   const summaries: any[] = [];
   const byId = new Map<string, any>();
   const convById = new Map<string, any>(conversations.map((c) => [c.id, c]));
+  const existingConvIds = new Set<string>(convById.keys());
 
   // Prune deleted conversations from in-memory caches so long-running processes stay bounded.
   if (convSummaryCache.size > conversations.length + 32) {
@@ -752,17 +767,24 @@ export function getConversationGraph(
     const entry = failedConvBackoff.get(id);
     return Boolean(entry && entry.key === cacheKey && nowMs < entry.retryAfterMs);
   };
+  const isSummaryFresh = (existing: any, cacheKey: string): boolean => {
+    if (!existing || existing.key !== cacheKey) return false;
+    if (existing.promotedFromCascadeId && Boolean(existing.promotedSourceExisted) !== existingConvIds.has(existing.promotedFromCascadeId)) {
+      return false;
+    }
+    return true;
+  };
 
   const ensureSynced = (conv) => {
     const cacheKey = `${conv.key}|${conv.annoKey}`;
     const existing = convSummaryCache.get(conv.id);
-    if (existing && existing.key === cacheKey) return existing;
+    if (isSummaryFresh(existing, cacheKey)) return existing;
     if (isBackingOff(conv.id, cacheKey)) {
       const backoffEntry = failedConvBackoff.get(conv.id);
       if (existing) return existing;
       if (backoffEntry?.stub) return backoffEntry.stub;
     }
-    const sum = summarizeConversationDb(conv);
+    const sum = summarizeConversationDb(conv, existingConvIds);
     pendingBgSummaries.delete(conv.id);
     if (!sum.readFailed) {
       convSummaryCache.set(conv.id, sum);
@@ -777,7 +799,7 @@ export function getConversationGraph(
     const conv = conversations[i];
     const cacheKey = `${conv.key}|${conv.annoKey}`;
     const cached = convSummaryCache.get(conv.id);
-    if (cached && cached.key === cacheKey) {
+    if (isSummaryFresh(cached, cacheKey)) {
       summaries.push(cached);
       byId.set(conv.id, cached);
       continue;
@@ -876,9 +898,16 @@ export function getConversationGraph(
     if (!parentLinks.has(s.id) && s.parentIds.length) {
       const validParent = s.parentIds.find((pid) => byId.has(pid) && pid !== s.id);
       if (validParent) {
+        const kind = s.trajectoryType === 22
+          ? 'side_question'
+          : s.forkOrigin === 'promoted_side'
+            ? 'promoted'
+            : s.forkOrigin === 'fork'
+              ? 'fork'
+              : 'subagent';
         parentLinks.set(s.id, {
           parentId: validParent,
-          kind: s.trajectoryType === 22 ? 'side_question' : 'subagent',
+          kind,
         });
       }
     }
@@ -1028,7 +1057,15 @@ export function pickTargetConversation({
   const metas = conversations.map((c) => {
     const sum = graph?.byId?.get(c.id);
     const link = graph?.parentLinks?.get(c.id);
-    const kind = link ? link.kind : (sum?.trajectoryType === 22 ? 'side_question' : 'main');
+    const kind = link
+      ? link.kind
+      : (sum?.trajectoryType === 22
+          ? 'side_question'
+          : sum?.forkOrigin === 'promoted_side'
+            ? 'promoted'
+            : sum?.forkOrigin === 'fork'
+              ? 'fork'
+              : 'main');
     const lsSum = lsSummaries?.[c.id];
     const isActive = isCascadeStatusActive(lsSum?.status);
     const effectiveMs = conversationEffectiveMs(c, graph, lsSummaries, nowMs);
@@ -1038,7 +1075,7 @@ export function pickTargetConversation({
   const nonSubagent = metas.filter((m) => m.kind !== 'subagent');
   const basePool = nonSubagent.length ? nonSubagent : metas;
 
-  const mainPool = basePool.filter((m) => m.kind === 'main');
+  const mainPool = basePool.filter((m) => m.kind === 'main' || m.kind === 'fork' || m.kind === 'promoted');
   const activeSq = basePool.filter((m) => m.kind === 'side_question' && m.isActive);
   const anyMainActive = mainPool.some((m) => m.isActive);
 

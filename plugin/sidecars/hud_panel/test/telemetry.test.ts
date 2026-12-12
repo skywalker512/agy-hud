@@ -9,10 +9,12 @@ import {
   parseErrorStepPayload,
 } from '../lib/protobuf.ts';
 import {
+  classifyApiError,
   clipLiveStreamText,
   extractLiveStepFromTrajectory,
   isLoopbackHost,
   iterFields,
+  parseApiErrorStepPayload,
   parseContextBreakdown,
   parseGenRow,
   parsePlannerPayload,
@@ -23,6 +25,7 @@ import {
 } from '../server.ts';
 import {
   bField,
+  buildApiErrorStepPayload,
   buildContextTreeBlob,
   buildGenMetadataBlob,
   buildPlannerStepPayload,
@@ -786,6 +789,118 @@ test('parsePlannerPayload, parseErrorStepPayload, and readTelemetry detect conte
   }
 });
 
+test('classifyApiError, parseGenRow, parseApiErrorStepPayload, and readTelemetry capture retries, backoff wait, and trailing live retry state', () => {
+  assert.deepEqual(
+    classifyApiError('API error (attempt 3): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high'),
+    { summary: '503 No capacity', category: 'capacity', httpStatus: 503 },
+  );
+  assert.deepEqual(
+    classifyApiError('RESOURCE_EXHAUSTED (code 429): Resource exhausted.'),
+    { summary: '429 Rate limit', category: 'rate_limit', httpStatus: 429 },
+  );
+  assert.deepEqual(
+    classifyApiError('stream reading error: read tcp 192.168.1.2:443: connection reset by peer'),
+    { summary: 'Connection reset', category: 'network', httpStatus: null },
+  );
+  assert.deepEqual(
+    classifyApiError('request failed: Post "https://daily-cloudcode-pa.googleapis.com": context canceled by user'),
+    { summary: 'Canceled by user', category: 'canceled', httpStatus: null },
+  );
+
+  // parseGenRow with 3 retry attempts + final successful attempt
+  const retriedBlob = buildGenMetadataBlob({
+    modelEnum: 1532,
+    modelId: 'gemini-4-neon',
+    modelDisplay: 'Gemini 4 Neon (High)',
+    cached: 25_000,
+    newIn: 4_000,
+    output: 460,
+    thinking: 170,
+    candidate: 290,
+    ttftSec: 11.5,
+    genSec: 1.8,
+    retryAttempts: [
+      { error: 'transport error (Unavailable, HTTP 503): No capacity available', outcome: 1, waitSec: 4.0 },
+      { error: 'transport error (Unavailable, HTTP 503): No capacity available', outcome: 1, waitSec: 6.894 },
+      { error: 'transport error (Unavailable, HTTP 503): No capacity available', outcome: 1, waitSec: 12.384 },
+      { traceId: 'd6c2215600c0e5a0', includeUsage: true },
+    ],
+  });
+  const retried = parseGenRow(0, retriedBlob);
+  assert.ok(retried);
+  assert.equal(retried.retryCount, 3);
+  assert.ok(Math.abs((retried.retryWaitSec || 0) - 23.278) < 0.01);
+  assert.equal(retried.retryErrorSummary, '503 No capacity');
+  assert.equal(retried.retryErrorCategory, 'capacity');
+  assert.equal(retried.retryHttpStatus, 503);
+  assert.equal(retried.callFailed, undefined);
+  assert.equal(retried.retryAttempts?.length, 3);
+  assert.equal(retried.ttftSec, 11.5); // Model TTFT remains pure
+
+  // parseGenRow with terminal user-canceled zero-output failure
+  const canceledBlob = buildGenMetadataBlob({
+    cached: 0,
+    newIn: 0,
+    output: 0,
+    thinking: 0,
+    candidate: 0,
+    ttftSec: 0,
+    genSec: 0,
+    retryAttempts: [
+      { error: 'request failed: Post "https://daily-cloudcode-pa.googleapis.com": context canceled by user', outcome: 3 },
+    ],
+    topError: 'request failed: context canceled by user',
+  });
+  const canceled = parseGenRow(1, canceledBlob);
+  assert.ok(canceled);
+  assert.equal(canceled.callFailed, true);
+  assert.equal(canceled.callCanceled, true);
+  assert.equal(canceled.retryCount, undefined);
+
+  // parseApiErrorStepPayload + readTelemetry trailingRetry + summary rollups
+  const errPayload1 = buildApiErrorStepPayload(
+    'API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high',
+  );
+  const errPayload2 = buildApiErrorStepPayload(
+    'API error (attempt 2): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high',
+  );
+  const parsedStepErr = parseApiErrorStepPayload(errPayload2);
+  assert.ok(parsedStepErr);
+  assert.equal(parsedStepErr.attempt, 2);
+  assert.equal(parsedStepErr.isRetryAttempt, true);
+  assert.equal(parsedStepErr.summary, '503 No capacity');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-retry-'));
+  try {
+    const dbPath = join(dir, 'aa11bb22-cc33-44dd-88ee-ff0011223344.db');
+    const db = createSchema(dbPath);
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(0, retriedBlob);
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(1, canceledBlob);
+    const insStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)');
+    insStep.run(0, 14, 3, buildStepMetadata({ createdSec: 1000 }), bField(19, bField(2, 'Hello')));
+    insStep.run(1, 15, 3, buildStepMetadata({ createdSec: 1025, streamStartSec: 1036.5, completedSec: 1038.3, endSec: 1038.3, gmIdx: 0 }), buildPlannerStepPayload({ reply: 'Done' }));
+    // Trailing active retry loop on step 2 & 3 (no step_type=15 yet)
+    insStep.run(2, 17, 3, buildStepMetadata({ createdSec: 1050, modelEnum: 1532 }), errPayload1);
+    insStep.run(3, 17, 3, buildStepMetadata({ createdSec: 1055, modelEnum: 1532 }), errPayload2);
+    db.close();
+
+    const tel = readTelemetry(dbPath);
+    assert.equal(tel.summary.retryCallCount, 1);
+    assert.equal(tel.summary.totalRetries, 3);
+    assert.ok(Math.abs(tel.summary.totalRetryWaitSec - 23.278) < 0.01);
+    assert.equal(tel.summary.canceledCallCount, 1);
+    assert.equal(tel.summary.failedCallCount, 0);
+    assert.ok(tel.trailingRetry);
+    assert.equal(tel.trailingRetry.attemptCount, 2);
+    assert.equal(tel.trailingRetry.httpStatus, 503);
+    assert.equal(tel.trailingRetry.summary, '503 No capacity');
+    assert.equal(tel.trailingRetry.firstAttemptAtMs, 1_050_000);
+    assert.equal(tel.trailingRetry.lastAttemptAtMs, 1_055_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('extractLiveStepFromTrajectory attaches safety retryInfo for active retries and inter-retry gaps', () => {
   const errMsgStep = (rem: number, at: string) => ({
     type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
@@ -846,4 +961,80 @@ test('extractLiveStepFromTrajectory attaches safety retryInfo for active retries
   assert.ok(gapRes.liveStep?.retryInfo);
   assert.equal(gapRes.liveStep.retryInfo.blockedCount, 2);
   assert.equal(gapRes.liveStep.retryInfo.retriesRemaining, 2);
+});
+
+test('extractLiveStepFromTrajectory detects live stepType=17 retrying loop and attaches prior retries to active planner', () => {
+  const nowMs = Date.parse('2026-12-04T00:22:00.000Z');
+  const retryRes = extractLiveStepFromTrajectory({
+    stepCount: 10,
+    runStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastModifiedTime: '2026-12-04T00:21:55.000Z',
+    nowMs,
+    offset: 7,
+    steps: [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-04T00:20:00.000Z', generatorModel: 'MODEL_PLACEHOLDER_M532' },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-04T00:21:16.000Z' },
+        errorMessage: {
+          error: {
+            userErrorMessage: 'API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available',
+          },
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-04T00:21:22.000Z' },
+        errorMessage: {
+          error: {
+            userErrorMessage: 'API error (attempt 2): transport error (Unavailable, HTTP 503): No capacity available',
+          },
+        },
+      },
+    ],
+  });
+  assert.equal(retryRes.available, true);
+  assert.ok(retryRes.liveStep);
+  assert.equal(retryRes.liveStep.stepType, 17);
+  assert.equal(retryRes.liveStep.statusName, 'RETRYING');
+  assert.equal(retryRes.liveStep.retryAttempt, 2);
+  assert.equal(retryRes.liveStep.retryHttpStatus, 503);
+  assert.equal(retryRes.liveStep.retryCategory, 'capacity');
+  assert.equal(retryRes.liveStep.modelId, 'gemini-4-neon');
+
+  // Once planner starts generating after retries, prior retry metadata stays attached
+  const streamAfterRetry = extractLiveStepFromTrajectory({
+    stepCount: 11,
+    runStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastModifiedTime: '2026-12-04T00:21:30.000Z',
+    nowMs,
+    offset: 8,
+    steps: [
+      {
+        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-12-04T00:21:22.000Z' },
+        errorMessage: {
+          error: {
+            userErrorMessage: 'API error (attempt 2): transport error (Unavailable, HTTP 503): No capacity available',
+          },
+        },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_RUNNING',
+        metadata: { createdAt: '2026-12-04T00:21:30.000Z', generatorModel: 'MODEL_PLACEHOLDER_M532' },
+        plannerResponse: {},
+      },
+    ],
+  });
+  assert.equal(streamAfterRetry.liveStep?.stepType, 15);
+  assert.equal(streamAfterRetry.liveStep?.retryAttempt, 2);
+  assert.equal(streamAfterRetry.liveStep?.retryHttpStatus, 503);
 });
