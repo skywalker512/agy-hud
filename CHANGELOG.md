@@ -2,6 +2,27 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.7.0 — Media Payload Bloat & Child Alert Diagnostics, True Quota Reset Filtering & Instant Pane Responsiveness
+
+### Added
+
+- **Media Payload Bloat & Timeout Diagnostics (`lib/media-payload.ts`, `lib/advisories.ts`, `lib/pulse/local-baselines.ts`, `lib/telemetry.ts`, `lib/protobuf.ts`, `lib/statusline/*`, `test/media-bloat.test.ts`)**:
+  - Scans `<appDataDir>/brain/<convId>/.system_generated/logs/media/` (respecting post-compaction step cutoffs) to track cumulative active media attachments (videos, images, audio) that are re-sent on every LLM turn and cause TTFT cliffs or 5-minute `stream idle timeout` failures even at >90% prompt cache hit rates.
+  - Adds a `heavy_media` TTFT attribution verdict, `media_bloat` and trailing `step_type=17` timeout Flight Advisories, and CLI `--inspect` diagnostics with actionable copy/jump hints.
+- **Parent-Child Health Alert Bubbling & Subagent Background Tool Tracking (`lib/graph.ts`, `lib/graph/session-info.ts`, `ModelBar.tsx`, `FlightAdvisorBar.tsx`, `LiveTab.tsx`, `SubagentsCard.tsx`)**:
+  - Surfaces child health alerts (`media_timeout`, `media_bloat`, `api_timeout`, `api_retry`) directly into parent conversations via a `child_alert` Flight Advisory (with one-click `switch_conversation` jump), alerted `ModelBar` child/swarm pills, and per-row badges/sorting in `SubagentsCard`.
+  - Detects subagents executing long-running background tools (`run_command`, `schedule`) even while Language Server reports `CASCADE_RUN_STATUS_IDLE`, and resolves `subagentSpec.role` display titles from `trajectory_metadata_blob` and LS summaries.
+
+### Fixed & Improved
+
+- **True Quota Reset Filtering & Pre-Hold Rollback Reconciliation (`lib/quota-fitter.ts`, `test/quota-budget.test.ts`)**:
+  - Adds `isTrueQuotaReset` (requiring meaningful quota reclaim >= 70% back toward 0%) to distinguish genuine mid-window/early resets from small server pre-hold releases or settlement rollbacks, netting rollback deltas out of `dailyBurn` without fabricating reset events and pruning legacy spurious resets on load.
+- **Startup Latency, Progressive Warming & Instant Pane Responsiveness (`server.ts`, `lib/graph.ts`, `lib/context-tax.ts`, `lib/swarm.ts`, `lib/ls-client.ts`, `useHudStore.ts`)**:
+  - Overlaps independent LS RPCs with local SQLite graph building, pre-warms caches on startup, adds immutable `?v=` static asset caching, negative Swarm directory TTL caching, and time-sliced progressive background warming for conversation summaries and Context Tax scans.
+  - Adds bounded `sessionStorage` snapshot hydration for instant pane first-paint and 180ms host conversation switch watching.
+
+---
+
 ## v1.6.0 — Forked & Promoted Side-Q Lineage, API Retry Telemetry & Tier-Aware Quota Priors
 
 ### Added
