@@ -2,6 +2,17 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.9.1 — Fix Auto-Update Toggle Persistence
+
+### Fixed
+
+- **Auto-Update Preference Path Resolution (`lib/updater.ts`, `test/updater.test.ts`)**:
+  - Fixes a path mismatch where `setAutoUpdateEnabled({ appDataDir })` wrote to `update-prefs.json` while `checkForUpdates({ appDataDir })` looked up `update-cache.json.prefs.json`, causing the UI toggle to snap back to enabled after clicking.
+- **Explicit ON/OFF Toggle Feedback (`AccountTab.tsx`, `useHudStore.ts`)**:
+  - Adds optimistic toggle state updates and explicit `Auto ON / OFF` (`自动更新 开 / 关`) labels so state changes are immediately clear.
+
+---
+
 ## v1.9.0 — Silent Background Auto-Update
 
 ### Added
