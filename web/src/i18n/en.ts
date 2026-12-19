@@ -500,6 +500,14 @@ export const en: Translations = {
   updateApplyFailed: (msg) => `Update failed: ${msg}`,
   updateCliFallback: 'Manual CLI:',
   updateLastChecked: (tm) => `Checked ${tm}`,
+  updateAutoLabel: 'Auto',
+  updateAutoOnTip:
+    'Silent auto-update is ON — checks on startup & hourly (6h cache), downloads verified releases in the background, and hot-reloads automatically.',
+  updateAutoOffTip: 'Silent auto-update is OFF — click to enable automatic background updates.',
+  updateAutoEnvLockedTip: 'Auto-update is controlled by the AGY_HUD_AUTO_UPDATE environment variable.',
+  updateAutoUpdatedMsg: (from, to) => `Auto-updated silently: v${from} → v${to}`,
+  updateAutoUpdatingMsg: (next) => `Auto-updating to v${next} in background…`,
+  updateAutoFailedNote: (ver, msg) => `Auto-update to v${ver} failed (paused 6h): ${msg}`,
 
   // HeroSpeedCards & LiveTab Model Mix
   heroDeltaTip: (deltaPct, avgTps) => `${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(0)}% vs session avg (${avgTps} tok/s)`,

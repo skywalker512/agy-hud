@@ -415,6 +415,10 @@ export interface UpdateStatusResponse {
   cached: boolean;
   updating: boolean;
   error?: string | null;
+  autoUpdateEnabled?: boolean;
+  autoUpdateLockedByEnv?: boolean;
+  lastAutoUpdated?: { fromVersion: string; toVersion: string; atMs: number } | null;
+  lastAutoError?: { version: string; error: string; atMs: number } | null;
 }
 
 export interface UpdateApplyResponse {

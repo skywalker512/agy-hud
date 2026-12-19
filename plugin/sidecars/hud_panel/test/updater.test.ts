@@ -20,11 +20,14 @@ import {
   compareSemver,
   extractTarGzSafely,
   extractZipSafely,
+  getAutoUpdatePrefs,
   inspectInstallState,
   isAllowedApiUrl,
   isAllowedDownloadUrl,
+  maybeRunSilentAutoUpdate,
   parseSemver,
   resetUpdaterStateForTests,
+  setAutoUpdateEnabled,
   swapDirectoryAtomically,
   validatePluginPayload,
 } from '../lib/updater.ts';
@@ -743,6 +746,193 @@ test('swapDirectoryAtomically falls back to backed-up in-place sync on EPERM dir
     assert.equal(existsSync(join(targetDir, 'obsolete-dir')), false);
     assert.equal(validatePluginPayload(targetDir).valid, true);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Silent Auto-Update: prefs persistence, env override, cooldown & silent swap
+// ---------------------------------------------------------------------------
+
+test('getAutoUpdatePrefs / setAutoUpdateEnabled persist cleanly and honor AGY_HUD_AUTO_UPDATE env override', async () => {
+  resetUpdaterStateForTests();
+  const root = mkdtempSync(join(tmpdir(), 'agy-hud-autoupdate-prefs-'));
+  const prevEnv = process.env.AGY_HUD_AUTO_UPDATE;
+  delete process.env.AGY_HUD_AUTO_UPDATE;
+  try {
+    const cachePath = join(root, 'update-cache.json');
+    const pluginDir = join(root, 'agy-hud');
+    createPluginFixtureDir(pluginDir, '1.8.0');
+
+    // Enabled by default
+    const p0 = getAutoUpdatePrefs({ cachePath });
+    assert.equal(p0.autoUpdateEnabled, true);
+    assert.equal(p0.envOverride, null);
+
+    // Persists disabled across memory reset
+    setAutoUpdateEnabled(false, { cachePath });
+    resetUpdaterStateForTests();
+    const p1 = getAutoUpdatePrefs({ cachePath });
+    assert.equal(p1.autoUpdateEnabled, false);
+
+    // Env override forces enabled and marks status as env-locked
+    process.env.AGY_HUD_AUTO_UPDATE = '1';
+    const p2 = getAutoUpdatePrefs({ cachePath });
+    assert.equal(p2.autoUpdateEnabled, true);
+    assert.equal(p2.envOverride, true);
+
+    const status = await checkForUpdates({
+      pluginDir,
+      cachePath,
+      force: true,
+      fetchImpl: async () =>
+        jsonResponse({
+          tag_name: 'v1.8.0',
+          html_url: 'https://github.com/skywalker512/agy-hud/releases/tag/v1.8.0',
+          tarball_url: 'https://api.github.com/repos/skywalker512/agy-hud/tarball/v1.8.0',
+          assets: [],
+        }),
+    });
+    assert.equal(status.autoUpdateEnabled, true);
+    assert.equal(status.autoUpdateLockedByEnv, true);
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGY_HUD_AUTO_UPDATE;
+    else process.env.AGY_HUD_AUTO_UPDATE = prevEnv;
+    resetUpdaterStateForTests();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('maybeRunSilentAutoUpdate upgrades silently, respects disabled/symlink guards, and applies per-version failure cooldown', async () => {
+  resetUpdaterStateForTests();
+  const root = mkdtempSync(join(tmpdir(), 'agy-hud-silent-auto-'));
+  const prevEnv = process.env.AGY_HUD_AUTO_UPDATE;
+  delete process.env.AGY_HUD_AUTO_UPDATE;
+  try {
+    const pluginDir = join(root, 'agy-hud');
+    const cachePath = join(root, 'cache', 'update-cache.json');
+    createPluginFixtureDir(pluginDir, '1.8.0');
+
+    // 1. Symlinked dev install is always skipped without network calls
+    const linkDir = join(root, 'agy-hud-link');
+    symlinkSync(pluginDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    let fetchCount = 0;
+    const countingFetch = async () => {
+      fetchCount += 1;
+      throw new Error('should not fetch');
+    };
+    const linkRes = await maybeRunSilentAutoUpdate({
+      pluginDir: linkDir,
+      cachePath,
+      fetchImpl: countingFetch,
+    });
+    assert.equal(linkRes.attempted, false);
+    assert.equal(linkRes.skippedReason, 'dev_symlink');
+    assert.equal(fetchCount, 0);
+
+    // 2. Disabled pref skips without network calls
+    setAutoUpdateEnabled(false, { cachePath });
+    const disRes = await maybeRunSilentAutoUpdate({
+      pluginDir,
+      cachePath,
+      fetchImpl: countingFetch,
+    });
+    assert.equal(disRes.attempted, false);
+    assert.equal(disRes.skippedReason, 'disabled');
+    assert.equal(fetchCount, 0);
+
+    // 3. Re-enable and simulate a download failure -> enters 6h cooldown for v1.9.0
+    setAutoUpdateEnabled(true, { cachePath });
+    const t0 = 1_800_000_000_000;
+    let downloadHits = 0;
+    const failingFetch = async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return jsonResponse({
+          tag_name: 'v1.9.0',
+          html_url: 'https://github.com/skywalker512/agy-hud/releases/tag/v1.9.0',
+          tarball_url: 'https://api.github.com/repos/skywalker512/agy-hud/tarball/v1.9.0',
+          assets: [],
+        });
+      }
+      downloadHits += 1;
+      return new Response('server error', { status: 502 });
+    };
+
+    const failRes = await maybeRunSilentAutoUpdate({
+      pluginDir,
+      cachePath,
+      nowMs: t0,
+      fetchImpl: failingFetch,
+    });
+    assert.equal(failRes.attempted, true);
+    assert.equal(failRes.updated, false);
+    assert.equal(failRes.applyResult?.reason, 'download_failed');
+    assert.equal(downloadHits, 1);
+
+    // Second tick within cooldown skips without downloading again
+    const coolRes = await maybeRunSilentAutoUpdate({
+      pluginDir,
+      cachePath,
+      nowMs: t0 + 30 * 60 * 1000,
+      fetchImpl: failingFetch,
+    });
+    assert.equal(coolRes.attempted, false);
+    assert.equal(coolRes.skippedReason, 'cooldown');
+    assert.equal(downloadHits, 1);
+
+    // Status exposes lastAutoError while cooldown is active
+    const errStatus = await checkForUpdates({ pluginDir, cachePath, nowMs: t0 + 30 * 60 * 1000 });
+    assert.equal(errStatus.lastAutoError?.version, '1.9.0');
+
+    // 4. Newer release v1.9.1 bypasses v1.9.0 cooldown and upgrades silently
+    const tarV191 = buildTarGz(buildPluginTarEntries('skywalker512-agy-hud-v191/', '1.9.1'));
+    const okFetch = async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return jsonResponse({
+          tag_name: 'v1.9.1',
+          html_url: 'https://github.com/skywalker512/agy-hud/releases/tag/v1.9.1',
+          tarball_url: 'https://api.github.com/repos/skywalker512/agy-hud/tarball/v1.9.1',
+          assets: [],
+        });
+      }
+      if (url.endsWith('/tarball/v1.9.1')) {
+        return binaryResponse(tarV191, 200, { 'content-type': 'application/gzip' });
+      }
+      return jsonResponse({ message: 'unexpected ' + url }, 404);
+    };
+
+    const okRes = await maybeRunSilentAutoUpdate({
+      pluginDir,
+      cachePath,
+      nowMs: t0 + 60 * 60 * 1000,
+      force: true,
+      fetchImpl: okFetch,
+    });
+    assert.equal(okRes.attempted, true);
+    assert.equal(okRes.updated, true);
+    assert.equal(okRes.applyResult?.previousVersion, '1.8.0');
+    assert.equal(okRes.applyResult?.newVersion, '1.9.1');
+    assert.equal(JSON.parse(readFileSync(join(pluginDir, 'plugin.json'), 'utf8')).version, '1.9.1');
+
+    // Prefs persisted lastAutoUpdated and kept autoUpdateEnabled=true even after clearCache()
+    resetUpdaterStateForTests();
+    const afterStatus = await checkForUpdates({
+      pluginDir,
+      cachePath,
+      nowMs: t0 + 61 * 60 * 1000,
+      fetchImpl: okFetch,
+    });
+    assert.equal(afterStatus.status, 'up_to_date');
+    assert.equal(afterStatus.autoUpdateEnabled, true);
+    assert.equal(afterStatus.lastAutoUpdated?.fromVersion, '1.8.0');
+    assert.equal(afterStatus.lastAutoUpdated?.toVersion, '1.9.1');
+    assert.equal(afterStatus.lastAutoError, null);
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGY_HUD_AUTO_UPDATE;
+    else process.env.AGY_HUD_AUTO_UPDATE = prevEnv;
+    resetUpdaterStateForTests();
     rmSync(root, { recursive: true, force: true });
   }
 });

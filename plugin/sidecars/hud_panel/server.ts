@@ -125,7 +125,11 @@ import {
 import { detectLocale } from './lib/locale.ts';
 import {
   applySelfUpdate,
+  AUTO_UPDATE_POLL_INTERVAL_MS,
+  AUTO_UPDATE_STARTUP_DELAY_MS,
   checkForUpdates,
+  maybeRunSilentAutoUpdate,
+  setAutoUpdateEnabled,
 } from './lib/updater.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -754,10 +758,44 @@ async function startServer() {
     return detectLocale({ appDataDir, forceRefresh });
   }, 'GET');
 
+  let silentAutoUpdateRunning = false;
+  const triggerSilentAutoUpdate = (force = false) => {
+    if (silentAutoUpdateRunning) return;
+    silentAutoUpdateRunning = true;
+    void maybeRunSilentAutoUpdate({ appDataDir, force })
+      .then((res) => {
+        if (res.updated && res.applyResult?.restartRequired && process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+          const timer = setTimeout(() => process.exit(0), 1_500);
+          timer.unref?.();
+        }
+      })
+      .catch(() => {
+        /* silent background auto-update must never disrupt sidecar */
+      })
+      .finally(() => {
+        silentAutoUpdateRunning = false;
+      });
+  };
+
   app.api('/api/update-status', async (data) => {
     const force = data?.force === '1' || data?.force === 'true' || data?.force === true;
-    return checkForUpdates({ appDataDir, force });
+    const status = await checkForUpdates({ appDataDir, force });
+    if (status.updateAvailable && status.canSelfUpdate && status.autoUpdateEnabled && !status.updating) {
+      triggerSilentAutoUpdate(false);
+    }
+    return status;
   }, 'GET');
+
+  app.api('/api/update-prefs', async (data) => {
+    if (typeof data?.autoUpdateEnabled === 'boolean') {
+      setAutoUpdateEnabled(data.autoUpdateEnabled, { appDataDir });
+    }
+    const status = await checkForUpdates({ appDataDir, force: false });
+    if (status.updateAvailable && status.canSelfUpdate && status.autoUpdateEnabled && !status.updating) {
+      triggerSilentAutoUpdate(false);
+    }
+    return status;
+  }, 'POST');
 
   app.api('/api/gemini-pulse', async (data) => {
     const force = data?.refresh === '1' || data?.refresh === 'true' || data?.refresh === true;
@@ -903,6 +941,19 @@ async function startServer() {
     }
   }, 40);
   bootWarmTimer.unref?.();
+
+  // Silent background auto-update: delayed startup check + hourly tick (gated by 6h release cache).
+  if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    const autoUpdateBootTimer = setTimeout(() => {
+      triggerSilentAutoUpdate(false);
+    }, AUTO_UPDATE_STARTUP_DELAY_MS);
+    autoUpdateBootTimer.unref?.();
+
+    const autoUpdateInterval = setInterval(() => {
+      triggerSilentAutoUpdate(false);
+    }, AUTO_UPDATE_POLL_INTERVAL_MS);
+    autoUpdateInterval.unref?.();
+  }
 }
 
 function isEntrypoint() {

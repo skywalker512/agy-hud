@@ -350,6 +350,7 @@ export function App() {
           onTogglePulse={store.toggleGeminiPulse}
           onCheckUpdates={store.checkForUpdates}
           onApplyUpdate={store.applyUpdate}
+          onToggleAutoUpdate={store.toggleAutoUpdate}
         />
       )}
 

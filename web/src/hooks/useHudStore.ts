@@ -210,6 +210,7 @@ export interface HudStore {
   loadCallDetail: (convId: string, kind: 'inv' | 'compact' | 'turn', id: number) => Promise<CallDetailPayload | null>;
   checkForUpdates: (force?: boolean) => Promise<UpdateStatusResponse | null>;
   applyUpdate: (force?: boolean) => Promise<UpdateApplyResponse | null>;
+  toggleAutoUpdate: (enabled: boolean) => Promise<UpdateStatusResponse | null>;
 }
 
 export function useHudStore(): HudStore {
@@ -1013,6 +1014,23 @@ export function useHudStore(): HudStore {
     }
   }, []);
 
+  const toggleAutoUpdate = useCallback(async (enabled: boolean): Promise<UpdateStatusResponse | null> => {
+    try {
+      const fetcher = getSidecarFetch();
+      const res = await fetcher('/api/update-prefs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoUpdateEnabled: Boolean(enabled) }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as UpdateStatusResponse;
+      setUpdateStatus(json);
+      return json;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const setPulseSubTab = useCallback((next: PulseSubTab) => {
     setPulseSubTabState(next);
     try {
@@ -1179,7 +1197,42 @@ export function useHudStore(): HudStore {
   useEffect(() => {
     if (!firstPollDone) return;
     void checkForUpdates(false);
+    // Keep long-lived panes synced with hourly background update checks (server 6h cache avoids network spam).
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void checkForUpdates(false);
+    }, 60 * 60 * 1000);
+    return () => clearInterval(id);
   }, [firstPollDone, checkForUpdates]);
+
+  useEffect(() => {
+    const bgUpdating = Boolean(
+      updateStatus?.updating ||
+        (updateStatus?.updateAvailable &&
+          updateStatus?.autoUpdateEnabled &&
+          updateStatus?.canSelfUpdate &&
+          !updateStatus?.lastAutoError),
+    );
+    if (!bgUpdating) return;
+    let ticks = 0;
+    const id = setInterval(() => {
+      ticks += 1;
+      if (ticks > 8) {
+        clearInterval(id);
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void checkForUpdates(false);
+    }, 4000);
+    return () => clearInterval(id);
+  }, [
+    updateStatus?.updating,
+    updateStatus?.updateAvailable,
+    updateStatus?.autoUpdateEnabled,
+    updateStatus?.canSelfUpdate,
+    updateStatus?.lastAutoError,
+    checkForUpdates,
+  ]);
 
   return {
     lang,
@@ -1248,5 +1301,6 @@ export function useHudStore(): HudStore {
     loadCallDetail,
     checkForUpdates,
     applyUpdate,
+    toggleAutoUpdate,
   };
 }

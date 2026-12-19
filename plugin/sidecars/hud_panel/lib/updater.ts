@@ -85,6 +85,9 @@ export {
 export type { FetchLike, ParsedSemver, PayloadValidationResult };
 
 export const UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+export const AUTO_UPDATE_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours per failed version
+export const AUTO_UPDATE_POLL_INTERVAL_MS = 60 * 60 * 1000; // 1 hour tick (gated by 6h cache)
+export const AUTO_UPDATE_STARTUP_DELAY_MS = 12_000; // 12s after boot so cold start stays instant
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -103,6 +106,29 @@ export type UpdateBlockReason =
   | 'no_update'
   | 'no_download_url'
   | null;
+
+export interface AutoUpdateAttemptRecord {
+  version: string;
+  attemptedAtMs: number;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface AutoUpdateSuccessRecord {
+  fromVersion: string;
+  toVersion: string;
+  atMs: number;
+}
+
+export interface UpdatePrefs {
+  autoUpdateEnabled: boolean;
+  lastAutoAttempt?: AutoUpdateAttemptRecord | null;
+  lastAutoUpdated?: AutoUpdateSuccessRecord | null;
+}
+
+export interface ResolvedUpdatePrefs extends UpdatePrefs {
+  envOverride: boolean | null;
+}
 
 export interface UpdateStatus {
   ok: boolean;
@@ -123,6 +149,25 @@ export interface UpdateStatus {
   cached: boolean;
   updating: boolean;
   error: string | null;
+  autoUpdateEnabled: boolean;
+  autoUpdateLockedByEnv?: boolean;
+  lastAutoUpdated?: AutoUpdateSuccessRecord | null;
+  lastAutoError?: { version: string; error: string; atMs: number } | null;
+}
+
+export interface SilentAutoUpdateResult {
+  attempted: boolean;
+  updated: boolean;
+  skippedReason?:
+    | 'disabled'
+    | 'dev_symlink'
+    | 'in_progress'
+    | 'up_to_date'
+    | 'cannot_self_update'
+    | 'cooldown'
+    | 'check_failed';
+  status?: UpdateStatus;
+  applyResult?: ApplyUpdateResult;
 }
 
 export interface ApplyUpdateResult {
@@ -159,11 +204,13 @@ export interface UpdaterOptions {
   defaultPluginDir?: string;
   appDataDir?: string;
   cachePath?: string;
+  prefsPath?: string;
   owner?: string;
   repo?: string;
   force?: boolean;
   nowMs?: number;
   cacheTtlMs?: number;
+  retryCooldownMs?: number;
   fetchImpl?: FetchLike;
   /** Internal test hook invoked right before swapping stagedDir into targetDir. */
   beforeSwapHook?: (ctx: { targetDir: string; stagedDir: string; backupDir: string }) => void;
@@ -192,6 +239,7 @@ interface ResolvedRelease {
 
 // Module-level memory cache (keyed by cachePath) and in-flight lock.
 const memCache = new Map<string, CachedReleaseInfo>();
+const memPrefsCache = new Map<string, UpdatePrefs>();
 let updateInFlight = false;
 
 export function isUpdateInProgress(): boolean {
@@ -200,6 +248,7 @@ export function isUpdateInProgress(): boolean {
 
 export function resetUpdaterStateForTests(): void {
   memCache.clear();
+  memPrefsCache.clear();
   updateInFlight = false;
 }
 
@@ -222,6 +271,123 @@ export function resolveUpdateCachePath(appDataDir = resolveAppDataDir()): string
   const execData = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
   if (execData) return join(execData, 'update-cache.json');
   return join(appDataDir, 'sidecar_data', PLUGIN_NAME, 'hud_panel', 'data', 'update-cache.json');
+}
+
+export function resolveUpdatePrefsPath(options: {
+  appDataDir?: string;
+  cachePath?: string;
+  prefsPath?: string;
+} = {}): string {
+  if (options.prefsPath !== undefined) return options.prefsPath;
+  if (options.cachePath !== undefined) {
+    return options.cachePath ? `${options.cachePath}.prefs.json` : '';
+  }
+  const envPrefs = process.env.AGY_HUD_UPDATE_PREFS_PATH;
+  if (envPrefs) return envPrefs;
+  return join(dirname(resolveUpdateCachePath(options.appDataDir)), 'update-prefs.json');
+}
+
+function readEnvAutoUpdateOverride(): boolean | null {
+  const raw = String(process.env.AGY_HUD_AUTO_UPDATE ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false;
+  if (raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes') return true;
+  return null;
+}
+
+function loadDiskPrefs(prefsPath: string): UpdatePrefs | null {
+  if (!prefsPath || !existsSync(prefsPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    const autoUpdateEnabled =
+      typeof parsed.autoUpdateEnabled === 'boolean' ? parsed.autoUpdateEnabled : true;
+    const rawAttempt = parsed.lastAutoAttempt;
+    const lastAutoAttempt: AutoUpdateAttemptRecord | null =
+      rawAttempt &&
+      typeof rawAttempt === 'object' &&
+      typeof rawAttempt.version === 'string' &&
+      typeof rawAttempt.attemptedAtMs === 'number'
+        ? {
+            version: rawAttempt.version,
+            attemptedAtMs: rawAttempt.attemptedAtMs,
+            ok: Boolean(rawAttempt.ok),
+            error: typeof rawAttempt.error === 'string' ? rawAttempt.error : null,
+          }
+        : null;
+    const rawUpdated = parsed.lastAutoUpdated;
+    const lastAutoUpdated: AutoUpdateSuccessRecord | null =
+      rawUpdated &&
+      typeof rawUpdated === 'object' &&
+      typeof rawUpdated.fromVersion === 'string' &&
+      typeof rawUpdated.toVersion === 'string' &&
+      typeof rawUpdated.atMs === 'number'
+        ? {
+            fromVersion: rawUpdated.fromVersion,
+            toVersion: rawUpdated.toVersion,
+            atMs: rawUpdated.atMs,
+          }
+        : null;
+    return { autoUpdateEnabled, lastAutoAttempt, lastAutoUpdated };
+  } catch {
+    return null;
+  }
+}
+
+function saveDiskPrefs(prefsPath: string, prefs: UpdatePrefs): void {
+  if (!prefsPath) return;
+  memPrefsCache.set(prefsPath, prefs);
+  try {
+    mkdirSync(dirname(prefsPath), { recursive: true });
+    const tmp = `${prefsPath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(prefs, null, 2), 'utf8');
+    renameSync(tmp, prefsPath);
+  } catch {
+    /* non-fatal prefs write failure */
+  }
+}
+
+export function getAutoUpdatePrefs(
+  options: Pick<UpdaterOptions, 'appDataDir' | 'cachePath' | 'prefsPath'> = {},
+): ResolvedUpdatePrefs {
+  const prefsPath = resolveUpdatePrefsPath(options);
+  const envOverride = readEnvAutoUpdateOverride();
+  const cached = prefsPath ? memPrefsCache.get(prefsPath) ?? null : null;
+  const loaded = cached ?? (prefsPath ? loadDiskPrefs(prefsPath) : null);
+  const base: UpdatePrefs = loaded || {
+    autoUpdateEnabled: true,
+    lastAutoAttempt: null,
+    lastAutoUpdated: null,
+  };
+  if (prefsPath && !cached && loaded) {
+    memPrefsCache.set(prefsPath, loaded);
+  }
+  return {
+    ...base,
+    autoUpdateEnabled: envOverride !== null ? envOverride : base.autoUpdateEnabled,
+    envOverride,
+  };
+}
+
+export function setAutoUpdateEnabled(
+  enabled: boolean,
+  options: Pick<UpdaterOptions, 'appDataDir' | 'cachePath' | 'prefsPath'> = {},
+): ResolvedUpdatePrefs {
+  const prefsPath = resolveUpdatePrefsPath(options);
+  const cur = getAutoUpdatePrefs(options);
+  const next: UpdatePrefs = {
+    autoUpdateEnabled: Boolean(enabled),
+    // Clearing failed cooldown on explicit re-enable lets the user retry immediately.
+    lastAutoAttempt: enabled ? null : cur.lastAutoAttempt ?? null,
+    lastAutoUpdated: cur.lastAutoUpdated ?? null,
+  };
+  saveDiskPrefs(prefsPath, next);
+  const envOverride = readEnvAutoUpdateOverride();
+  return {
+    ...next,
+    autoUpdateEnabled: envOverride !== null ? envOverride : next.autoUpdateEnabled,
+    envOverride,
+  };
 }
 
 export function inspectInstallState(
@@ -528,10 +694,11 @@ function buildUpdateStatus(params: {
   entry: CachedReleaseInfo | null;
   cached: boolean;
   checkedAtMs: number;
+  prefs: ResolvedUpdatePrefs;
   errorCode?: 'offline' | 'rate_limited' | 'error';
   errorMessage?: string | null;
 }): UpdateStatus {
-  const { inspect, entry, cached, checkedAtMs, errorCode, errorMessage } = params;
+  const { inspect, entry, cached, checkedAtMs, prefs, errorCode, errorMessage } = params;
   const currentVersion = inspect.version;
   const latestVersion = entry?.latestVersion ?? null;
   const downloadUrl = entry?.downloadUrl ?? null;
@@ -570,6 +737,11 @@ function buildUpdateStatus(params: {
   }
 
   const canSelfUpdate = updateAvailable && blockReason === null;
+  const lastAttempt = prefs.lastAutoAttempt;
+  const lastAutoError =
+    lastAttempt && !lastAttempt.ok && lastAttempt.error && (!latestVersion || lastAttempt.version === latestVersion)
+      ? { version: lastAttempt.version, error: lastAttempt.error, atMs: lastAttempt.attemptedAtMs }
+      : null;
 
   return {
     ok: !errorCode,
@@ -590,6 +762,10 @@ function buildUpdateStatus(params: {
     cached,
     updating: updateInFlight,
     error: errorMessage ?? null,
+    autoUpdateEnabled: prefs.autoUpdateEnabled,
+    ...(prefs.envOverride !== null ? { autoUpdateLockedByEnv: true } : {}),
+    lastAutoUpdated: prefs.lastAutoUpdated ?? null,
+    lastAutoError,
   };
 }
 
@@ -608,6 +784,11 @@ export async function checkForUpdates(options: UpdaterOptions = {}): Promise<Upd
     options.cachePath !== undefined
       ? options.cachePath
       : resolveUpdateCachePath(options.appDataDir);
+  const prefs = getAutoUpdatePrefs({
+    appDataDir: options.appDataDir,
+    cachePath,
+    prefsPath: options.prefsPath,
+  });
 
   const memEntry = cachePath ? memCache.get(cachePath) ?? null : null;
   const diskEntry = !memEntry && cachePath ? loadDiskCache(cachePath) : null;
@@ -620,6 +801,7 @@ export async function checkForUpdates(options: UpdaterOptions = {}): Promise<Upd
       entry: existing,
       cached: true,
       checkedAtMs: existing.checkedAtMs,
+      prefs,
     });
   }
 
@@ -649,6 +831,7 @@ export async function checkForUpdates(options: UpdaterOptions = {}): Promise<Upd
       entry: fresh,
       cached: false,
       checkedAtMs: nowMs,
+      prefs,
     });
   } catch (err: any) {
     const code = err instanceof GitHubFetchError ? err.code : 'error';
@@ -657,6 +840,7 @@ export async function checkForUpdates(options: UpdaterOptions = {}): Promise<Upd
       entry: existing,
       cached: Boolean(existing),
       checkedAtMs: existing?.checkedAtMs ?? nowMs,
+      prefs,
       errorCode: code,
       errorMessage: err?.message || String(err),
     });
@@ -900,4 +1084,95 @@ export async function applySelfUpdate(options: UpdaterOptions = {}): Promise<App
       }
     }
   }
+}
+
+export async function maybeRunSilentAutoUpdate(
+  options: UpdaterOptions = {},
+): Promise<SilentAutoUpdateResult> {
+  if (updateInFlight) {
+    return { attempted: false, updated: false, skippedReason: 'in_progress' };
+  }
+  const inspect = inspectInstallState({
+    pluginDir: options.pluginDir,
+    defaultPluginDir: options.defaultPluginDir,
+  });
+  if (inspect.isLinked) {
+    return { attempted: false, updated: false, skippedReason: 'dev_symlink' };
+  }
+
+  const cachePath =
+    options.cachePath !== undefined
+      ? options.cachePath
+      : resolveUpdateCachePath(options.appDataDir);
+  const prefsPath = resolveUpdatePrefsPath({
+    appDataDir: options.appDataDir,
+    cachePath,
+    prefsPath: options.prefsPath,
+  });
+  const prefs = getAutoUpdatePrefs({
+    appDataDir: options.appDataDir,
+    cachePath,
+    prefsPath,
+  });
+  if (!prefs.autoUpdateEnabled) {
+    return { attempted: false, updated: false, skippedReason: 'disabled' };
+  }
+
+  const nowMs = options.nowMs ?? Date.now();
+  const retryCooldownMs = options.retryCooldownMs ?? AUTO_UPDATE_RETRY_COOLDOWN_MS;
+  const status = await checkForUpdates({ ...options, cachePath, prefsPath, nowMs });
+
+  if (!status.ok && !status.updateAvailable) {
+    return { attempted: false, updated: false, skippedReason: 'check_failed', status };
+  }
+  if (!status.updateAvailable) {
+    return { attempted: false, updated: false, skippedReason: 'up_to_date', status };
+  }
+  if (!status.canSelfUpdate || !status.latestVersion) {
+    return { attempted: false, updated: false, skippedReason: 'cannot_self_update', status };
+  }
+
+  const prevAttempt = prefs.lastAutoAttempt;
+  if (
+    prevAttempt &&
+    !prevAttempt.ok &&
+    prevAttempt.version === status.latestVersion &&
+    nowMs - prevAttempt.attemptedAtMs < retryCooldownMs
+  ) {
+    return { attempted: false, updated: false, skippedReason: 'cooldown', status };
+  }
+
+  const applyResult = await applySelfUpdate({
+    ...options,
+    cachePath,
+    prefsPath,
+    nowMs,
+    force: false,
+  });
+
+  const didUpgrade = Boolean(applyResult.ok && applyResult.reason !== 'up_to_date' && applyResult.newVersion);
+  const nextPrefs: UpdatePrefs = {
+    autoUpdateEnabled: prefs.envOverride !== null ? (loadDiskPrefs(prefsPath)?.autoUpdateEnabled ?? true) : prefs.autoUpdateEnabled,
+    lastAutoAttempt: {
+      version: status.latestVersion,
+      attemptedAtMs: nowMs,
+      ok: applyResult.ok,
+      error: applyResult.ok ? null : applyResult.message,
+    },
+    lastAutoUpdated: didUpgrade
+      ? {
+          fromVersion: applyResult.previousVersion,
+          toVersion: applyResult.newVersion!,
+          atMs: nowMs,
+        }
+      : prefs.lastAutoUpdated ?? null,
+  };
+  saveDiskPrefs(prefsPath, nextPrefs);
+
+  return {
+    attempted: true,
+    updated: didUpgrade,
+    status,
+    applyResult,
+  };
 }

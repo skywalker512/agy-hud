@@ -435,6 +435,13 @@ export interface Translations {
   updateApplyFailed: (msg: string) => string;
   updateCliFallback: string;
   updateLastChecked: (tm: string) => string;
+  updateAutoLabel: string;
+  updateAutoOnTip: string;
+  updateAutoOffTip: string;
+  updateAutoEnvLockedTip: string;
+  updateAutoUpdatedMsg: (from: string, to: string) => string;
+  updateAutoUpdatingMsg: (next: string) => string;
+  updateAutoFailedNote: (ver: string, msg: string) => string;
 
   // HeroSpeedCards & LiveTab Model Mix
   heroDeltaTip: (deltaPct: number, avgTps: string) => string;

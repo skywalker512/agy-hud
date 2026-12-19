@@ -500,6 +500,14 @@ export const zh: Translations = {
   updateApplyFailed: (msg) => `更新失败：${msg}`,
   updateCliFallback: '手动命令：',
   updateLastChecked: (tm) => `上次检查 ${tm}`,
+  updateAutoLabel: '自动更新',
+  updateAutoOnTip:
+    '静默自动更新已开启 — 启动后及每小时后台检查（6小时缓存），发现新版本自动校验下载并无缝重载。',
+  updateAutoOffTip: '静默自动更新已关闭 — 点击开启后台静默自动更新。',
+  updateAutoEnvLockedTip: '当前由环境变量 AGY_HUD_AUTO_UPDATE 控制，不可在界面切换。',
+  updateAutoUpdatedMsg: (from, to) => `已静默自动更新：v${from} → v${to}`,
+  updateAutoUpdatingMsg: (next) => `后台静默更新至 v${next} 中…`,
+  updateAutoFailedNote: (ver, msg) => `自动更新至 v${ver} 失败（6小时内暂停重试）：${msg}`,
 
   // HeroSpeedCards & LiveTab Model Mix
   heroDeltaTip: (deltaPct, avgTps) => `较会话均值 (${avgTps} tok/s) ${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(0)}%`,

@@ -1864,6 +1864,9 @@ function buildOrganicFixture(lang = 'en', nowOverrideMs = 0) {
     checkedAtMs: NOW - 120_000,
     cached: true,
     updating: false,
+    autoUpdateEnabled: true,
+    lastAutoUpdated: null,
+    lastAutoError: null,
   };
 
   // Align contextBreakdown & contextTax reportedTotal with latest.totalContext

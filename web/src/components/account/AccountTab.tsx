@@ -47,6 +47,7 @@ interface AccountTabProps {
   onTogglePulse: (enabled: boolean) => void;
   onCheckUpdates: (force?: boolean) => Promise<UpdateStatusResponse | null>;
   onApplyUpdate: (force?: boolean) => Promise<UpdateApplyResponse | null>;
+  onToggleAutoUpdate: (enabled: boolean) => Promise<UpdateStatusResponse | null>;
 }
 
 const INSTALL_CMD_UNIX = 'curl -fsSL https://raw.githubusercontent.com/skywalker512/agy-hud/main/scripts/install.sh | sh';
@@ -87,6 +88,7 @@ export function AccountTab({
   onTogglePulse,
   onCheckUpdates,
   onApplyUpdate,
+  onToggleAutoUpdate,
 }: AccountTabProps) {
   const [copiedCli, setCopiedCli] = useState(false);
   const [copyCliErr, setCopyCliErr] = useState(false);
@@ -158,14 +160,26 @@ export function AccountTab({
   const latestVer = updateStatus?.latestVersion || null;
   const isLinked = Boolean(updateStatus?.isLinked || updateStatus?.blockReason === 'dev_symlink');
   const isApplied = Boolean(updateApplyResult?.ok);
+  const autoUpdateEnabled = updateStatus?.autoUpdateEnabled !== false;
+  const autoUpdateLocked = Boolean(updateStatus?.autoUpdateLockedByEnv);
+  const isBgUpdating = Boolean(updateStatus?.updating && !updateApplying);
+  const isUpdatingNow = updateApplying || isBgUpdating;
   const isAvailable = Boolean(updateStatus?.updateAvailable && latestVer && !isLinked && !isApplied);
+  const recentAutoUpdated =
+    updateStatus?.lastAutoUpdated &&
+    updateStatus.lastAutoUpdated.toVersion === curVer &&
+    Date.now() - updateStatus.lastAutoUpdated.atMs <= 48 * 60 * 60 * 1000
+      ? updateStatus.lastAutoUpdated
+      : null;
   const checkedClock = updateStatus?.checkedAtMs ? fmtClock(updateStatus.checkedAtMs) : '';
   const effectiveError =
     updateError ||
     (updateApplyResult && !updateApplyResult.ok ? updateApplyResult.message : null) ||
     (updateStatus?.status === 'error' ? updateStatus.error || null : null);
+  const autoError = !isApplied && updateStatus?.lastAutoError ? updateStatus.lastAutoError : null;
   const showCliFallback = Boolean(
     effectiveError ||
+      autoError ||
       updateStatus?.status === 'offline' ||
       updateStatus?.status === 'rate_limited' ||
       (isAvailable && !updateStatus?.canSelfUpdate),
@@ -192,7 +206,7 @@ export function AccountTab({
   };
 
   const showUpdateDetails = Boolean(
-    updatesOpen || highlightUpdates || isAvailable || updateApplying || isApplied || effectiveError,
+    updatesOpen || highlightUpdates || isAvailable || isUpdatingNow || isApplied || effectiveError || autoError,
   );
 
   if (view === 'pulse') {
@@ -380,6 +394,31 @@ export function AccountTab({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+            {!isLinked && (
+              <button
+                type="button"
+                disabled={autoUpdateLocked || isUpdatingNow}
+                aria-pressed={autoUpdateEnabled}
+                data-tip={
+                  autoUpdateLocked
+                    ? t.updateAutoEnvLockedTip
+                    : autoUpdateEnabled
+                      ? t.updateAutoOnTip
+                      : t.updateAutoOffTip
+                }
+                className={`hud-btn !py-[2px] !px-2 !text-[10px] inline-flex items-center gap-1 ${
+                  autoUpdateEnabled ? 'text-hud-ok border-hud-ok/40 bg-tint-ok/30' : 'text-hud-muted'
+                }`}
+                onClick={() => void onToggleAutoUpdate(!autoUpdateEnabled)}
+              >
+                <span
+                  className={`inline-block w-1.5 h-1.5 rounded-full ${
+                    autoUpdateEnabled ? 'bg-hud-ok' : 'bg-hud-muted/50'
+                  }`}
+                />
+                <span>{t.updateAutoLabel}</span>
+              </button>
+            )}
             {checkedClock && (
               <span className="font-hud-mono text-[9.5px] text-hud-muted tabular-nums">
                 {t.updateLastChecked(checkedClock)}
@@ -387,7 +426,7 @@ export function AccountTab({
             )}
             <button
               type="button"
-              disabled={updateChecking || updateApplying}
+              disabled={updateChecking || isUpdatingNow}
               className="hud-btn !py-[2px] !px-2 !text-[10px]"
               onClick={() => {
                 setUpdatesOpen(true);
@@ -401,10 +440,12 @@ export function AccountTab({
 
         {showUpdateDetails && (
         <div className="l2-well mt-2 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
-          {updateApplying ? (
+          {isUpdatingNow ? (
             <div className="flex items-center gap-2 font-hud text-[11px] text-hud-accent-ink">
               <span className="inline-block w-2 h-2 rounded-full bg-hud-accent animate-pulse" />
-              <span>{t.updateBtnUpdating}</span>
+              <span>
+                {isBgUpdating && latestVer ? t.updateAutoUpdatingMsg(latestVer) : t.updateBtnUpdating}
+              </span>
             </div>
           ) : isApplied ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -440,32 +481,39 @@ export function AccountTab({
               )}
             </div>
           ) : isAvailable && latestVer ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="font-hud text-[11px] font-semibold text-hud-fg tabular-nums">
-                  {t.updateStatusAvailable(curVer, latestVer)}
-                </span>
-                {updateStatus?.releaseUrl && (
-                  <a
-                    href={updateStatus.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 font-hud text-[10.5px] text-hud-accent-ink no-underline hover:underline"
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="font-hud text-[11px] font-semibold text-hud-fg tabular-nums">
+                    {t.updateStatusAvailable(curVer, latestVer)}
+                  </span>
+                  {updateStatus?.releaseUrl && (
+                    <a
+                      href={updateStatus.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 font-hud text-[10.5px] text-hud-accent-ink no-underline hover:underline"
+                    >
+                      <span>{t.updateReleaseNotes}</span>
+                      <IconExternalLink size={10} />
+                    </a>
+                  )}
+                </div>
+                {updateStatus?.canSelfUpdate && (
+                  <button
+                    type="button"
+                    disabled={isUpdatingNow}
+                    className="update-action-btn"
+                    onClick={() => void onApplyUpdate(false)}
                   >
-                    <span>{t.updateReleaseNotes}</span>
-                    <IconExternalLink size={10} />
-                  </a>
+                    {t.updateBtnNow}
+                  </button>
                 )}
               </div>
-              {updateStatus?.canSelfUpdate && (
-                <button
-                  type="button"
-                  disabled={updateApplying}
-                  className="update-action-btn"
-                  onClick={() => void onApplyUpdate(false)}
-                >
-                  {t.updateBtnNow}
-                </button>
+              {autoError && (
+                <div className="font-hud text-[10px] text-hud-warn break-words">
+                  {t.updateAutoFailedNote(autoError.version, autoError.error)}
+                </div>
               )}
             </div>
           ) : updateStatus?.status === 'offline' ? (
@@ -480,7 +528,11 @@ export function AccountTab({
           ) : (
             <div className="inline-flex items-center gap-1.5 font-hud text-[10.5px] text-hud-fg-2">
               <IconCheck size={11} className="text-hud-ok" />
-              <span>{t.updateStatusUpToDate}</span>
+              <span>
+                {recentAutoUpdated
+                  ? t.updateAutoUpdatedMsg(recentAutoUpdated.fromVersion, recentAutoUpdated.toVersion)
+                  : t.updateStatusUpToDate}
+              </span>
             </div>
           )}
 

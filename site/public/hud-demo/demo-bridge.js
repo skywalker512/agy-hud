@@ -443,6 +443,16 @@
       return Promise.resolve(jsonResponse(fx.updateStatus));
     }
 
+    if (url.pathname.endsWith('/api/update-prefs')) {
+      try {
+        var prefBody = init && init.body ? JSON.parse(String(init.body)) : {};
+        if (typeof prefBody.autoUpdateEnabled === 'boolean') {
+          fx.updateStatus.autoUpdateEnabled = prefBody.autoUpdateEnabled;
+        }
+      } catch (_) {}
+      return Promise.resolve(jsonResponse(fx.updateStatus));
+    }
+
     if (url.pathname.endsWith('/api/refresh-quota')) {
       return Promise.resolve(jsonResponse({ ok: true, refreshed: true }));
     }
