@@ -265,12 +265,19 @@ export function useHudStore(): HudStore {
     readStorage('agy_hud_calls_scope', ['session', 'global'] as const, 'session'),
   );
   const [globalCallsWindow, setGlobalCallsWindowState] = useState<GlobalCallsWindow>(() =>
-    readStorage('agy_hud_global_calls_win', ['24h', '7d', '30d'] as const, '7d'),
+    readStorage('agy_hud_global_calls_win_v2', ['1h', '6h', '24h', '7d', '30d'] as const, '1h'),
   );
   const [globalCallsFamily, setGlobalCallsFamilyState] = useState<string>('all');
   const [globalCallsSnap, setGlobalCallsSnap] = useState<GlobalCallsReport | null>(null);
   const [globalCallsLoading, setGlobalCallsLoading] = useState<boolean>(false);
   const globalCallsSeqRef = useRef<number>(0);
+  const globalWinPinnedRef = useRef<boolean>((() => {
+    try {
+      return Boolean(localStorage.getItem('agy_hud_global_calls_win_v2'));
+    } catch {
+      return false;
+    }
+  })());
   const globalCallsWinRef = useRef<GlobalCallsWindow>(globalCallsWindow);
   globalCallsWinRef.current = globalCallsWindow;
   const globalCallsFamRef = useRef<string>(globalCallsFamily);
@@ -1025,10 +1032,11 @@ export function useHudStore(): HudStore {
   }, []);
 
   const setGlobalCallsWindow = useCallback((next: GlobalCallsWindow) => {
+    globalWinPinnedRef.current = true;
     globalCallsWinRef.current = next;
     setGlobalCallsWindowState(next);
     try {
-      localStorage.setItem('agy_hud_global_calls_win', next);
+      localStorage.setItem('agy_hud_global_calls_win_v2', next);
     } catch {
       /* ignore */
     }
@@ -1055,6 +1063,19 @@ export function useHudStore(): HudStore {
       if (!res.ok) return;
       const json = (await res.json()) as GlobalCallsReport;
       if (!unmountedRef.current && seq === globalCallsSeqRef.current) {
+        if (
+          !globalWinPinnedRef.current &&
+          json.available &&
+          !json.indexing &&
+          json.summary?.calls === 0 &&
+          json.suggestedWindow &&
+          json.suggestedWindow !== globalCallsWinRef.current
+        ) {
+          globalWinPinnedRef.current = true;
+          globalCallsWinRef.current = json.suggestedWindow;
+          setGlobalCallsWindowState(json.suggestedWindow);
+          return;
+        }
         setGlobalCallsSnap(json);
       }
     } catch {
@@ -1135,13 +1156,13 @@ export function useHudStore(): HudStore {
 
   useEffect(() => {
     if (tab !== 'calls' || callsScope !== 'global') return;
-    const intervalMs = globalIndexing ? 900 : 15_000;
+    const intervalMs = globalIndexing ? 900 : globalCallsWindow === '1h' ? 10_000 : 15_000;
     const id = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void refreshGlobalCalls(false);
     }, intervalMs);
     return () => clearInterval(id);
-  }, [tab, callsScope, globalIndexing, refreshGlobalCalls]);
+  }, [tab, callsScope, globalIndexing, globalCallsWindow, refreshGlobalCalls]);
 
   // Strictly lazy runtime polling: ONLY runs while Pulse -> Local Runtime is visible & unpaused.
   useEffect(() => {

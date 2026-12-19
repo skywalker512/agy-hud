@@ -108,9 +108,43 @@ export const en: Translations = {
   genSubOk: (tok, sec) => `${tok} tok · ${sec}`,
   e2eSub: (ttft, tot) => `TTFT ${ttft} · ${tot}`,
   cacheBadge: (pct) => (pct === null ? 'CACHE --' : `CACHE ${pct.toFixed(1)}%`),
-  headroomLabel: (n) => `~${n}t left`,
-  headroomTip: (n, avgDelta) =>
-    `Estimated context headroom: ~${n} turns remaining\nBased on median growth ~${avgDelta.toLocaleString()} tok/turn`,
+  headroomLabel: (n, atLimit) => (atLimit ? 'Compact soon' : n === 0 ? '<1t left' : `~${n}t left`),
+  headroomAtLimitSub: (apiPromptStr, apiRemStr, limitStr) =>
+    apiPromptStr && apiRemStr ? `API ${apiPromptStr} · ${apiRemStr} left` : `At ${limitStr} compact cap`,
+  headroomTip: (n, avgDelta, opts) => {
+    if (opts?.atLimit) {
+      const lim = opts.limit || 0;
+      const used = opts.totalUsed || 0;
+      const apiTok = opts.apiPromptTokens || 0;
+      const apiRem = opts.apiRemaining || 0;
+      const lines = [
+        `Reached ${lim.toLocaleString()} auto-compact threshold (client breakdown est. ${used.toLocaleString()} tok)`,
+      ];
+      if (apiTok > 0) {
+        lines.push(
+          apiRem > 0
+            ? `Actual API prompt: ${apiTok.toLocaleString()} tok (~${apiRem.toLocaleString()} tok below compact cap)`
+            : `Actual API prompt: ${apiTok.toLocaleString()} tok (at threshold; auto-compact imminent)`,
+        );
+      }
+      lines.push('Antigravity triggers auto-compaction on actual API prompt tokens; client breakdown estimates can drift slightly.');
+      if (avgDelta > 0) {
+        lines.push(`Recent median growth: ~${avgDelta.toLocaleString()} tok/turn`);
+      }
+      return lines.join('\n');
+    }
+    if (n === 0) {
+      return `Estimated context headroom: <1 turn remaining (compaction imminent)\nBased on median growth ~${avgDelta.toLocaleString()} tok/turn`;
+    }
+    return `Estimated context headroom: ~${n} turns remaining\nBased on median growth ~${avgDelta.toLocaleString()} tok/turn`;
+  },
+  ctxHeaderRatioTip: (used, limit, apiPrompt) =>
+    `Client breakdown est.: ${used.toLocaleString()} tok / auto-compact cap ${limit.toLocaleString()} tok\n` +
+    `Actual API prompt: ${apiPrompt.toLocaleString()} tok (${
+      apiPrompt >= limit
+        ? 'at auto-compact threshold'
+        : `~${(limit - apiPrompt).toLocaleString()} tok below threshold`
+    })\nAuto-compaction triggers on actual API prompt tokens; the model's physical window is larger.`,
   segTip: (name, tok, winPct, usedPct) =>
     `${name}: ${tok.toLocaleString()} tok (${winPct.toFixed(1)}% window · ${usedPct.toFixed(1)}% used)`,
   tipBuf: (idx, m, ms, e2e, tok, cache, ttft) =>
@@ -649,6 +683,7 @@ export const en: Translations = {
 
   cacheDiagTag: (kind) => {
     if (kind === 'side_cold') return 'Side Cold';
+    if (kind === 'effort_switch') return 'Effort Switch';
     if (kind === 'sys_prefix_only') return 'Sys Only';
     if (kind === 'partial_prefix') return 'Partial';
     if (kind === 'ttl_expired') return 'Expired';
@@ -657,7 +692,7 @@ export const en: Translations = {
     if (kind === 'gemini_2k_floor') return '2K Floor';
     return '';
   },
-  cacheDiagTip: ({ kind, cachedStr, prevStr, gapStr, costStr, sysPrefixOnly, sessionChanged, revertStep }) => {
+  cacheDiagTip: ({ kind, cachedStr, prevStr, gapStr, costStr, sysPrefixOnly, sessionChanged, revertStep, fromEffort, toEffort }) => {
     if (kind === 'side_cold') {
       return (
         `Side (/btw) 1st-call cold start\n` +
@@ -666,6 +701,16 @@ export const en: Translations = {
           ? `Only shared Tools + System Prompt prefix (${cachedStr}) hit; parent chat history (${prevStr}) missed.`
           : `Parent history (${prevStr}) fully recomputed (${cachedStr} cached).`) +
         `${costStr ? `\nExtra cold prefill cost: +${costStr}` : ''}`
+      );
+    }
+    if (kind === 'effort_switch') {
+      const switchLabel = fromEffort && toEffort ? `${fromEffort} → ${toEffort}` : 'thinking effort';
+      return (
+        `Thinking effort switched (${switchLabel}) — prompt cache reset.\n` +
+        (sysPrefixOnly
+          ? `Only system prefix (${cachedStr}) hit; previous ${prevStr} history tokens recomputed.`
+          : `Previous ${prevStr} tokens recomputed (${cachedStr} cached).`) +
+        `${gapStr ? `\nIdle gap: ${gapStr}` : ''}${costStr ? `${gapStr ? ' · ' : '\n'}Extra cost: +${costStr}` : ''}`
       );
     }
     if (kind === 'sys_prefix_only') {

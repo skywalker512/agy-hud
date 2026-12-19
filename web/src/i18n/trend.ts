@@ -27,6 +27,7 @@ export interface TrendTranslations {
   statHeadroom: string;
   statCompacts: string;
   statTurns: (n: number) => string;
+  statCompactSoon: string;
   refEma: string;
   refP95: string;
   refAvg: string;
@@ -90,7 +91,8 @@ const TREND_EN: TrendTranslations = {
   statHighCache: '≥80%',
   statHeadroom: 'HEADROOM',
   statCompacts: 'COMPACTS',
-  statTurns: (n) => `~${n}t`,
+  statTurns: (n) => (n <= 0 ? '<1t' : `~${n}t`),
+  statCompactSoon: 'Compact',
   refEma: 'EMA5',
   refP95: 'P95',
   refAvg: 'AVG',
@@ -154,7 +156,8 @@ const TREND_ZH: TrendTranslations = {
   statHighCache: '≥80%',
   statHeadroom: '余量估算',
   statCompacts: '压缩次数',
-  statTurns: (n) => `~${n}轮`,
+  statTurns: (n) => (n <= 0 ? '<1轮' : `~${n}轮`),
+  statCompactSoon: '即将压缩',
   refEma: 'EMA5',
   refP95: 'P95',
   refAvg: '均值',

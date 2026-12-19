@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   parseErrorStepPayload,
 } from '../lib/protobuf.ts';
+import { computeHeadroomFromInvocations } from '../lib/statusline/format.ts';
 import {
   classifyApiError,
   clipLiveStreamText,
@@ -21,6 +22,7 @@ import {
   readDurationSec,
   readTelemetry,
   readVarint,
+  resolveLiveFallbackStep,
   resolveLsGeneratorModel,
 } from '../server.ts';
 import {
@@ -1037,4 +1039,121 @@ test('extractLiveStepFromTrajectory detects live stepType=17 retrying loop and a
   assert.equal(streamAfterRetry.liveStep?.stepType, 15);
   assert.equal(streamAfterRetry.liveStep?.retryAttempt, 2);
   assert.equal(streamAfterRetry.liveStep?.retryHttpStatus, 503);
+});
+
+test('resolveLiveFallbackStep promotes long near-limit fallbacks to auto-compaction without false positives', () => {
+  const t0 = 1_797_435_164_000;
+  const baseFallback = extractLiveStepFromTrajectory({
+    stepCount: 1022,
+    runStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastModifiedTime: new Date(t0).toISOString(),
+    nowMs: t0,
+    steps: [
+      { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { generatorModel: 'gemini-4-neon' } },
+      { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', metadata: { generatorModel: 'gemini-4-neon' } },
+    ],
+  }).liveStep;
+  assert.equal(baseFallback.syntheticFallback, true);
+  assert.equal(baseFallback.fallbackSinceMs, t0);
+
+  const nearLimitTel = {
+    latest: {
+      stepIdx: 1018,
+      totalContext: 542_715,
+      totalPromptTokens: 509_291,
+      outputTokens: 1_416,
+      contextLimit: 512_000,
+    },
+    invocations: [{ idx: 0, totalContext: 542_715, contextLimit: 512_000 }],
+    compactions: [],
+    trailingPayloadBytes: 23_606,
+    pendingCompact: null,
+    activeRetry: null,
+  };
+
+  // 1. Brief inter-step gap (<2s) stays WAIT TTFT to avoid false positives on normal tool -> planner handoffs
+  const early = resolveLiveFallbackStep(baseFallback, nearLimitTel, t0 + 800);
+  assert.equal(early.promotedKind, 'none');
+  assert.equal(early.step.stepType, 15);
+
+  // 2. Sustained (>=2s) near-limit fallback promotes to COMPACTING (stepType 23)
+  const promoted = resolveLiveFallbackStep(baseFallback, nearLimitTel, t0 + 2_500);
+  assert.equal(promoted.promotedKind, 'auto_compact');
+  assert.equal(promoted.step.stepType, 23);
+  assert.equal(promoted.step.statusName, 'COMPACTING');
+  assert.equal(promoted.step.autoCompactInferred, true);
+
+  // 3. Normal mid-session context well below limit never promotes even after 15s
+  const calmTel = {
+    ...nearLimitTel,
+    latest: { stepIdx: 50, totalContext: 180_000, totalPromptTokens: 175_000, outputTokens: 800, contextLimit: 512_000 },
+    trailingPayloadBytes: 4_000,
+  };
+  const calm = resolveLiveFallbackStep(baseFallback, calmTel, t0 + 15_000);
+  assert.equal(calm.promotedKind, 'none');
+  assert.equal(calm.step.stepType, 15);
+
+  // 4. Safety-filter retry gap never promotes to compaction even near limit
+  const retryStep = { ...baseFallback, retryInfo: { kind: 'safety_filter', blockedCount: 1 } };
+  const retryRes = resolveLiveFallbackStep(retryStep, nearLimitTel, t0 + 10_000);
+  assert.equal(retryRes.promotedKind, 'none');
+  assert.equal(retryRes.step.stepType, 15);
+
+  // 5. Already post-compact trailing checkpoint never re-promotes
+  const postCompactTel = {
+    ...nearLimitTel,
+    compactions: [{ stepIdx: 1022, afterGmIdx: 1, afterCtx: 46_847 }],
+  };
+  const postCompact = resolveLiveFallbackStep(baseFallback, postCompactTel, t0 + 10_000);
+  assert.equal(postCompact.promotedKind, 'none');
+
+  // 6. Manual /compact pendingCompact promotes immediately (0ms delay)
+  const manualTel = { ...calmTel, pendingCompact: { stepIdx: 51, createdAtMs: t0 - 100 } };
+  const manual = resolveLiveFallbackStep(baseFallback, manualTel, t0 + 100);
+  assert.equal(manual.promotedKind, 'manual_compact');
+  assert.equal(manual.step.stepType, 23);
+  assert.equal(manual.step.statusName, 'COMPACTING');
+});
+
+test('readTelemetry tracks trailingPayloadBytes after latest planner step and computeHeadroomFromInvocations preserves medianDelta at limit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-autocompact-'));
+  try {
+    const dbPath = join(dir, 'autocompact.db');
+    const db = createSchema(dbPath);
+    const t0 = 1_797_435_000;
+
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1535, cached: 450_000, newIn: 20_000, output: 1_000, reportedCtx: 490_000, ctxLimit: 512_000, extraKv: [['last_step_index', '0']] }),
+    );
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      1,
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1535, cached: 495_000, newIn: 14_000, output: 1_200, reportedCtx: 542_000, ctxLimit: 512_000, extraKv: [['last_step_index', '2']] }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      0, 14, 3, buildStepMetadata({ createdSec: t0 }), null,
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      1, 15, 3, buildStepMetadata({ createdSec: t0 + 1, streamStartSec: t0 + 3, completedSec: t0 + 8, gmIdx: 0, modelEnum: 1535 }), buildPlannerStepPayload({ reply: 'step1' }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      2, 132, 3, buildStepMetadata({ createdSec: t0 + 8, completedSec: t0 + 9, gmIdx: 0, modelEnum: 1535 }), Buffer.alloc(10_000, 65),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      3, 15, 3, buildStepMetadata({ createdSec: t0 + 10, streamStartSec: t0 + 12, completedSec: t0 + 15, gmIdx: 1, modelEnum: 1535 }), buildPlannerStepPayload({ reply: 'step2' }),
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      4, 132, 3, buildStepMetadata({ createdSec: t0 + 15, completedSec: t0 + 16, gmIdx: 1, modelEnum: 1535 }), Buffer.alloc(24_000, 66),
+    );
+    db.close();
+
+    const tel = readTelemetry(dbPath);
+    assert.equal(tel.trailingPayloadBytes, 24_000);
+    const hr = computeHeadroomFromInvocations(tel.invocations, tel.latest.totalContext, tel.latest.contextLimit);
+    assert.ok(hr);
+    assert.equal(hr.turns, 0);
+    assert.equal(hr.medianDelta, 52_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

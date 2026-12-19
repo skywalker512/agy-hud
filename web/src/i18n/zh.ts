@@ -108,9 +108,43 @@ export const zh: Translations = {
   genSubOk: (tok, sec) => `${tok} tok · ${sec}`,
   e2eSub: (ttft, tot) => `TTFT ${ttft} · 共 ${tot}`,
   cacheBadge: (pct) => (pct === null ? '缓存 --' : `缓存 ${pct.toFixed(1)}%`),
-  headroomLabel: (n) => `约余 ${n} 轮`,
-  headroomTip: (n, avgDelta) =>
-    `上下文余量估算：约还能进行 ${n} 轮\n按近期中位每轮增量 ~${avgDelta.toLocaleString()} tok 估算`,
+  headroomLabel: (n, atLimit) => (atLimit ? '即将压缩' : n === 0 ? '<1 轮' : `约余 ${n} 轮`),
+  headroomAtLimitSub: (apiPromptStr, apiRemStr, limitStr) =>
+    apiPromptStr && apiRemStr ? `实测 ${apiPromptStr} · 余 ${apiRemStr}` : `已达 ${limitStr} 压缩线`,
+  headroomTip: (n, avgDelta, opts) => {
+    if (opts?.atLimit) {
+      const lim = opts.limit || 0;
+      const used = opts.totalUsed || 0;
+      const apiTok = opts.apiPromptTokens || 0;
+      const apiRem = opts.apiRemaining || 0;
+      const lines = [
+        `已达 ${lim.toLocaleString()} 自动压缩阈值（客户端拆解估算 ${used.toLocaleString()} tok）`,
+      ];
+      if (apiTok > 0) {
+        lines.push(
+          apiRem > 0
+            ? `API 实测输入：${apiTok.toLocaleString()} tok（距压缩线还差 ~${apiRem.toLocaleString()} tok）`
+            : `API 实测输入：${apiTok.toLocaleString()} tok（已触达压缩线，下步即自动压缩）`,
+        );
+      }
+      lines.push('Antigravity 按 API 实测输入触发自动压缩，本地拆解估算可能略有偏差。');
+      if (avgDelta > 0) {
+        lines.push(`近期中位每轮增量：~${avgDelta.toLocaleString()} tok`);
+      }
+      return lines.join('\n');
+    }
+    if (n === 0) {
+      return `上下文余量估算：不足 1 轮（即将触发自动压缩）\n按近期中位每轮增量 ~${avgDelta.toLocaleString()} tok 估算`;
+    }
+    return `上下文余量估算：约还能进行 ${n} 轮\n按近期中位每轮增量 ~${avgDelta.toLocaleString()} tok 估算`;
+  },
+  ctxHeaderRatioTip: (used, limit, apiPrompt) =>
+    `客户端拆解估算：${used.toLocaleString()} tok / 自动压缩阈值 ${limit.toLocaleString()} tok\n` +
+    `API 实测输入：${apiPrompt.toLocaleString()} tok（${
+      apiPrompt >= limit
+        ? '已达自动压缩线'
+        : `距自动压缩线还差 ~${(limit - apiPrompt).toLocaleString()} tok`
+    }）\n自动压缩以 API 实测输入为准，模型物理窗口大于此阈值。`,
   segTip: (name, tok, winPct, usedPct) =>
     `${name}: ${tok.toLocaleString()} tok（占窗口 ${winPct.toFixed(1)}% · 占已用 ${usedPct.toFixed(1)}%）`,
   tipBuf: (idx, m, ms, e2e, tok, cache, ttft) =>
@@ -649,6 +683,7 @@ export const zh: Translations = {
 
   cacheDiagTag: (kind) => {
     if (kind === 'side_cold') return 'Side 冷启';
+    if (kind === 'effort_switch') return '切换强度';
     if (kind === 'sys_prefix_only') return '仅系统前缀';
     if (kind === 'partial_prefix') return '部分回退';
     if (kind === 'ttl_expired') return '缓存过期';
@@ -657,7 +692,7 @@ export const zh: Translations = {
     if (kind === 'gemini_2k_floor') return '2K 尾窗';
     return '';
   },
-  cacheDiagTip: ({ kind, cachedStr, prevStr, gapStr, costStr, sysPrefixOnly, sessionChanged, revertStep }) => {
+  cacheDiagTip: ({ kind, cachedStr, prevStr, gapStr, costStr, sysPrefixOnly, sessionChanged, revertStep, fromEffort, toEffort }) => {
     if (kind === 'side_cold') {
       return (
         `Side（/btw）首轮分叉冷启动\n` +
@@ -666,6 +701,16 @@ export const zh: Translations = {
           ? `仅命中共享的 Tools + 系统提示词前缀（${cachedStr}），父对话聊天历史（${prevStr}）全部重算。`
           : `父对话上下文（${prevStr}）全量重算（仅命中 ${cachedStr}）。`) +
         `${costStr ? `\n冷启动额外重算成本：+${costStr}` : ''}`
+      );
+    }
+    if (kind === 'effort_switch') {
+      const switchLabel = fromEffort && toEffort ? `${fromEffort} → ${toEffort}` : '不同思考强度';
+      return (
+        `切换思考强度（${switchLabel}）触发缓存重置。\n` +
+        (sysPrefixOnly
+          ? `仅命中系统前缀（${cachedStr}），上一轮 ${prevStr} tokens 对话历史重算。`
+          : `上一轮 ${prevStr} tokens 全量重算（命中 ${cachedStr}）。`) +
+        `${gapStr ? `\n空闲间隔：${gapStr}` : ''}${costStr ? `${gapStr ? ' · ' : '\n'}额外成本：+${costStr}` : ''}`
       );
     }
     if (kind === 'sys_prefix_only') {

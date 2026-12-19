@@ -340,8 +340,13 @@ export async function buildInspectReport(
   }
   if (!advisories.some((a) => a.id === 'cold_compact')) {
     if (ctxPct >= 85) {
+      const hrNote = headroom
+        ? headroom.turns === 0
+          ? ' (compaction imminent)'
+          : ` (~${headroom.turns} turns remaining)`
+        : '';
       hints.push(
-        `Context window is at ${ctxPct.toFixed(1)}%${headroom ? ` (~${headroom.turns} turns remaining)` : ''}; consider running /compact soon.`,
+        `Context window is at ${ctxPct.toFixed(1)}%${hrNote}; consider running /compact soon.`,
       );
     } else if (headroom && headroom.turns <= 4) {
       hints.push(`Estimated context headroom is low (~${headroom.turns} turns before compaction).`);

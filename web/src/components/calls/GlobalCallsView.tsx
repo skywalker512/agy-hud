@@ -45,7 +45,7 @@ export interface GlobalCallsViewProps {
 type FeedMode = 'slowest' | 'coldest' | 'recent';
 type SourceFilter = 'all' | 'app' | 'cli';
 
-const WINDOWS: readonly GlobalCallsWindow[] = ['24h', '7d', '30d'];
+const WINDOWS: readonly GlobalCallsWindow[] = ['1h', '6h', '24h', '7d', '30d'];
 const METRICS: readonly GlobalCallsMetric[] = ['ttft', 'tps', 'cache', 'calls'];
 const INITIAL_FEED_LIMIT = 12;
 
@@ -357,7 +357,16 @@ function GlobalCallsViewImpl({
 
   const barW = useMemo(() => {
     if (metric !== 'calls' || plotPoints.length === 0) return 6;
-    const maxSlots = windowRange === '24h' ? 48 : windowRange === '7d' ? 28 : 31;
+    const maxSlots =
+      windowRange === '1h'
+        ? 12
+        : windowRange === '6h'
+          ? 24
+          : windowRange === '24h'
+            ? 48
+            : windowRange === '7d'
+              ? 28
+              : 31;
     return clamp((plotW / maxSlots) * 0.72, 3.5, 16);
   }, [metric, plotPoints.length, plotW, windowRange]);
 
@@ -373,12 +382,23 @@ function GlobalCallsViewImpl({
     if (buckets.length === 1) {
       return [{ x: toX(buckets[0], 0), label: buckets[0].label, anchor: 'middle' as const }];
     }
-    const midIdx = Math.floor((buckets.length - 1) / 2);
     const lastIdx = buckets.length - 1;
+    const firstX = toX(buckets[0], 0);
+    const lastX = toX(buckets[lastIdx], lastIdx);
+    if (Math.abs(lastX - firstX) < 52) {
+      return [{ x: (firstX + lastX) / 2, label: buckets[lastIdx].label, anchor: 'middle' as const }];
+    }
+    if (Math.abs(lastX - firstX) < 110) {
+      return [
+        { x: firstX, label: buckets[0].label, anchor: 'start' as const },
+        { x: lastX, label: buckets[lastIdx].label, anchor: 'end' as const },
+      ];
+    }
+    const midIdx = Math.floor((buckets.length - 1) / 2);
     return [
-      { x: toX(buckets[0], 0), label: buckets[0].label, anchor: 'start' as const },
+      { x: firstX, label: buckets[0].label, anchor: 'start' as const },
       { x: toX(buckets[midIdx], midIdx), label: buckets[midIdx].label, anchor: 'middle' as const },
-      { x: toX(buckets[lastIdx], lastIdx), label: buckets[lastIdx].label, anchor: 'end' as const },
+      { x: lastX, label: buckets[lastIdx].label, anchor: 'end' as const },
     ];
   }, [buckets, toX]);
 
@@ -589,8 +609,17 @@ function GlobalCallsViewImpl({
               <span>{t.gcLoading}</span>
             </div>
           ) : !hasData || plotPoints.length === 0 ? (
-            <div className="l2-well px-3 py-6 text-center font-hud text-[11px] text-hud-muted">
-              {t.gcNoData}
+            <div className="l2-well px-3 py-5 text-center font-hud text-[11px] text-hud-muted flex flex-col items-center gap-2">
+              <span>{t.gcNoData}</span>
+              {report?.suggestedWindow && (
+                <button
+                  type="button"
+                  className="hud-btn !py-1 !px-2.5 !text-[10.5px]"
+                  onClick={() => onSelectWindow(report.suggestedWindow!)}
+                >
+                  {isZh ? `查看近 ${report.suggestedWindow}` : `Switch to ${report.suggestedWindow}`}
+                </button>
+              )}
             </div>
           ) : (
             <svg

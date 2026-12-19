@@ -623,7 +623,7 @@ export function extractLiveStepFromTrajectory({
         ? { code: 2, name: String(st.status).replace(/^CORTEX_STEP_STATUS_/, '') || 'RUNNING' }
         : null);
 
-    if (st.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+    if (st.type === 'CORTEX_STEP_TYPE_CHECKPOINT' || /COMPACT|CHECKPOINT/i.test(String(st.type || ''))) {
       const isTerminalCheckpoint = Boolean(
         (st.status && st.status !== 'CORTEX_STEP_STATUS_UNSPECIFIED' && LS_TERMINAL_STEP_STATUSES.has(st.status))
         || parseIsoMs(meta.completedAt) > 0
@@ -830,8 +830,83 @@ export function extractLiveStepFromTrajectory({
       replyChars: 0,
       toolCalls: [],
       syntheticFallback: !isCompactRun,
+      ...(!isCompactRun ? { fallbackSinceMs: nowMs } : {}),
       ...(fbRetryInfo ? { retryInfo: fbRetryInfo } : {}),
     },
+  };
+}
+
+export const AUTO_COMPACT_FALLBACK_DELAY_MS = 2_000;
+
+export function resolveLiveFallbackStep(
+  lsStep: any,
+  telemetry: any,
+  nowMs = Date.now(),
+): { step: any; promotedKind: 'none' | 'manual_compact' | 'auto_compact' } {
+  if (!lsStep || !lsStep.syntheticFallback) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  if (telemetry?.pendingCompact) {
+    return {
+      step: {
+        ...lsStep,
+        stepType: 23,
+        statusName: 'COMPACTING',
+        createdAtMs:
+          telemetry.pendingCompact.startedAtMs ||
+          telemetry.pendingCompact.createdAtMs ||
+          lsStep.createdAtMs,
+      },
+      promotedKind: 'manual_compact',
+    };
+  }
+  if (lsStep.retryInfo || telemetry?.activeRetry) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  const latest = telemetry?.latest || null;
+  const invs = Array.isArray(telemetry?.invocations) ? telemetry.invocations : [];
+  const compactions = Array.isArray(telemetry?.compactions) ? telemetry.compactions : [];
+  const lastCmp = compactions.length ? compactions[compactions.length - 1] : null;
+  const isPostCompact = Boolean(
+    lastCmp &&
+      lastCmp.afterCtx > 0 &&
+      (lastCmp.afterGmIdx !== null && lastCmp.afterGmIdx !== undefined
+        ? lastCmp.afterGmIdx >= invs.length
+        : lastCmp.stepIdx > (latest?.stepIdx ?? -1)),
+  );
+  if (isPostCompact) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  const limit = Number(latest?.contextLimit || 0);
+  if (!(limit > 0)) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  const basePrompt = Number(latest?.totalPromptTokens || latest?.totalContext || 0);
+  const latestCtx = Number(latest?.totalContext || 0);
+  const outTok = Number(latest?.outputTokens || 0);
+  const trailingBytes = Number(telemetry?.trailingPayloadBytes || 0);
+  const projectedPrompt = basePrompt + outTok + Math.round(trailingBytes / 4);
+  const atThreshold =
+    projectedPrompt >= limit * 0.985 ||
+    (basePrompt >= limit * 0.96 && latestCtx >= limit);
+  if (!atThreshold) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  const observedSinceMs =
+    lsStep.fallbackSinceMs > 0
+      ? lsStep.fallbackSinceMs
+      : (lsStep.createdAtMs || nowMs);
+  if (nowMs - observedSinceMs < AUTO_COMPACT_FALLBACK_DELAY_MS) {
+    return { step: lsStep, promotedKind: 'none' };
+  }
+  return {
+    step: {
+      ...lsStep,
+      stepType: 23,
+      statusName: 'COMPACTING',
+      autoCompactInferred: true,
+    },
+    promotedKind: 'auto_compact',
   };
 }
 
@@ -928,11 +1003,14 @@ export async function fetchLiveActiveStep(
     if (
       val?.liveStep?.syntheticFallback &&
       prevFallback &&
-      val.liveStep.idx === prevFallback.idx &&
-      prevFallback.createdAtMs > 0 &&
-      val.liveStep.createdAtMs > prevFallback.createdAtMs
+      val.liveStep.idx === prevFallback.idx
     ) {
-      val.liveStep.createdAtMs = prevFallback.createdAtMs;
+      if (prevFallback.createdAtMs > 0 && val.liveStep.createdAtMs > prevFallback.createdAtMs) {
+        val.liveStep.createdAtMs = prevFallback.createdAtMs;
+      }
+      if (prevFallback.fallbackSinceMs > 0) {
+        val.liveStep.fallbackSinceMs = prevFallback.fallbackSinceMs;
+      }
     }
     liveStepCache.set(cascadeId, { atMs: Date.now(), value: val, inFlight: null });
     if (liveStepCache.size > 24) {

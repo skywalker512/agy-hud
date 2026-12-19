@@ -8,6 +8,10 @@ import {
 } from '../lib/global-calls.ts';
 
 test('parseGlobalCallsWindow handles aliases and defaults cleanly', () => {
+  assert.equal(parseGlobalCallsWindow('1h'), '1h');
+  assert.equal(parseGlobalCallsWindow('60m'), '1h');
+  assert.equal(parseGlobalCallsWindow('6h'), '6h');
+  assert.equal(parseGlobalCallsWindow('2h'), '6h');
   assert.equal(parseGlobalCallsWindow('24h'), '24h');
   assert.equal(parseGlobalCallsWindow('1d'), '24h');
   assert.equal(parseGlobalCallsWindow('7d'), '7d');
@@ -15,7 +19,7 @@ test('parseGlobalCallsWindow handles aliases and defaults cleanly', () => {
   assert.equal(parseGlobalCallsWindow('30d'), '30d');
   assert.equal(parseGlobalCallsWindow('1m'), '30d');
   assert.equal(parseGlobalCallsWindow('invalid', '24h'), '24h');
-  assert.equal(parseGlobalCallsWindow(undefined), '7d');
+  assert.equal(parseGlobalCallsWindow(undefined), '1h');
 });
 
 test('buildGlobalCallsReport aggregates cross-session all-model metrics, deduplicates, and filters by family', () => {
@@ -133,6 +137,17 @@ test('buildGlobalCallsReport aggregates cross-session all-model metrics, dedupli
     ],
   };
 
+  // 1h window (default): 5m buckets; only the call at nowMs - 1h is right on boundary, test 1h vs 6h
+  const r1h = buildGlobalCallsReport(graph, { window: '1h', nowMs });
+  assert.equal(r1h.bucketMs, 5 * 60_000);
+  assert.equal(r1h.summary.calls, 1);
+  assert.equal(r1h.suggestedWindow, null);
+
+  // 6h window: 15m buckets; includes both calls from c1 (1h and 2h ago)
+  const r6h = buildGlobalCallsReport(graph, { window: '6h', nowMs });
+  assert.equal(r6h.bucketMs, 15 * 60_000);
+  assert.equal(r6h.summary.calls, 2);
+
   // 24h window: only c1's 2 deduplicated calls
   const r24 = buildGlobalCallsReport(graph, { window: '24h', nowMs });
   assert.equal(r24.available, true);
@@ -183,6 +198,42 @@ test('buildGlobalCallsReport aggregates cross-session all-model metrics, dedupli
   assert.match(md, /AGY-HUD Global Calls \(7d · All Models\)/);
   assert.match(md, /gemini-4-neon/);
   assert.match(md, /claude-opus-5-5/);
+});
+
+test('buildGlobalCallsReport suggests the shortest non-empty wider window when short window is empty', () => {
+  const nowMs = Date.UTC(2026, 11, 11, 12, 0, 0);
+  const graph = {
+    indexing: false,
+    totalDbFiles: 1,
+    summaries: [
+      {
+        id: 'c-old',
+        title: 'Earlier Today',
+        source: 'app',
+        latestTsMs: nowMs - 3 * 3_600_000,
+        costUSD: 0.5,
+        recentCalls: [
+          {
+            ts: nowMs - 3 * 3_600_000,
+            source: 'app',
+            poolKey: 'gemini',
+            family: 'gemini-4-neon',
+            newInput: 8_000,
+            cachedInput: 40_000,
+            outputTokens: 500,
+            costUSD: 0.05,
+            ttftSec: 3.2,
+            genTps: 190,
+            botId: 'b-old',
+          },
+        ],
+      },
+    ],
+  };
+
+  const r1h = buildGlobalCallsReport(graph, { window: '1h', nowMs });
+  assert.equal(r1h.summary.calls, 0);
+  assert.equal(r1h.suggestedWindow, '6h');
 });
 
 test('buildGlobalCallsReport handles empty graph gracefully', () => {

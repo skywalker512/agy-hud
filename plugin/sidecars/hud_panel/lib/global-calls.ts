@@ -7,7 +7,7 @@
  */
 import { localDayKey } from './constants.ts';
 
-export type GlobalCallsWindow = '24h' | '7d' | '30d';
+export type GlobalCallsWindow = '1h' | '6h' | '24h' | '7d' | '30d';
 
 export interface GlobalCallsSummary {
   calls: number;
@@ -119,6 +119,7 @@ export interface GlobalCallsReport {
   windowEndMs: number;
   bucketMs: number;
   family: string;
+  suggestedWindow: GlobalCallsWindow | null;
   indexing: boolean;
   indexedCount: number;
   dbCount: number;
@@ -160,13 +161,19 @@ interface NormalizedCall {
   isSevereTtft: boolean;
 }
 
+const WINDOW_ORDER: readonly GlobalCallsWindow[] = ['1h', '6h', '24h', '7d', '30d'];
+
 const WINDOW_DURATION_MS: Record<GlobalCallsWindow, number> = {
+  '1h': 1 * 3_600_000,
+  '6h': 6 * 3_600_000,
   '24h': 24 * 3_600_000,
   '7d': 7 * 86_400_000,
   '30d': 30 * 86_400_000,
 };
 
 const WINDOW_BUCKET_MS: Record<GlobalCallsWindow, number> = {
+  '1h': 5 * 60_000,
+  '6h': 15 * 60_000,
   '24h': 30 * 60_000,
   '7d': 6 * 3_600_000,
   '30d': 86_400_000,
@@ -181,9 +188,11 @@ const SEVERE_TTFT_SEC = 10;
 const reportCache = new Map<string, GlobalCallsReport>();
 const MAX_CACHE_ENTRIES = 16;
 
-export function parseGlobalCallsWindow(raw: unknown, fallback: GlobalCallsWindow = '7d'): GlobalCallsWindow {
-  if (raw === '24h' || raw === '7d' || raw === '30d') return raw;
+export function parseGlobalCallsWindow(raw: unknown, fallback: GlobalCallsWindow = '1h'): GlobalCallsWindow {
+  if (raw === '1h' || raw === '6h' || raw === '24h' || raw === '7d' || raw === '30d') return raw;
   const s = String(raw || '').trim().toLowerCase();
+  if (s === '1h' || s === '60m') return '1h';
+  if (s === '6h' || s === '2h') return '6h';
   if (s === '24h' || s === '1d') return '24h';
   if (s === '7d' || s === '1w') return '7d';
   if (s === '30d' || s === '1m') return '30d';
@@ -223,7 +232,7 @@ function formatBucketLabel(bucketMs: number, win: GlobalCallsWindow): string {
   if (win === '30d') return `${mm}-${dd}`;
   const hh = pad2(d.getHours());
   const mi = pad2(d.getMinutes());
-  if (win === '24h') return `${hh}:${mi}`;
+  if (win === '1h' || win === '6h' || win === '24h') return `${hh}:${mi}`;
   return `${mm}-${dd} ${hh}:00`;
 }
 
@@ -352,7 +361,7 @@ export function buildGlobalCallsReport(
   graph: any,
   opts: BuildGlobalCallsOptions = {},
 ): GlobalCallsReport {
-  const win = parseGlobalCallsWindow(opts.window, '7d');
+  const win = parseGlobalCallsWindow(opts.window, '1h');
   const familyFilter = typeof opts.family === 'string' && opts.family.trim() && opts.family !== 'all'
     ? opts.family.trim()
     : 'all';
@@ -372,10 +381,14 @@ export function buildGlobalCallsReport(
 
   const seenBotTs = new Set<string>();
   const windowCalls: NormalizedCall[] = [];
+  let latestAnyCallTs = 0;
 
   for (let i = 0; i < summaries.length; i++) {
     const s = summaries[i];
     if (!s || !Array.isArray(s.recentCalls) || s.recentCalls.length === 0) continue;
+    if (typeof s.latestTsMs === 'number' && s.latestTsMs > latestAnyCallTs && s.latestTsMs <= nowMs + 60_000) {
+      latestAnyCallTs = s.latestTsMs;
+    }
     if (typeof s.latestTsMs === 'number' && s.latestTsMs > 0 && s.latestTsMs < windowStartMs) continue;
     const convId = String(s.id || '');
     const convTitle = (sqTitles?.get(convId) || s.title || '').trim();
@@ -384,6 +397,7 @@ export function buildGlobalCallsReport(
     for (let j = 0; j < s.recentCalls.length; j++) {
       const c = s.recentCalls[j];
       const ts = Number(c?.ts || 0);
+      if (ts > latestAnyCallTs && ts <= nowMs + 60_000) latestAnyCallTs = ts;
       if (!(ts >= windowStartMs && ts <= nowMs + 60_000)) continue;
       if (c.botId) {
         const dedupKey = `${c.botId}:${ts}`;
@@ -551,6 +565,18 @@ export function buildGlobalCallsReport(
     .slice(0, anomalyLimit)
     .map(toAnomalyItem);
 
+  let suggestedWindow: GlobalCallsWindow | null = null;
+  if (windowCalls.length === 0 && latestAnyCallTs > 0) {
+    const curIdx = WINDOW_ORDER.indexOf(win);
+    for (let k = curIdx + 1; k < WINDOW_ORDER.length; k++) {
+      const cand = WINDOW_ORDER[k];
+      if (latestAnyCallTs >= nowMs - WINDOW_DURATION_MS[cand]) {
+        suggestedWindow = cand;
+        break;
+      }
+    }
+  }
+
   const report: GlobalCallsReport = {
     available: true,
     generatedAtMs: nowMs,
@@ -559,6 +585,7 @@ export function buildGlobalCallsReport(
     windowEndMs: nowMs,
     bucketMs,
     family: effectiveFamily,
+    suggestedWindow,
     indexing: Boolean(graph?.indexing),
     indexedCount: summaries.length,
     dbCount: Number(graph?.totalDbFiles || summaries.length),

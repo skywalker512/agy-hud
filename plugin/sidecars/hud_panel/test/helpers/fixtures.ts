@@ -132,6 +132,7 @@ export function buildApiErrorStepPayload(message: string): Buffer {
 
 export function buildStepMetadata({
   createdSec = 0,
+  startedSec = 0,
   streamStartSec = 0,
   completedSec = 0,
   endSec = 0,
@@ -140,6 +141,7 @@ export function buildStepMetadata({
   gmIdx = null,
 }: {
   createdSec?: number;
+  startedSec?: number;
   streamStartSec?: number;
   completedSec?: number;
   endSec?: number;
@@ -155,6 +157,7 @@ export function buildStepMetadata({
   if (endSec > 0) parts.push(bField(8, durationMsg(endSec)));
   if (modelEnum !== null) parts.push(vField(11, modelEnum));
   if (gmIdx !== null) parts.push(bField(20, vField(3, gmIdx)));
+  if (startedSec > 0) parts.push(bField(32, durationMsg(startedSec)));
   return Buffer.concat(parts);
 }
 

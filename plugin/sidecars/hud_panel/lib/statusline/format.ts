@@ -417,7 +417,6 @@ export function computeHeadroomFromInvocations(
   if (!(limit > 0) || !(used >= 0) || !Array.isArray(invocations) || invocations.length < 2) {
     return null;
   }
-  if (used >= limit) return { turns: 0, medianDelta: 0 };
 
   let startIdx = 0;
   for (let i = invocations.length - 1; i > 0; i--) {
@@ -452,13 +451,18 @@ export function computeHeadroomFromInvocations(
       deltas.push(d);
     }
   }
-  if (!deltas.length) return null;
-  const recentDeltas = deltas.slice(-6).sort((a, b) => a - b);
-  const mid = Math.floor(recentDeltas.length / 2);
-  const medianDelta =
-    recentDeltas.length % 2 === 1
-      ? recentDeltas[mid]
-      : (recentDeltas[mid - 1] + recentDeltas[mid]) / 2;
+  let medianDelta = 0;
+  if (deltas.length) {
+    const recentDeltas = deltas.slice(-6).sort((a, b) => a - b);
+    const mid = Math.floor(recentDeltas.length / 2);
+    medianDelta =
+      recentDeltas.length % 2 === 1
+        ? recentDeltas[mid]
+        : (recentDeltas[mid - 1] + recentDeltas[mid]) / 2;
+  }
+  if (used >= limit) {
+    return { turns: 0, medianDelta: medianDelta > 0 ? Math.round(medianDelta) : 0 };
+  }
   if (!(medianDelta > 0)) return null;
   const remaining = Math.max(0, limit - used);
   const turns = Math.max(0, Math.floor(remaining / medianDelta));

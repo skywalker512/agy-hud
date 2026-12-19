@@ -269,6 +269,8 @@ function InvocationRowImpl({
         sysPrefixOnly: diag.sysPrefixOnly,
         sessionChanged: diag.sessionChanged,
         revertStep: diag.revertStepIdx,
+        fromEffort: diag.fromEffort,
+        toEffort: diag.toEffort,
       })
     : undefined;
 

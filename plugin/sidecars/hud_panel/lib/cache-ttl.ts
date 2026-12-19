@@ -18,6 +18,86 @@ import { computeBaseReferenceUSD, resolveModelFamily } from './quota-solver.ts';
 export type CacheProviderKind = 'claude' | 'gemini' | 'other';
 export type CacheConfidence = 'fitted' | 'provisional' | 'prior';
 
+export interface ModelVariantIdentity {
+  modelEnum?: number | null;
+  modelId?: string;
+  modelDisplay?: string;
+  model?: string;
+}
+
+export type ModelSwitchKind = 'same' | 'effort_switch' | 'model_switch';
+
+const DISPLAY_EFFORT_RE = /\((xhigh|max|high|medium|low|minimal|extra[- ]?low)\)\s*$/i;
+const ID_EFFORT_RE = /-(xhigh|max|high|medium|low|minimal|extra-low)(?:-thinking)?$/i;
+
+const EFFORT_LABELS: Record<string, string> = {
+  xhigh: 'XHigh',
+  max: 'Max',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+  minimal: 'Minimal',
+  'extra-low': 'Extra Low',
+};
+
+export function extractThinkingEffort(v: Pick<ModelVariantIdentity, 'modelId' | 'modelDisplay' | 'model'>): string {
+  const disp = String(v.modelDisplay || '').trim();
+  const mDisp = DISPLAY_EFFORT_RE.exec(disp);
+  if (mDisp) {
+    const key = mDisp[1].toLowerCase().replace(/\s+/g, '-');
+    return EFFORT_LABELS[key] || mDisp[1];
+  }
+  for (const raw of [v.modelId, v.model]) {
+    const s = String(raw || '').trim();
+    const mId = ID_EFFORT_RE.exec(s);
+    if (mId) {
+      const key = mId[1].toLowerCase();
+      return EFFORT_LABELS[key] || mId[1];
+    }
+  }
+  return '';
+}
+
+export function isSameModelVariant(a: ModelVariantIdentity, b: ModelVariantIdentity): boolean {
+  const aModel = String(a.model || a.modelId || '').trim().toLowerCase();
+  const bModel = String(b.model || b.modelId || '').trim().toLowerCase();
+  if (!aModel || !bModel || aModel !== bModel) return false;
+  const hasBothEnums = a.modelEnum != null && b.modelEnum != null;
+  if (hasBothEnums && a.modelEnum !== b.modelEnum) return false;
+  const aEffort = extractThinkingEffort(a);
+  const bEffort = extractThinkingEffort(b);
+  if (aEffort && bEffort && aEffort !== bEffort) return false;
+  if (!hasBothEnums && aEffort !== bEffort) return false;
+  return true;
+}
+
+export function classifyModelTransition(
+  prev: ModelVariantIdentity,
+  curr: ModelVariantIdentity,
+): { kind: ModelSwitchKind; fromEffort?: string; toEffort?: string } {
+  if (isSameModelVariant(prev, curr)) {
+    return { kind: 'same' };
+  }
+  const prevFam = resolveModelFamily(prev.modelId || '', prev.modelDisplay || '', prev.model || '');
+  const currFam = resolveModelFamily(curr.modelId || '', curr.modelDisplay || '', curr.model || '');
+  const fromEffort = extractThinkingEffort(prev);
+  const toEffort = extractThinkingEffort(curr);
+  const prevIsOrch = /orchestrator/i.test(`${prev.modelId || ''} ${prev.modelDisplay || ''} ${prev.model || ''}`);
+  const currIsOrch = /orchestrator/i.test(`${curr.modelId || ''} ${curr.modelDisplay || ''} ${curr.model || ''}`);
+
+  if (
+    prevFam !== 'unknown'
+    && prevFam === currFam
+    && prevIsOrch === currIsOrch
+    && fromEffort
+    && toEffort
+    && fromEffort !== toEffort
+  ) {
+    return { kind: 'effort_switch', fromEffort, toEffort };
+  }
+  return { kind: 'model_switch' };
+}
+
 export interface CacheGapSample {
   key: string;
   family: string;

@@ -12,6 +12,7 @@ import {
   TERMINAL_STEP_STATUSES,
   UUID_RE,
 } from './constants.ts';
+import { classifyModelTransition } from './cache-ttl.ts';
 import { getLsModelCatalogVersion } from './ls-client.ts';
 import {
   createEmptyMediaPayload,
@@ -83,6 +84,7 @@ export interface TrailingRetryState {
 
 export type CacheDiagKind =
   | 'side_cold'
+  | 'effort_switch'
   | 'sys_prefix_only'
   | 'partial_prefix'
   | 'ttl_expired'
@@ -98,6 +100,8 @@ export interface CacheDiagInfo {
   sysPrefixOnly?: boolean;
   sessionChanged?: boolean;
   revertStepIdx?: number;
+  fromEffort?: string;
+  toEffort?: string;
 }
 
 export interface RevertEvent {
@@ -283,7 +287,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
     const gmRows: any[] = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
     const stepRows: any[] = db.prepare(
-      'SELECT idx, step_type, status, metadata, CASE WHEN step_type IN (14, 15, 17, 23) OR status IN (1, 2) THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'
+      'SELECT idx, step_type, status, metadata, length(step_payload) AS payload_bytes, CASE WHEN step_type IN (14, 15, 17, 23) OR status IN (1, 2) THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'
     ).all();
 
     let trajectoryType = 0;
@@ -491,7 +495,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
           stepType: s.step_type,
           status: s.status || 2,
           statusName: s.step_type === 23 ? 'COMPACTING' : (STEP_STATUS_NAMES[s.status] || 'RUNNING'),
-          createdAtMs: meta.startedAtMs || meta.createdAtMs,
+          createdAtMs: s.step_type === 15 ? (meta.createdAtMs || meta.startedAtMs) : (meta.startedAtMs || meta.createdAtMs),
           streamStartMs: meta.streamStartMs,
           modelEnum: meta.modelEnum,
           toolName: meta.toolName,
@@ -559,6 +563,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       : null;
 
     const invocations: any[] = [];
+    const startMsByInvIdx = new Map<number, number>();
     const localEnumMap = new Map<number, { model: string; modelId: string; modelDisplay: string }>();
     for (const row of gmRows) {
       const parsed = parseGenRow(row.idx, row.data);
@@ -596,6 +601,10 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       const times = linked?.meta;
       const content = linked?.content;
       const timestampMs = times?.completedAtMs || times?.createdAtMs || 0;
+      // On planner steps (step_type=15), fn=1 (createdAtMs) is the true request start while fn=32 tracks completion.
+      const startMs = times?.createdAtMs
+        || (timestampMs > 0 && parsed.totalSec > 0 ? Math.max(0, timestampMs - parsed.totalSec * 1000) : timestampMs);
+      if (startMs > 0) startMsByInvIdx.set(row.idx, startMs);
       const cost = computeCallCost(
         parsed.modelId,
         parsed.modelDisplay,
@@ -850,7 +859,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
           if (!latestMessage && (pEntry.retryMessage || pEntry.errorMessage)) {
             latestMessage = pEntry.retryMessage || pEntry.errorMessage;
           }
-          const startTs = meta.startedAtMs || meta.createdAtMs || 0;
+          const startTs = meta.createdAtMs || meta.startedAtMs || 0;
           const endTs = meta.completedAtMs || meta.endAtMs || startTs;
           if (startTs > 0 && (!firstBlockedAtMs || startTs < firstBlockedAtMs)) firstBlockedAtMs = startTs;
           if (endTs > 0 && (!lastBlockedAtMs || endTs > lastBlockedAtMs)) lastBlockedAtMs = endTs;
@@ -940,8 +949,9 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
           break;
         }
       }
-      const idleGapSec = (beforeInv?.timestampMs && afterInv?.timestampMs)
-        ? Math.max(0, Math.round((afterInv.timestampMs - beforeInv.timestampMs) / 1000))
+      const afterStartMs = afterInv ? (startMsByInvIdx.get(afterInv.idx) || afterInv.timestampMs) : 0;
+      const idleGapSec = (beforeInv?.timestampMs && afterStartMs && afterStartMs >= beforeInv.timestampMs - 5_000)
+        ? Math.max(0, Math.round((afterStartMs - beforeInv.timestampMs) / 1000))
         : null;
       const cacheHitPct = afterInv && afterInv.totalPromptTokens > 0 ? afterInv.cacheHitPct : null;
       const cacheKept = cacheHitPct !== null ? cacheHitPct >= 80 : null;
@@ -1015,10 +1025,15 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       if (inv.totalPromptTokens <= 0) continue;
       const prev = i > 0 ? invocations[i - 1] : null;
       const prevTotal = prev?.totalPromptTokens || 0;
-      const idleGapSec = (prev?.timestampMs && inv.timestampMs && inv.timestampMs >= prev.timestampMs)
-        ? Math.round((inv.timestampMs - prev.timestampMs) / 1000)
+      const currStartMs = startMsByInvIdx.get(inv.idx) || inv.timestampMs;
+      const rawIdleGapSec = (prev?.timestampMs && currStartMs)
+        ? (currStartMs - prev.timestampMs) / 1000
         : undefined;
-      const sameModel = Boolean(prev && prev.model === inv.model);
+      const idleGapSec = rawIdleGapSec !== undefined && rawIdleGapSec >= -5
+        ? Math.max(0, Math.round(rawIdleGapSec))
+        : undefined;
+      const transition = prev ? classifyModelTransition(prev, inv) : { kind: 'model_switch' as const };
+      const sameModel = transition.kind === 'same';
       const compactedBetween = Boolean(prev && compactions.some((cp) => (
         (cp.afterGmIdx !== null && cp.afterGmIdx > prev.idx && cp.afterGmIdx <= inv.idx)
         || (prev.stepIdx !== null && inv.stepIdx !== null && cp.stepIdx > prev.stepIdx && cp.stepIdx < inv.stepIdx)
@@ -1065,6 +1080,23 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
           };
           continue;
         }
+      }
+
+      // 2.5. Thinking effort switch within the same model family (e.g. High -> XHigh)
+      if (prev && prevTotal > 2_000 && !compactedBetween && transition.kind === 'effort_switch') {
+        const retention = inv.cachedInput / prevTotal;
+        if (retention < 0.5) {
+          inv.cacheDiag = {
+            kind: 'effort_switch',
+            idleGapSec,
+            prevPromptTokens: prevTotal,
+            missCostUSD: computeMissExtraUSD(inv, prevTotal),
+            sysPrefixOnly: inv.cachedInput > 0 && inv.cachedInput <= 20_000,
+            fromEffort: transition.fromEffort,
+            toEffort: transition.toEffort,
+          };
+        }
+        continue;
       }
 
       if (!prev || prevTotal <= 2_000 || !sameModel || compactedBetween) continue;
@@ -1228,6 +1260,18 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
     const latest = summaryInvocations.length
       ? summaryInvocations[summaryInvocations.length - 1]
       : (invocations.length ? invocations[invocations.length - 1] : null);
+    const lastCompactStepIdx = compactions.length ? compactions[compactions.length - 1].stepIdx : -1;
+    const trailingCutoffIdx = Math.max(latest?.stepIdx ?? -1, lastCompactStepIdx);
+    let trailingPayloadBytes = 0;
+    if (trailingCutoffIdx >= 0) {
+      for (let i = stepMetaList.length - 1; i >= 0; i--) {
+        const { s } = stepMetaList[i];
+        if (s.idx <= trailingCutoffIdx) break;
+        if (s.step_type === 15 || s.step_type === 23) continue;
+        const pBytes = Number(s.payload_bytes || 0);
+        if (pBytes > 0) trailingPayloadBytes += pBytes;
+      }
+    }
     if (!latestCallMs && stepMetaList.length) {
       for (let i = stepMetaList.length - 1; i >= 0; i--) {
         const m = stepMetaList[i].meta;
@@ -1284,9 +1328,6 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       }
     }
 
-    const lastCompactStepIdx = compactions.length
-      ? compactions[compactions.length - 1].stepIdx
-      : -1;
     const mediaPayload: MediaPayloadSummary = inspectMediaPayload(
       dbPath,
       ownCascadeId || baseName,
@@ -1340,6 +1381,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
             createdAtMs: pendingCompactRaw.startedAtMs || pendingCompactRaw.createdAtMs || 0,
           }
         : null,
+      trailingPayloadBytes,
       compactions,
       reverts,
       forkInfo,
@@ -1472,6 +1514,7 @@ export function createEmptyTelemetry() {
     latestTurnSafety: null,
     trailingRetry: null,
     pendingCompact: null,
+    trailingPayloadBytes: 0,
     compactions: [],
     reverts: [],
     forkInfo: null,

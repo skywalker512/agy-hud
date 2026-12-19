@@ -305,7 +305,16 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
       {/* Clean 2-Item Header: Title (left) + Bold Ratio · Pct (right) */}
       <div className="flex items-baseline justify-between gap-2 min-w-0">
         <span className="card-k">{t.ctxLabel}</span>
-        <span className="font-hud-mono text-[11.5px] font-semibold text-hud-fg tabular-nums whitespace-nowrap">
+        <span
+          className={`font-hud-mono text-[11.5px] font-semibold text-hud-fg tabular-nums whitespace-nowrap${
+            hasContext && !effCtx.isPostCompact && effCtx.promptTokens > 0 && limit > 0 ? ' cursor-help' : ''
+          }`}
+          data-tip={
+            hasContext && !effCtx.isPostCompact && effCtx.promptTokens > 0 && limit > 0
+              ? t.ctxHeaderRatioTip(totalUsed, limit, effCtx.promptTokens)
+              : undefined
+          }
+        >
           {hasContext ? (
             <>
               <span>{approxPrefix}{fmtNum(totalUsed)}</span>
@@ -532,12 +541,31 @@ export function ContextWindowCard({ snap, t }: ContextWindowCardProps) {
       <div className="ctx-micro-strip grid grid-cols-2 gap-1.5 min-w-0">
         <div
           className={`l2-well px-2.5 py-1.5 flex flex-col gap-[1px] min-w-0${headroom ? ' cursor-help' : ''}`}
-          data-tip={headroom ? t.headroomTip(headroom.turns, headroom.medianDelta) : undefined}
+          data-tip={
+            headroom
+              ? t.headroomTip(headroom.turns, headroom.medianDelta, {
+                  atLimit: headroom.atLimit,
+                  totalUsed: headroom.totalUsed,
+                  limit: headroom.limit,
+                  apiPromptTokens: headroom.apiPromptTokens,
+                  apiRemaining: headroom.apiRemaining,
+                })
+              : undefined
+          }
         >
           <span className="font-hud text-[9.5px] font-medium text-hud-muted truncate">{t.ctxMicroHeadroom}</span>
           <span className={`font-hud-mono text-[12px] font-bold tabular-nums truncate ${headroomColor}`}>
-            {headroom ? t.headroomLabel(headroom.turns) : '--'}
+            {headroom ? t.headroomLabel(headroom.turns, headroom.atLimit) : '--'}
           </span>
+          {headroom?.atLimit && (
+            <span className="font-hud text-[9.5px] text-hud-muted tabular-nums truncate leading-tight">
+              {t.headroomAtLimitSub(
+                headroom.apiPromptTokens > 0 && headroom.apiRemaining > 0 ? fmtNum(headroom.apiPromptTokens) : '',
+                headroom.apiPromptTokens > 0 && headroom.apiRemaining > 0 ? fmtNum(headroom.apiRemaining) : '',
+                fmtNum(headroom.limit),
+              )}
+            </span>
+          )}
         </div>
 
         <div

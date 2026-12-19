@@ -52,6 +52,7 @@ import {
   isLoopbackHost,
   normalizeLsBaseUrl,
   quotaCache,
+  resolveLiveFallbackStep,
   resolveLsGeneratorModel,
   schedulePostCallQuotaSample,
 } from './lib/ls-client.ts';
@@ -431,15 +432,33 @@ async function startServer() {
       };
     });
 
+    const cachedTargetTel = target ? getTelemetryCached(target, conversations).telemetry : null;
+    const cachedTrailingRetry = cachedTargetTel?.trailingRetry || null;
+    const isCachedTrailingRetryFresh = Boolean(
+      cachedTrailingRetry
+      && cachedTrailingRetry.lastAttemptAtMs > 0
+      && nowMs - cachedTrailingRetry.lastAttemptAtMs <= 180_000,
+    );
+    let resolvedFallback: { step: any; promotedKind: 'none' | 'manual_compact' | 'auto_compact' } | null = null;
+    if (liveOverlay?.liveStep?.syntheticFallback && cachedTargetTel) {
+      if (cachedTargetTel.pendingCompact || !isCachedTrailingRetryFresh) {
+        try {
+          resolvedFallback = resolveLiveFallbackStep(liveOverlay.liveStep, cachedTargetTel, nowMs);
+        } catch {
+          resolvedFallback = null;
+        }
+      }
+    }
     const histSig = `${accountHistory.totalCalls}:${accountHistory.totalCostUSD.toFixed(5)}:${getBgSummaryWarmSeq()}:${getContextTaxWarmSeq()}`;
-    const liveSig = liveOverlay?.sig || '';
+    const liveSig = liveOverlay?.sig
+      ? `${liveOverlay.sig}${resolvedFallback && resolvedFallback.promotedKind !== 'none' ? `:${resolvedFallback.promotedKind}` : ''}`
+      : '';
     const quotaSig = accountQuota?.deferred
       ? `${quotaCache.updatedSeq}:d`
       : `${quotaCache.updatedSeq}:${quotaCache.fetchedAtMs}`;
     const targetKeyPart = target
       ? `${target.key}|${target.annoKey}`
       : `pending:${paneEmpty ? 'empty' : 'conv'}`;
-    const cachedTargetTel = target ? getTelemetryCached(target, conversations).telemetry : null;
     const retryFreshFlag = cachedTargetTel?.trailingRetry
       && cachedTargetTel.trailingRetry.lastAttemptAtMs > 0
       && (nowMs - cachedTargetTel.trailingRetry.lastAttemptAtMs) <= 120_000
@@ -468,13 +487,8 @@ async function startServer() {
       );
       if (liveOverlay?.liveStep) {
         let lsStep = liveOverlay.liveStep;
-        if (lsStep.syntheticFallback && telemetry.pendingCompact) {
-          lsStep = {
-            ...lsStep,
-            stepType: 23,
-            statusName: 'COMPACTING',
-            createdAtMs: telemetry.pendingCompact.startedAtMs || telemetry.pendingCompact.createdAtMs || lsStep.createdAtMs,
-          };
+        if (lsStep.syntheticFallback && resolvedFallback && resolvedFallback.promotedKind === 'manual_compact') {
+          lsStep = resolvedFallback.step;
         } else if (lsStep.syntheticFallback && isTrailingRetryFresh && trailingRetry) {
           lsStep = {
             ...lsStep,
@@ -492,6 +506,10 @@ async function startServer() {
             firstRetryAtMs: trailingRetry.firstAttemptAtMs || trailingRetry.lastAttemptAtMs,
             syntheticFallback: false,
           };
+        } else if (lsStep.syntheticFallback) {
+          lsStep = resolvedFallback
+            ? resolvedFallback.step
+            : resolveLiveFallbackStep(lsStep, telemetry, nowMs).step;
         } else if (
           lsStep.stepType === 15
           && !lsStep.retryAttempt
@@ -762,7 +780,7 @@ async function startServer() {
   }, 'POST');
 
   app.api('/api/global-calls', (data) => {
-    const win = parseGlobalCallsWindow(data?.window, '7d');
+    const win = parseGlobalCallsWindow(data?.window, '1h');
     const family = typeof data?.family === 'string' ? data.family : 'all';
     const forceSync = data?.sync === '1' || data?.sync === 'true' || data?.sync === true;
     try {
@@ -957,6 +975,7 @@ export {
   readVarint,
   reconcilePoolSamplesPricing,
   resolveAllAppDataDirs,
+  resolveLiveFallbackStep,
   resolveLsGeneratorModel,
   resolveModelPricing,
   solvePoolFitModel,

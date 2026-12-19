@@ -68,7 +68,16 @@ export function PulseBar({ snap, t, visible = true }: PulseBarProps) {
     const pct = effCtx.pct;
     const prefix = effCtx.isEstimated ? '~' : '';
     const hr = computeHeadroomTurns(snap);
-    ctxText = hr ? `CTX ${prefix}${pct.toFixed(0)}% · ~${hr.turns}t` : `CTX ${prefix}${pct.toFixed(1)}%`;
+    const hrTag = hr
+      ? hr.atLimit
+        ? t.lang === 'zh'
+          ? '即将压缩'
+          : 'compact'
+        : hr.turns === 0
+          ? '<1t'
+          : `~${hr.turns}t`
+      : '';
+    ctxText = hrTag ? `CTX ${prefix}${pct.toFixed(0)}% · ${hrTag}` : `CTX ${prefix}${pct.toFixed(1)}%`;
     ctxCls = `pulse-chip${pct >= 88 ? ' is-bad' : pct >= 70 ? ' is-warn' : ''}`;
   }
 

@@ -330,7 +330,15 @@ export function renderStatusline(options: RenderStatuslineOptions): string {
     const bar = width >= 72 ? `${buildContextBar(ctxPct, isNarrow ? 5 : 8, color)} ` : '';
     const headroom =
       dbSnap?.headroomTurns !== null && dbSnap?.headroomTurns !== undefined && width >= 92
-        ? paint(` ~${dbSnap.headroomTurns}t`, dbSnap.headroomTurns <= 3 ? '31' : dbSnap.headroomTurns <= 8 ? '33' : '90', color)
+        ? paint(
+            dbSnap.headroomTurns === 0
+              ? ctxPct >= 99
+                ? ' compact'
+                : ' <1t'
+              : ` ~${dbSnap.headroomTurns}t`,
+            dbSnap.headroomTurns <= 3 ? '31' : dbSnap.headroomTurns <= 8 ? '33' : '90',
+            color,
+          )
         : '';
     segCtx = `${bar}${pctText}${headroom}`;
   } else if (dbSnap && dbSnap.contextUsed > 0) {

@@ -17,7 +17,12 @@ import {
   solveTimeForSurvival,
   summarizeConversationDb,
 } from '../server.ts';
-import type { CacheGapSample } from '../lib/cache-ttl.ts';
+import {
+  classifyModelTransition,
+  extractThinkingEffort,
+  isSameModelVariant,
+  type CacheGapSample,
+} from '../lib/cache-ttl.ts';
 import {
   bField,
   buildGenMetadataBlob,
@@ -454,6 +459,135 @@ test('Side-Q fork deduplicates inherited calls, isolates cold start from TTL, an
     assert.equal(sTel.invocations[3].isInherited, true);
     assert.equal(sTel.invocations[4].isInherited, false);
     assert.equal(sTel.invocations[4].cacheDiag?.kind, 'side_cold');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('classifyModelTransition distinguishes same variant, thinking effort switch, and model/route switch', () => {
+  const neonHigh = { modelEnum: 1532, modelId: 'gemini-4-neon', modelDisplay: 'Gemini 4 Neon (High)', model: 'gemini-4-neon' };
+  const neonXHigh = { modelEnum: 1535, modelId: 'gemini-4-neon', modelDisplay: 'Gemini 4 Neon (XHigh)', model: 'gemini-4-neon' };
+  const opusHigh = { modelEnum: 1402, modelId: 'claude-opus-5-5-high', modelDisplay: 'Claude Opus 5.5 (High)', model: 'claude-opus-5-5-high' };
+  const opusMax = { modelEnum: 1406, modelId: 'claude-opus-5-5-max', modelDisplay: 'Claude Opus 5.5 (Max)', model: 'claude-opus-5-5-max' };
+  const hydroA = { modelEnum: 1525, modelId: 'gemini-4-hydrogen', modelDisplay: 'Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen' };
+  const hydroB = { modelEnum: 1461, modelId: 'gemini-4-hydrogen', modelDisplay: 'Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen' };
+  const carbonHigh = { modelEnum: 1427, modelId: 'gemini-4-carbon', modelDisplay: 'Gemini 4 Carbon (High)', model: 'gemini-4-carbon' };
+  const orchCarbon = { modelEnum: 1667, modelId: 'gemini-pro-orchestrator', modelDisplay: 'Orchestrator (Carbon)', model: 'gemini-pro-orchestrator' };
+
+  assert.equal(extractThinkingEffort(neonHigh), 'High');
+  assert.equal(extractThinkingEffort(neonXHigh), 'XHigh');
+  assert.equal(extractThinkingEffort(opusMax), 'Max');
+  assert.equal(isSameModelVariant(neonHigh, neonHigh), true);
+  assert.equal(isSameModelVariant(neonHigh, neonXHigh), false);
+  assert.equal(isSameModelVariant(hydroA, hydroB), false);
+
+  assert.deepEqual(classifyModelTransition(neonHigh, neonHigh), { kind: 'same' });
+  assert.deepEqual(classifyModelTransition(neonHigh, neonXHigh), {
+    kind: 'effort_switch',
+    fromEffort: 'High',
+    toEffort: 'XHigh',
+  });
+  assert.deepEqual(classifyModelTransition(opusHigh, opusMax), {
+    kind: 'effort_switch',
+    fromEffort: 'High',
+    toEffort: 'Max',
+  });
+  assert.deepEqual(classifyModelTransition(hydroA, hydroB), { kind: 'model_switch' });
+  assert.deepEqual(classifyModelTransition(carbonHigh, orchCarbon), { kind: 'model_switch' });
+  assert.deepEqual(classifyModelTransition(neonHigh, opusHigh), { kind: 'model_switch' });
+});
+
+test('Thinking effort switch is labeled effort_switch, excluded from TTL samples, and idleGapSec uses createdAtMs', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agy-hud-effort-switch-'));
+  try {
+    const convId = '44444444-4444-4444-8444-444444444444';
+    const dbPath = join(tmpDir, `${convId}.db`);
+    const t0 = 1_760_200_000;
+
+    // Mirror real Antigravity step_type=15 rows where fn=32 (startedSec) equals completedSec while fn=1 (createdSec) is true start:
+    //   gm#0: Neon High (1532), done at t0 + 15, prompt = 465,793
+    //   gm#1: Neon XHigh (1535), starts at t0 + 69 (true idle = 54s), done at t0 + 115 (comp-comp = 100s), cached = 0
+    //         -> MUST be cacheDiag.kind === 'effort_switch' (idleGapSec = 54), NOT 'ttl_expired', and excluded from cachePairs!
+    //   gm#2: Neon XHigh (1535), starts at t0 + 130 (true idle = 15s), done at t0 + 140, cached = 470,207 (hit!)
+    //   gm#3: Neon XHigh (1535), starts at t0 + 184 (true idle = 44s < 60s), done at t0 + 201 (comp-comp = 61s), cached = 0
+    //         -> short-gap eviction: true idle is 44s (<60s), so MUST NOT be labeled 'ttl_expired', and graph records idleGapSec = 44!
+    //   gm#4: Neon XHigh (1535), starts at t0 + 321 (true idle = 120s >= 60s), done at t0 + 350, cached = 0
+    //         -> genuine TTL expiration: labeled 'ttl_expired' with idleGapSec = 120!
+    const rows = [
+      { idx: 0, stepIdx: 1, cSec: t0, dSec: t0 + 15, modelEnum: 1532, disp: 'Gemini 4 Neon (High)', cached: 458_233, newIn: 7_560, botId: 'eb-0' },
+      { idx: 1, stepIdx: 3, cSec: t0 + 69, dSec: t0 + 115, modelEnum: 1535, disp: 'Gemini 4 Neon (XHigh)', cached: 0, newIn: 470_367, botId: 'eb-1' },
+      { idx: 2, stepIdx: 5, cSec: t0 + 130, dSec: t0 + 140, modelEnum: 1535, disp: 'Gemini 4 Neon (XHigh)', cached: 470_207, newIn: 26_255, botId: 'eb-2' },
+      { idx: 3, stepIdx: 7, cSec: t0 + 184, dSec: t0 + 201, modelEnum: 1535, disp: 'Gemini 4 Neon (XHigh)', cached: 0, newIn: 498_000, botId: 'eb-3' },
+      { idx: 4, stepIdx: 9, cSec: t0 + 321, dSec: t0 + 350, modelEnum: 1535, disp: 'Gemini 4 Neon (XHigh)', cached: 0, newIn: 500_000, botId: 'eb-4' },
+    ];
+
+    writeTestDb(dbPath, {
+      steps: rows.map((r) => ({
+        idx: r.stepIdx,
+        stepType: 15,
+        status: 3,
+        metadata: buildStepMetadata({
+          createdSec: r.cSec,
+          startedSec: r.dSec, // mimics Antigravity fn=32 == completedAt
+          completedSec: r.dSec,
+          modelEnum: r.modelEnum,
+          gmIdx: r.idx,
+        }),
+      })),
+      gens: rows.map((r) => ({
+        idx: r.idx,
+        data: buildGenWithBotId({
+          botId: r.botId,
+          sessionId: 'sess-same',
+          lastStepIndex: r.stepIdx - 1,
+          cascadeId: convId,
+          modelEnum: r.modelEnum,
+          modelId: 'gemini-4-neon',
+          modelDisplay: r.disp,
+          cached: r.cached,
+          newIn: r.newIn,
+        }),
+      })),
+    });
+
+    const conv = {
+      id: convId,
+      dbPath,
+      annoPath: '',
+      key: 'efk',
+      annoKey: 'efa',
+      updatedMs: (t0 + 400) * 1000,
+      dbMtimeMs: (t0 + 400) * 1000,
+    };
+
+    const tel = readTelemetry(dbPath, [conv], (t0 + 400) * 1000);
+    assert.equal(tel.invocations[1].cacheDiag?.kind, 'effort_switch');
+    assert.equal(tel.invocations[1].cacheDiag?.fromEffort, 'High');
+    assert.equal(tel.invocations[1].cacheDiag?.toEffort, 'XHigh');
+    assert.equal(tel.invocations[1].cacheDiag?.idleGapSec, 54);
+    assert.ok((tel.invocations[1].cacheDiag?.missCostUSD || 0) > 1.0);
+
+    assert.equal(tel.invocations[2].cacheDiag, undefined);
+    // Short-gap (44s true idle, 61s comp-comp) must NOT be mislabeled ttl_expired
+    assert.equal(tel.invocations[3].cacheDiag, undefined);
+    // Genuine 120s idle expiration IS labeled ttl_expired with true idle gap 120s
+    assert.equal(tel.invocations[4].cacheDiag?.kind, 'ttl_expired');
+    assert.equal(tel.invocations[4].cacheDiag?.idleGapSec, 120);
+
+    // Graph cachePairs: gm#0->gm#1 (High->XHigh) MUST be excluded; only 3 same-variant pairs remain (15s hit, 44s miss, 120s miss)
+    const sum = summarizeConversationDb(conv);
+    assert.equal(sum.cachePairs.length, 3);
+    assert.equal(sum.cachePairs[0].idleGapSec, 15);
+    assert.equal(sum.cachePairs[0].hit, true);
+    assert.equal(sum.cachePairs[1].idleGapSec, 44);
+    assert.equal(sum.cachePairs[1].hit, false);
+    assert.equal(sum.cachePairs[2].idleGapSec, 120);
+    assert.equal(sum.cachePairs[2].hit, false);
+
+    // Only the 120s miss counts as an expired (>=60s) miss; neither the 54s effort switch nor the 44s short-gap miss!
+    const stats = buildCacheTtlStats([sum]);
+    assert.equal(stats.totalPairs, 3);
+    assert.equal(stats.totalExpiredMisses, 1);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

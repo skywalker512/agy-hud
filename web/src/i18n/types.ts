@@ -85,8 +85,20 @@ export interface Translations {
   genSubOk: (tok: string, sec: string) => string;
   e2eSub: (ttft: string, tot: string) => string;
   cacheBadge: (pct: number | null) => string;
-  headroomLabel: (n: number) => string;
-  headroomTip: (n: number, avgDelta: number) => string;
+  headroomLabel: (n: number, atLimit?: boolean) => string;
+  headroomAtLimitSub: (apiPromptStr: string, apiRemStr: string, limitStr: string) => string;
+  headroomTip: (
+    n: number,
+    avgDelta: number,
+    opts?: {
+      atLimit?: boolean;
+      totalUsed?: number;
+      limit?: number;
+      apiPromptTokens?: number;
+      apiRemaining?: number;
+    },
+  ) => string;
+  ctxHeaderRatioTip: (used: number, limit: number, apiPrompt: number) => string;
   segTip: (name: string, tok: number, winPct: number, usedPct: number) => string;
   tipBuf: (idx: number, m: string, ms: string, e2e: string, tok: number, cache: string, ttft: string) => string;
   tipOk: (idx: number, m: string, gen: string, e2e: string, tok: number, cache: string, ttft: string) => string;
@@ -611,6 +623,8 @@ export interface Translations {
     sysPrefixOnly?: boolean;
     sessionChanged?: boolean;
     revertStep?: number;
+    fromEffort?: string;
+    toEffort?: string;
   }) => string;
   inheritedRowTag: string;
   safetyBlockedTag: (rem: number | null | undefined) => string;

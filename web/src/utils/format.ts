@@ -278,8 +278,10 @@ export interface EffectiveContextState {
   limit: number;
   totalUsed: number;
   pct: number;
+  promptTokens: number;
   isPostCompact: boolean;
   isEstimated: boolean;
+  isOverLimit: boolean;
   trailingCompact: Compaction | null;
 }
 
@@ -305,21 +307,26 @@ export function getEffectiveContextState(snap: StatsSnapshot | null): EffectiveC
       limit,
       totalUsed,
       pct,
+      promptTokens: 0,
       isPostCompact: true,
       isEstimated: Boolean(lastCmp.afterCtxEstimated),
+      isOverLimit: limit > 0 && totalUsed >= limit,
       trailingCompact: lastCmp,
     };
   }
 
   const limit = latest?.contextLimit || 0;
   const totalUsed = latest?.totalContext || 0;
+  const promptTokens = latest?.totalPromptTokens || 0;
   const pct = latest?.contextPct || (limit > 0 ? Math.min(100, (totalUsed / limit) * 100) : 0);
   return {
     limit,
     totalUsed,
     pct,
+    promptTokens,
     isPostCompact: false,
     isEstimated: false,
+    isOverLimit: limit > 0 && totalUsed >= limit,
     trailingCompact: null,
   };
 }
@@ -327,49 +334,80 @@ export function getEffectiveContextState(snap: StatsSnapshot | null): EffectiveC
 export interface HeadroomEstimate {
   turns: number;
   medianDelta: number;
+  atLimit: boolean;
+  totalUsed: number;
+  limit: number;
+  apiPromptTokens: number;
+  apiRemaining: number;
 }
 
 export function computeHeadroomTurns(snap: StatsSnapshot | null): HeadroomEstimate | null {
   const effCtx = getEffectiveContextState(snap);
   const invs = snap?.invocations;
-  if ((!snap?.latest && !effCtx.isPostCompact) || !Array.isArray(invs) || invs.length < 2) return null;
+  if (!snap?.latest && !effCtx.isPostCompact) return null;
   const limit = effCtx.limit;
   const totalUsed = effCtx.totalUsed;
-  if (limit <= 0 || totalUsed >= limit) {
-    return totalUsed >= limit && limit > 0 ? { turns: 0, medianDelta: 0 } : null;
+  if (limit <= 0) return null;
+
+  const apiPromptTokens = effCtx.promptTokens;
+  const apiRemaining = apiPromptTokens > 0 ? Math.max(0, limit - apiPromptTokens) : 0;
+  const atLimit = totalUsed >= limit;
+
+  let medianDelta = 0;
+  if (Array.isArray(invs) && invs.length >= 2) {
+    let startIdx = 0;
+    for (let i = invs.length - 1; i > 0; i--) {
+      if (invs[i].totalContext < invs[i - 1].totalContext * 0.65) {
+        startIdx = i;
+        break;
+      }
+    }
+    const slice = invs.slice(startIdx);
+    const byTurn: Array<{ k: string | number; ctx: number }> = [];
+    for (const r of slice) {
+      const k = r.turnIndex || `call:${r.idx}`;
+      const prev = byTurn.length ? byTurn[byTurn.length - 1] : null;
+      if (prev && prev.k === k) {
+        if (r.totalContext > prev.ctx) prev.ctx = r.totalContext;
+      } else {
+        byTurn.push({ k, ctx: r.totalContext });
+      }
+    }
+    let deltas: number[] = [];
+    const series = byTurn.length >= 3 ? byTurn.map((x) => x.ctx) : slice.map((x) => x.totalContext);
+    for (let i = 1; i < series.length; i++) {
+      const d = series[i] - series[i - 1];
+      if (d > 0) deltas.push(d);
+    }
+    if (deltas.length) {
+      deltas = deltas.slice(-6).sort((a, b) => a - b);
+      const mid = Math.floor(deltas.length / 2);
+      medianDelta = deltas.length % 2 === 1 ? deltas[mid] : Math.round((deltas[mid - 1] + deltas[mid]) / 2);
+    }
   }
 
-  let startIdx = 0;
-  for (let i = invs.length - 1; i > 0; i--) {
-    if (invs[i].totalContext < invs[i - 1].totalContext * 0.65) {
-      startIdx = i;
-      break;
-    }
+  if (atLimit) {
+    return {
+      turns: 0,
+      medianDelta,
+      atLimit: true,
+      totalUsed,
+      limit,
+      apiPromptTokens,
+      apiRemaining,
+    };
   }
-  const slice = invs.slice(startIdx);
-  const byTurn: Array<{ k: string | number; ctx: number }> = [];
-  for (const r of slice) {
-    const k = r.turnIndex || `call:${r.idx}`;
-    const prev = byTurn.length ? byTurn[byTurn.length - 1] : null;
-    if (prev && prev.k === k) {
-      if (r.totalContext > prev.ctx) prev.ctx = r.totalContext;
-    } else {
-      byTurn.push({ k, ctx: r.totalContext });
-    }
-  }
-  let deltas: number[] = [];
-  const series = byTurn.length >= 3 ? byTurn.map((x) => x.ctx) : slice.map((x) => x.totalContext);
-  for (let i = 1; i < series.length; i++) {
-    const d = series[i] - series[i - 1];
-    if (d > 0) deltas.push(d);
-  }
-  if (!deltas.length) return null;
-  deltas = deltas.slice(-6).sort((a, b) => a - b);
-  const mid = Math.floor(deltas.length / 2);
-  const medianDelta = deltas.length % 2 === 1 ? deltas[mid] : Math.round((deltas[mid - 1] + deltas[mid]) / 2);
   if (medianDelta <= 0) return null;
   const turns = Math.max(0, Math.floor((limit - totalUsed) / medianDelta));
-  return { turns, medianDelta };
+  return {
+    turns,
+    medianDelta,
+    atLimit: false,
+    totalUsed,
+    limit,
+    apiPromptTokens,
+    apiRemaining,
+  };
 }
 
 export interface LiveStageFormatted {

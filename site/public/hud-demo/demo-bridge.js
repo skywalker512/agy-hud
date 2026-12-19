@@ -466,18 +466,19 @@
     }
 
     if (url.pathname.endsWith('/api/global-calls')) {
-      var winGc = url.searchParams.get('window') || '7d';
-      if (winGc !== '24h' && winGc !== '7d' && winGc !== '30d') winGc = '7d';
+      var winGc = url.searchParams.get('window') || '1h';
+      if (winGc !== '1h' && winGc !== '6h' && winGc !== '24h' && winGc !== '7d' && winGc !== '30d') winGc = '1h';
       var famGc = url.searchParams.get('family') || 'all';
       var nowGc = Date.now();
-      var durMap = { '24h': 24 * 3600e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
-      var bMsMap = { '24h': 30 * 60e3, '7d': 6 * 3600e3, '30d': 86400e3 };
-      var bCount = winGc === '24h' ? 16 : winGc === '7d' ? 20 : 24;
+      var durMap = { '1h': 3600e3, '6h': 6 * 3600e3, '24h': 24 * 3600e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+      var bMsMap = { '1h': 5 * 60e3, '6h': 15 * 60e3, '24h': 30 * 60e3, '7d': 6 * 3600e3, '30d': 86400e3 };
+      var bCount = winGc === '1h' ? 12 : winGc === '6h' ? 18 : winGc === '24h' ? 16 : winGc === '7d' ? 20 : 24;
       var stepMs = bMsMap[winGc];
+      var callScale = winGc === '1h' ? 0.08 : winGc === '6h' ? 0.2 : winGc === '24h' ? 0.38 : winGc === '7d' ? 1 : 4;
       var demoModels = [
-        { family: 'gemini-4-neon', poolKey: 'gemini', calls: winGc === '24h' ? 84 : winGc === '7d' ? 612 : 2480, conversations: winGc === '24h' ? 6 : 38, sources: { app: 600, cli: 12, ide: 0 }, ttftP50: 4.82, ttftP90: 9.4, ttftP95: 12.1, ttftAvg: 5.45, slow3Count: 520, slow10Count: 44, tpsP50: 176.4, tpsAvg: 184.2, cacheHitPct: 94.2, coldCalls: 26, promptCalls: 612, cachedInput: 128400000, newInput: 7900000, outputTokens: 840000, costUSD: 46.8, savedUSD: 284.5, medianPromptTokens: 192000 },
-        { family: 'gemini-4-hydrogen', poolKey: 'gemini', calls: winGc === '24h' ? 28 : winGc === '7d' ? 196 : 820, conversations: winGc === '24h' ? 4 : 21, sources: { app: 170, cli: 26, ide: 0 }, ttftP50: 2.35, ttftP90: 5.1, ttftP95: 7.4, ttftAvg: 2.88, slow3Count: 64, slow10Count: 4, tpsP50: 312.0, tpsAvg: 328.5, cacheHitPct: 90.8, coldCalls: 14, promptCalls: 196, cachedInput: 19600000, newInput: 1980000, outputTokens: 210000, costUSD: 5.4, savedUSD: 32.1, medianPromptTokens: 86000 },
-        { family: 'claude-opus-5-5', poolKey: 'claude_gpt', calls: winGc === '24h' ? 12 : winGc === '7d' ? 64 : 215, conversations: winGc === '24h' ? 2 : 9, sources: { app: 64, cli: 0, ide: 0 }, ttftP50: 3.9, ttftP90: 8.6, ttftP95: 10.8, ttftAvg: 4.6, slow3Count: 41, slow10Count: 6, tpsP50: 112.4, tpsAvg: 118.0, cacheHitPct: 84.6, coldCalls: 9, promptCalls: 64, cachedInput: 8400000, newInput: 1530000, outputTokens: 96000, costUSD: 11.2, savedUSD: 54.0, medianPromptTokens: 138000 },
+        { family: 'gemini-4-neon', poolKey: 'gemini', calls: Math.max(12, Math.round(612 * callScale)), conversations: winGc === '1h' ? 3 : winGc === '6h' ? 5 : winGc === '24h' ? 6 : 38, sources: { app: 600, cli: 12, ide: 0 }, ttftP50: 4.82, ttftP90: 9.4, ttftP95: 12.1, ttftAvg: 5.45, slow3Count: 520, slow10Count: 44, tpsP50: 176.4, tpsAvg: 184.2, cacheHitPct: 94.2, coldCalls: 26, promptCalls: 612, cachedInput: 128400000, newInput: 7900000, outputTokens: 840000, costUSD: Number((46.8 * callScale).toFixed(2)), savedUSD: Number((284.5 * callScale).toFixed(2)), medianPromptTokens: 192000 },
+        { family: 'gemini-4-hydrogen', poolKey: 'gemini', calls: Math.max(5, Math.round(196 * callScale)), conversations: winGc === '1h' ? 2 : winGc === '6h' ? 3 : winGc === '24h' ? 4 : 21, sources: { app: 170, cli: 26, ide: 0 }, ttftP50: 2.35, ttftP90: 5.1, ttftP95: 7.4, ttftAvg: 2.88, slow3Count: 64, slow10Count: 4, tpsP50: 312.0, tpsAvg: 328.5, cacheHitPct: 90.8, coldCalls: 14, promptCalls: 196, cachedInput: 19600000, newInput: 1980000, outputTokens: 210000, costUSD: Number((5.4 * callScale).toFixed(2)), savedUSD: Number((32.1 * callScale).toFixed(2)), medianPromptTokens: 86000 },
+        { family: 'claude-opus-5-5', poolKey: 'claude_gpt', calls: Math.max(2, Math.round(64 * callScale)), conversations: winGc === '1h' ? 1 : winGc === '6h' ? 2 : winGc === '24h' ? 2 : 9, sources: { app: 64, cli: 0, ide: 0 }, ttftP50: 3.9, ttftP90: 8.6, ttftP95: 10.8, ttftAvg: 4.6, slow3Count: 41, slow10Count: 6, tpsP50: 112.4, tpsAvg: 118.0, cacheHitPct: 84.6, coldCalls: 9, promptCalls: 64, cachedInput: 8400000, newInput: 1530000, outputTokens: 96000, costUSD: Number((11.2 * callScale).toFixed(2)), savedUSD: Number((54.0 * callScale).toFixed(2)), medianPromptTokens: 138000 },
       ];
       var activeModels = famGc !== 'all' ? demoModels.filter(function (m) { return m.family === famGc; }) : demoModels;
       if (!activeModels.length) { famGc = 'all'; activeModels = demoModels; }
@@ -536,6 +537,7 @@
         windowEndMs: nowGc,
         bucketMs: stepMs,
         family: famGc,
+        suggestedWindow: null,
         indexing: false,
         indexedCount: 48,
         dbCount: 48,

@@ -246,7 +246,12 @@ export function buildStatCells(
       },
       {
         label: tt.statHeadroom,
-        value: stats.headroomTurns !== null ? tt.statTurns(stats.headroomTurns) : '--',
+        value:
+          stats.headroomTurns !== null
+            ? stats.headroomTurns === 0 && latestCtx >= 100
+              ? tt.statCompactSoon
+              : tt.statTurns(stats.headroomTurns)
+            : '--',
         tone:
           stats.headroomTurns !== null && stats.headroomTurns <= 3
             ? 'bad'

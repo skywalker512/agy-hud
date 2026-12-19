@@ -34,6 +34,7 @@ import {
   CACHE_EXPIRED_MISS_MIN_GAP_SEC,
   CACHE_HIT_RETENTION_THRESHOLD,
   CACHE_MIN_PREV_PROMPT_TOKENS,
+  isSameModelVariant,
 } from './cache-ttl.ts';
 import type { CacheGapSample, RevertCacheSample, SideColdStartSample } from './cache-ttl.ts';
 import {
@@ -328,18 +329,29 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
         if (s.step_type === 15 && meta.gmIdx !== null) {
           lastPlannerGmIdx = meta.gmIdx;
         }
-        const startTs = meta.startedAtMs || meta.createdAtMs || 0;
+        // On planner steps (step_type=15), fn=1 (createdAtMs) is the true request start while fn=32 tracks completion.
+        const startTs = s.step_type === 15
+          ? (meta.createdAtMs || meta.startedAtMs || 0)
+          : (meta.startedAtMs || meta.createdAtMs || 0);
         const ts = meta.completedAtMs || meta.endAtMs || meta.createdAtMs || 0;
         if (startTs > 0) {
           stepStartByIdx.set(s.idx, startTs);
-          if (meta.gmIdx !== null) stepStartByGmIdx.set(meta.gmIdx, startTs);
-          if (meta.botId) stepStartByBotId.set(meta.botId, startTs);
+          if (meta.gmIdx !== null && (s.step_type === 15 || !stepStartByGmIdx.has(meta.gmIdx))) {
+            stepStartByGmIdx.set(meta.gmIdx, startTs);
+          }
+          if (meta.botId && (s.step_type === 15 || !stepStartByBotId.has(meta.botId))) {
+            stepStartByBotId.set(meta.botId, startTs);
+          }
         }
         if (ts > 0) {
           if (ts > stepLatestTsMs) stepLatestTsMs = ts;
           stepTimeByIdx.set(s.idx, ts);
-          if (meta.gmIdx !== null) stepTimeByGmIdx.set(meta.gmIdx, ts);
-          if (meta.botId) stepTimeByBotId.set(meta.botId, ts);
+          if (meta.gmIdx !== null && (s.step_type === 15 || !stepTimeByGmIdx.has(meta.gmIdx))) {
+            stepTimeByGmIdx.set(meta.gmIdx, ts);
+          }
+          if (meta.botId && (s.step_type === 15 || !stepTimeByBotId.has(meta.botId))) {
+            stepTimeByBotId.set(meta.botId, ts);
+          }
         }
         if (s.step_type === 23) {
           compactionSpans.push({ stepIdx: s.idx, gmIdx: meta.gmIdx, ts });
@@ -361,7 +373,9 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           ? (TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0)
           : (TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0 || meta.completedAtMs > 0);
         if (!isDone && (ACTIVE_STEP_STATUSES.has(s.status) || s.status > 0)) {
-          const startMs = meta.startedAtMs || meta.createdAtMs || conv.updatedMs || 0;
+          const startMs = s.step_type === 15
+            ? (meta.createdAtMs || meta.startedAtMs || conv.updatedMs || 0)
+            : (meta.startedAtMs || meta.createdAtMs || conv.updatedMs || 0);
           hasActiveStep = true;
           activeStepStartMs = startMs;
           if (s.step_type === 23) {
@@ -532,6 +546,10 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
         botId: string;
         sessionId: string;
         family: string;
+        modelEnum: number | null;
+        modelId: string;
+        modelDisplay: string;
+        model: string;
         totalPrompt: number;
         completedTs: number;
         isInherited: boolean;
@@ -598,6 +616,10 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
             botId: parsed.botId || '',
             sessionId: parsed.sessionId || '',
             family: currFamily,
+            modelEnum: parsed.modelEnum,
+            modelId: parsed.modelId || '',
+            modelDisplay: parsed.modelDisplay || '',
+            model: parsed.model || '',
             totalPrompt: currTotalPrompt,
             completedTs: stepTs || stepStartTs || 0,
             isInherited: true,
@@ -615,6 +637,7 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           if (
             currFamily !== 'unknown'
             && prevCacheInv.family === currFamily
+            && isSameModelVariant(prevCacheInv, parsed)
             && prevCacheInv.totalPrompt >= CACHE_MIN_PREV_PROMPT_TOKENS
             && currTotalPrompt >= prevCacheInv.totalPrompt * 0.9
           ) {
@@ -658,6 +681,7 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           && stepStartTs > 0
           && currFamily !== 'unknown'
           && prevCacheInv.family === currFamily
+          && isSameModelVariant(prevCacheInv, parsed)
           && prevCacheInv.totalPrompt >= CACHE_MIN_PREV_PROMPT_TOKENS
           && currTotalPrompt >= prevCacheInv.totalPrompt * 0.9
         ) {
@@ -728,6 +752,10 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           botId: parsed.botId || '',
           sessionId: parsed.sessionId || '',
           family: currFamily,
+          modelEnum: parsed.modelEnum,
+          modelId: parsed.modelId || '',
+          modelDisplay: parsed.modelDisplay || '',
+          model: parsed.model || '',
           totalPrompt: currTotalPrompt,
           completedTs: stepTs || stepStartTs || 0,
           isInherited: false,

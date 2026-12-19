@@ -47,6 +47,7 @@ export interface RetryAttemptInfo {
 
 export type CacheDiagKind =
   | 'side_cold'
+  | 'effort_switch'
   | 'sys_prefix_only'
   | 'partial_prefix'
   | 'ttl_expired'
@@ -62,6 +63,8 @@ export interface CacheDiagInfo {
   sysPrefixOnly?: boolean;
   sessionChanged?: boolean;
   revertStepIdx?: number;
+  fromEffort?: string;
+  toEffort?: string;
 }
 
 export interface RevertEvent {
@@ -1301,7 +1304,7 @@ export interface CallDetailResponse {
 
 export type PulseSubTab = 'cloud' | 'runtime';
 export type CallsScope = 'session' | 'global';
-export type GlobalCallsWindow = '24h' | '7d' | '30d';
+export type GlobalCallsWindow = '1h' | '6h' | '24h' | '7d' | '30d';
 export type GlobalCallsMetric = 'ttft' | 'tps' | 'cache' | 'calls';
 
 export interface GlobalCallsSummary {
@@ -1414,6 +1417,7 @@ export interface GlobalCallsReport {
   windowEndMs: number;
   bucketMs: number;
   family: string;
+  suggestedWindow?: GlobalCallsWindow | null;
   indexing: boolean;
   indexedCount: number;
   dbCount: number;
