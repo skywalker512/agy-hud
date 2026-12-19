@@ -2,6 +2,28 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.8.0 — Effort-Switch Cache Attribution, Short-Range Global Calls Windows & Auto-Compaction Fallback Detection
+
+### Added
+
+- **Thinking Effort Switch Attribution & Variant-Aware Prompt Cache Tracking (`lib/cache-ttl.ts`, `lib/graph.ts`, `lib/telemetry.ts`, `InvocationRow.tsx`, `i18n/`, `test/cache-ttl.test.ts`)**:
+  - Adds `extractThinkingEffort`, `isSameModelVariant`, and `classifyModelTransition` so switching thinking effort levels (e.g., `Medium` → `High`) within the same model family is attributed as `effort_switch` instead of being misclassified as a prompt-cache TTL expiration or generic model switch.
+  - Excludes cross-effort transitions from prompt-cache TTL survival fitting so fitted cache lifetimes reflect genuine same-variant retention.
+- **Short-Range `1h` & `6h` Global Calls Windows with Auto-Fallback (`lib/global-calls.ts`, `GlobalCallsView.tsx`, `useHudStore.ts`, `demo-bridge.js`, `test/global-calls.test.ts`)**:
+  - Adds `1h` (5-minute buckets) and `6h` (15-minute buckets) windows alongside `24h` / `7d` / `30d` and defaults unpinned Global Calls views to `1h`.
+  - Computes `suggestedWindow` when the active window has zero calls, automatically stepping out for unpinned views or offering a one-click jump button, and adapts X-axis tick density to avoid overlapping labels on sparse short spans.
+- **Sustained Auto-Compaction Fallback Detection (`lib/ls-client.ts`, `lib/telemetry.ts`, `server.ts`, `test/telemetry.test.ts`)**:
+  - Tracks `trailingPayloadBytes` after the latest planner/compaction step and adds `resolveLiveFallbackStep` to promote sustained (`>=2s`) near-limit synthetic fallback steps into live `COMPACTING` indicators (`stepType=23`), while avoiding false positives during brief tool handoffs, safety/API retries, or post-compaction states.
+
+### Fixed & Improved
+
+- **At-Limit Context Headroom Clarity across HUD & CLI (`ContextWindowCard.tsx`, `PulseBar.tsx`, `trendBuilders.ts`, `format.ts`, `statusline-core.ts`, `statusline/format.ts`, `statusline/inspect.ts`, `web/test/format.test.ts`)**:
+  - Preserves recent `medianDelta` even when context reaches `100%` of the window limit, clearly distinguishing at-limit compaction-imminent states (`compact` / `即将压缩`) from `<1t` remaining and adding API-prompt vs. total-context ratio tooltips.
+- **Planner Step Request-Start Timestamp Accuracy (`lib/graph.ts`, `lib/telemetry.ts`)**:
+  - Prefers `createdAtMs` (`fn=1`) over `startedAtMs` (`fn=32`, which tracks completion on planner steps) for `step_type=15`, improving cache-gap and active-step duration accuracy.
+
+---
+
 ## v1.7.0 — Media Payload Bloat & Child Alert Diagnostics, True Quota Reset Filtering & Instant Pane Responsiveness
 
 ### Added
