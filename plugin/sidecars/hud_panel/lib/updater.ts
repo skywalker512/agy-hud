@@ -280,7 +280,7 @@ export function resolveUpdatePrefsPath(options: {
 } = {}): string {
   if (options.prefsPath !== undefined) return options.prefsPath;
   if (options.cachePath !== undefined) {
-    return options.cachePath ? `${options.cachePath}.prefs.json` : '';
+    return options.cachePath ? join(dirname(options.cachePath), 'update-prefs.json') : '';
   }
   const envPrefs = process.env.AGY_HUD_UPDATE_PREFS_PATH;
   if (envPrefs) return envPrefs;
@@ -786,7 +786,7 @@ export async function checkForUpdates(options: UpdaterOptions = {}): Promise<Upd
       : resolveUpdateCachePath(options.appDataDir);
   const prefs = getAutoUpdatePrefs({
     appDataDir: options.appDataDir,
-    cachePath,
+    cachePath: options.cachePath,
     prefsPath: options.prefsPath,
   });
 
@@ -1106,12 +1106,12 @@ export async function maybeRunSilentAutoUpdate(
       : resolveUpdateCachePath(options.appDataDir);
   const prefsPath = resolveUpdatePrefsPath({
     appDataDir: options.appDataDir,
-    cachePath,
+    cachePath: options.cachePath,
     prefsPath: options.prefsPath,
   });
   const prefs = getAutoUpdatePrefs({
     appDataDir: options.appDataDir,
-    cachePath,
+    cachePath: options.cachePath,
     prefsPath,
   });
   if (!prefs.autoUpdateEnabled) {

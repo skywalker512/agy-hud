@@ -1015,6 +1015,7 @@ export function useHudStore(): HudStore {
   }, []);
 
   const toggleAutoUpdate = useCallback(async (enabled: boolean): Promise<UpdateStatusResponse | null> => {
+    setUpdateStatus((prev) => (prev ? { ...prev, autoUpdateEnabled: Boolean(enabled) } : prev));
     try {
       const fetcher = getSidecarFetch();
       const res = await fetcher('/api/update-prefs', {

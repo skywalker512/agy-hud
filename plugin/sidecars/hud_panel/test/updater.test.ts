@@ -775,6 +775,23 @@ test('getAutoUpdatePrefs / setAutoUpdateEnabled persist cleanly and honor AGY_HU
     const p1 = getAutoUpdatePrefs({ cachePath });
     assert.equal(p1.autoUpdateEnabled, false);
 
+    // Real server path: setAutoUpdateEnabled({ appDataDir }) and checkForUpdates({ appDataDir }) share the exact same prefs path
+    const appDataDir = join(root, 'appdata');
+    setAutoUpdateEnabled(false, { appDataDir });
+    const appStatus = await checkForUpdates({
+      pluginDir,
+      appDataDir,
+      force: true,
+      fetchImpl: async () =>
+        jsonResponse({
+          tag_name: 'v1.8.0',
+          html_url: 'https://github.com/skywalker512/agy-hud/releases/tag/v1.8.0',
+          tarball_url: 'https://api.github.com/repos/skywalker512/agy-hud/tarball/v1.8.0',
+          assets: [],
+        }),
+    });
+    assert.equal(appStatus.autoUpdateEnabled, false);
+
     // Env override forces enabled and marks status as env-locked
     process.env.AGY_HUD_AUTO_UPDATE = '1';
     const p2 = getAutoUpdatePrefs({ cachePath });

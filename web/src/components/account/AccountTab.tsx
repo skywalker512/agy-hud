@@ -407,7 +407,7 @@ export function AccountTab({
                       : t.updateAutoOffTip
                 }
                 className={`hud-btn !py-[2px] !px-2 !text-[10px] inline-flex items-center gap-1 ${
-                  autoUpdateEnabled ? 'text-hud-ok border-hud-ok/40 bg-tint-ok/30' : 'text-hud-muted'
+                  autoUpdateEnabled ? 'text-hud-ok border-hud-ok/40 bg-tint-ok/30' : 'text-hud-muted opacity-80'
                 }`}
                 onClick={() => void onToggleAutoUpdate(!autoUpdateEnabled)}
               >
@@ -416,7 +416,16 @@ export function AccountTab({
                     autoUpdateEnabled ? 'bg-hud-ok' : 'bg-hud-muted/50'
                   }`}
                 />
-                <span>{t.updateAutoLabel}</span>
+                <span>
+                  {t.updateAutoLabel}{' '}
+                  {autoUpdateEnabled
+                    ? t.lang === 'zh'
+                      ? '开'
+                      : 'ON'
+                    : t.lang === 'zh'
+                      ? '关'
+                      : 'OFF'}
+                </span>
               </button>
             )}
             {checkedClock && (
