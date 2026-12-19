@@ -9,18 +9,41 @@
  */
 
 import { computePreFlightQuote, type CacheTtlOverview } from './cache-ttl.ts';
+import {
+  formatMediaBytes,
+  formatMediaKindSummary,
+  isHeavyMediaPayload,
+  isTimeoutLikeError,
+  MEDIA_BLOAT_THRESHOLDS,
+  type ChildHealthAlert,
+  type MediaPayloadSummary,
+} from './media-payload.ts';
 import { resolveModelPricing } from './pricing.ts';
 import { resolveModelFamily } from './quota-fitter.ts';
 
-export type AdvisoryKind = 'safety_retry' | 'api_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind =
+  | 'safety_retry'
+  | 'api_retry'
+  | 'media_bloat'
+  | 'child_alert'
+  | 'quota_wall'
+  | 'ttft_attribution'
+  | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
-export interface AdvisoryAction {
-  kind: 'copy';
-  labelEn: string;
-  labelZh: string;
-  text: string;
-}
+export type AdvisoryAction =
+  | {
+      kind: 'copy';
+      labelEn: string;
+      labelZh: string;
+      text: string;
+    }
+  | {
+      kind: 'switch_conversation';
+      labelEn: string;
+      labelZh: string;
+      conversationId: string;
+    };
 
 export interface HudAdvisory {
   id: AdvisoryKind;
@@ -44,6 +67,7 @@ export interface EvaluateAdvisoriesInput {
   cacheTtl?: CacheTtlOverview | null;
   geminiPulse?: any;
   headroomTurns?: number | null;
+  sessionInfo?: any;
 }
 
 const FRIENDLY_FAMILY_NAMES: Record<string, string> = {
@@ -437,7 +461,11 @@ function retryCategoryLabelZh(cat: string | null | undefined, httpStatus: number
   const code = httpStatus ? `${httpStatus} ` : '';
   if (cat === 'capacity') return `${code}容量不足`;
   if (cat === 'rate_limit') return `${code}触发限流`;
-  if (cat === 'network') return summary.includes('reset') ? '连接被重置' : summary.includes('EOF') ? '流意外中断' : '网络传输波动';
+  if (cat === 'network') {
+    if (/idle timeout/i.test(summary)) return '流等待超时';
+    if (/timeout/i.test(summary)) return '请求超时';
+    return summary.includes('reset') ? '连接被重置' : summary.includes('EOF') ? '流意外中断' : '网络传输波动';
+  }
   if (cat === 'canceled') return '请求已取消';
   if (cat === 'auth') return `${code}权限校验失败`;
   if (cat === 'bad_request') return `${code}请求参数异常`;
@@ -510,6 +538,55 @@ function evaluateApiRetryAdvisory(
         },
       },
     };
+  }
+
+  // 1b) Trailing step_type=17 error/timeout cluster after retries stopped (e.g. 5m stream idle timeout)
+  const trailingRetry = !activeStep ? telemetry?.trailingRetry : null;
+  if (trailingRetry && (trailingRetry.attemptCount || 0) > 0) {
+    const attemptCount = Math.max(1, Number(trailingRetry.attemptCount || 1));
+    const cat = String(trailingRetry.category || 'other');
+    const httpStatus = typeof trailingRetry.httpStatus === 'number' ? trailingRetry.httpStatus : null;
+    const summaryEn = String(trailingRetry.summary || 'API error');
+    const summaryZh = retryCategoryLabelZh(cat, httpStatus, summaryEn);
+    const isTimeout = isTimeoutLikeError(summaryEn, trailingRetry.error);
+    const hasHeavyMedia = isHeavyMediaPayload(telemetry?.mediaPayload);
+    // When heavy media + timeout both apply, let `media_bloat` own the root-cause alert
+    if (!(isTimeout && hasHeavyMedia) && (isTimeout || attemptCount >= 2 || cat === 'capacity' || cat === 'rate_limit')) {
+      const severity: AdvisorySeverity =
+        isTimeout || attemptCount >= 3 || cat === 'capacity' || cat === 'rate_limit' ? 'bad' : 'warn';
+      return {
+        isLive: false,
+        advisory: {
+          id: 'api_retry',
+          severity,
+          sig: `trailing:${trailingRetry.stepIdx}:${attemptCount}:${cat}`,
+          titleEn: isTimeout
+            ? `Last request timed out (${summaryEn}${attemptCount > 1 ? ` ×${attemptCount}` : ''})`
+            : `Last request failed (${summaryEn}${attemptCount > 1 ? ` after ${attemptCount}× retry` : ''})`,
+          titleZh: isTimeout
+            ? `上轮请求超时中止（${summaryZh}${attemptCount > 1 ? ` ×${attemptCount}` : ''}）`
+            : `上轮请求失败（${summaryZh}${attemptCount > 1 ? ` · 重试 ${attemptCount} 次` : ''}）`,
+          evidenceEn: trailingRetry.modelDisplay || '',
+          evidenceZh: trailingRetry.modelDisplay || '',
+          tipEn: [
+            `Trailing API error (step #${trailingRetry.stepIdx}, ${attemptCount} attempt${attemptCount === 1 ? '' : 's'}): ${trailingRetry.error || summaryEn}`,
+            isTimeout ? 'Stream waited past the 5m0s idle timeout without receiving a first token.' : '',
+          ].filter(Boolean).join('\n'),
+          tipZh: [
+            `末尾接口报错（Step #${trailingRetry.stepIdx}，共尝试 ${attemptCount} 次）：${trailingRetry.error || summaryZh}`,
+            isTimeout ? '请求等待首字超过 5 分钟流空闲超时阈值被服务端/客户端断开。' : '',
+          ].filter(Boolean).join('\n'),
+          meta: {
+            live: false,
+            trailing: true,
+            attempt: attemptCount,
+            category: cat,
+            httpStatus,
+            isTimeout,
+          },
+        },
+      };
+    }
   }
 
   // 2) Latest completed invocation suffered noticeable retries or failed
@@ -666,6 +743,24 @@ function evaluateTtftAttributionAdvisory(
       meta: { verdict: attr.verdict, currentTtftSec: attr.currentTtftSec },
     };
   }
+  if (attr.verdict === 'heavy_media') {
+    const media: MediaPayloadSummary | null = telemetry?.mediaPayload || null;
+    const sizeStr = media ? formatMediaBytes(media.totalBytes) : '';
+    const kindEn = media ? formatMediaKindSummary(media, 'en') : '';
+    const kindZh = media ? formatMediaKindSummary(media, 'zh') : '';
+    return {
+      id: 'ttft_attribution',
+      severity: 'warn',
+      sig,
+      titleEn: `Slow TTFT from heavy media in context${sizeStr ? ` (${sizeStr}${kindEn ? ` · ${kindEn}` : ''})` : ''}`,
+      titleZh: `上下文重媒体拖慢首字${sizeStr ? `（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）` : ''}`,
+      evidenceEn: evEn,
+      evidenceZh: evZh,
+      tipEn,
+      tipZh,
+      meta: { verdict: attr.verdict, currentTtftSec: attr.currentTtftSec, mediaBytes: media?.totalBytes ?? null },
+    };
+  }
   if (attr.verdict === 'large_context') {
     const ctxStr = fmtTokShort(attr.currentCtxTokens || attr.currentNewInput);
     const avgStr = attr.globalAvgCtxTokens ? fmtTokShort(attr.globalAvgCtxTokens) : '';
@@ -791,6 +886,251 @@ function evaluateColdCompactAdvisory(
   };
 }
 
+function evaluateMediaBloatAdvisory(telemetry: any): HudAdvisory | null {
+  const media: MediaPayloadSummary | null = telemetry?.mediaPayload || null;
+  if (!media || media.totalFiles <= 0) return null;
+
+  const latestTtft = Math.max(0, Number(telemetry?.latest?.ttftSec || 0));
+  const trailingRetry = telemetry?.trailingRetry || null;
+  const errIsTimeout = Boolean(trailingRetry && isTimeoutLikeError(trailingRetry.summary, trailingRetry.error));
+  const heavy = isHeavyMediaPayload(media);
+
+  if (media.severity === 'none' && !(heavy && (errIsTimeout || latestTtft >= 60))) {
+    return null;
+  }
+
+  const severity: AdvisorySeverity =
+    media.severity === 'bad' || errIsTimeout || latestTtft >= MEDIA_BLOAT_THRESHOLDS.escalateTtftSec
+      ? 'bad'
+      : 'warn';
+  const sizeStr = formatMediaBytes(media.totalBytes);
+  const kindEn = formatMediaKindSummary(media, 'en');
+  const kindZh = formatMediaKindSummary(media, 'zh');
+  const attempts = errIsTimeout ? Math.max(1, Number(trailingRetry?.attemptCount || 1)) : 0;
+  const compactCmd = '/compact keep verified findings and next steps; drop loaded video/media files from context';
+
+  const titleEn = errIsTimeout
+    ? `Media payload (${sizeStr}${kindEn ? ` · ${kindEn}` : ''}) caused ${attempts > 1 ? `${attempts}× ` : ''}timeout`
+    : severity === 'bad'
+      ? `Heavy media in context (${sizeStr}${kindEn ? ` · ${kindEn}` : ''}) · near 5m timeout`
+      : `Accumulated media (${sizeStr}${kindEn ? ` · ${kindEn}` : ''}) slows every turn`;
+
+  const titleZh = errIsTimeout
+    ? `媒体载荷过重（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）导致${attempts > 1 ? ` ${attempts} 次` : ''}超时`
+    : severity === 'bad'
+      ? `上下文媒体过重（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）· 逼近 5m 超时`
+      : `上下文累积媒体较重（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）· 拖慢每轮首字`;
+
+  const evEnBits: string[] = [];
+  const evZhBits: string[] = [];
+  if (latestTtft >= 10) {
+    evEnBits.push(`TTFT ${fmtSecShort(latestTtft)}`);
+    evZhBits.push(`首字 ${fmtSecShort(latestTtft)}`);
+  }
+  if (errIsTimeout) {
+    evEnBits.push('5m idle timeout');
+    evZhBits.push('5m 流超时');
+  } else {
+    evEnBits.push('re-sent every turn');
+    evZhBits.push('每轮重传');
+  }
+
+  const tipEn = [
+    `Active context holds ${sizeStr} across ${media.totalFiles} media file(s)${kindEn ? ` (${kindEn})` : ''}.`,
+    'Even when Prompt Cache hit rate is >90%, Antigravity re-transmits and re-ingests historical media attachments on every turn, scaling TTFT linearly until the 5m0s stream idle timeout.',
+    latestTtft >= 10 ? `Latest TTFT already reached ${fmtSecShort(latestTtft)}.` : '',
+    errIsTimeout && trailingRetry?.error ? `Latest error: ${trailingRetry.error}` : '',
+    'Fix: run /compact, split large video batches across short-lived subagents, or downscale 2K videos to 480p before read_file.',
+  ].filter(Boolean).join('\n');
+
+  const tipZh = [
+    `当前有效上下文累积了 ${media.totalFiles} 个媒体文件共 ${sizeStr}${kindZh ? `（${kindZh}）` : ''}。`,
+    '即使 Prompt Cache 命中率 >90%，每轮无状态请求仍会重新上传并处理历史媒体载荷，导致 TTFT 随体积线性飙升直至撞上 5 分钟 stream idle timeout。',
+    latestTtft >= 10 ? `最新一轮首字延迟已达 ${fmtSecShort(latestTtft)}。` : '',
+    errIsTimeout && trailingRetry?.error ? `最近报错：${trailingRetry.error}` : '',
+    '建议：立即 /compact，或将大视频拆成短生命周期子代理分批看（2K 视频可先压到 480p，体积缩 10 倍）。',
+  ].filter(Boolean).join('\n');
+
+  const sizeBucket = Math.floor(media.totalBytes / (15 * 1024 * 1024));
+  return {
+    id: 'media_bloat',
+    severity,
+    sig: `${severity}:${sizeBucket}:${media.totalFiles}:${attempts}`,
+    titleEn,
+    titleZh,
+    evidenceEn: evEnBits.join(' · '),
+    evidenceZh: evZhBits.join(' · '),
+    tipEn,
+    tipZh,
+    action: {
+      kind: 'copy',
+      labelEn: 'Copy /compact',
+      labelZh: '复制 /compact',
+      text: compactCmd,
+    },
+    meta: {
+      totalBytes: media.totalBytes,
+      totalFiles: media.totalFiles,
+      videoCount: media.videoCount,
+      imageCount: media.imageCount,
+      latestTtftSec: latestTtft > 0 ? Number(latestTtft.toFixed(1)) : null,
+      timeoutAttempts: attempts,
+    },
+  };
+}
+
+function shortChildLabel(c: any): string {
+  if (c?.swarm?.rosterName) return `@${c.swarm.rosterName}`;
+  const rawTitle = String(c?.title || '').trim();
+  if (rawTitle) return rawTitle.length > 22 ? `${rawTitle.slice(0, 21)}…` : rawTitle;
+  const sub = String(c?.subagentType || '').trim();
+  const idShort = String(c?.id || '').slice(0, 8);
+  return sub && sub !== 'worker' ? `${sub} ${idShort}` : idShort || 'subagent';
+}
+
+function evaluateChildAlertAdvisory(sessionInfo: any, nowMs: number): HudAdvisory | null {
+  const children: any[] = Array.isArray(sessionInfo?.childSessions) ? sessionInfo.childSessions : [];
+  if (!children.length) return null;
+
+  const BAD_RECENCY_MS = 6 * 3600_000;
+  const WARN_RECENCY_MS = 45 * 60_000;
+  const kindRank: Record<string, number> = {
+    media_timeout: 4,
+    api_timeout: 3,
+    media_bloat: 2,
+    api_retry: 1,
+  };
+
+  const candidates = children.filter((c) => {
+    const ha: ChildHealthAlert | undefined = c?.healthAlert;
+    if (!ha) return false;
+    if (c?.swarm?.swarmState === 'killed') return false;
+    const isActive = Boolean(c?.isActive || c?.swarm?.swarmState === 'working');
+    if (isActive) return true;
+    const refTs = Number(ha.lastErrorAtMs || c?.updatedMs || c?.latestTsMs || 0);
+    if (!(refTs > 0)) return ha.severity === 'bad';
+    const ageMs = Math.max(0, nowMs - refTs);
+    return ha.severity === 'bad' ? ageMs <= BAD_RECENCY_MS : ageMs <= WARN_RECENCY_MS;
+  });
+
+  if (!candidates.length) return null;
+
+  candidates.sort((a, b) => {
+    const ha = a.healthAlert as ChildHealthAlert;
+    const hb = b.healthAlert as ChildHealthAlert;
+    const sevDiff = (hb.severity === 'bad' ? 1 : 0) - (ha.severity === 'bad' ? 1 : 0);
+    if (sevDiff !== 0) return sevDiff;
+    const actDiff = (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0);
+    if (actDiff !== 0) return actDiff;
+    const kDiff = (kindRank[hb.kind] || 0) - (kindRank[ha.kind] || 0);
+    if (kDiff !== 0) return kDiff;
+    return Number(hb.lastErrorAtMs || b.updatedMs || 0) - Number(ha.lastErrorAtMs || a.updatedMs || 0);
+  });
+
+  const worst = candidates[0];
+  const ha = worst.healthAlert as ChildHealthAlert;
+  const extraCount = candidates.length - 1;
+  const label = shortChildLabel(worst);
+  const sizeStr = ha.mediaBytes ? formatMediaBytes(ha.mediaBytes) : '';
+  const kindEn = formatMediaKindSummary(ha, 'en');
+  const kindZh = formatMediaKindSummary(ha, 'zh');
+  const attempts = ha.retryAttempts || 0;
+  const ttft = ha.latestTtftSec || 0;
+  const isSwarmChild = Boolean(worst?.swarm?.rosterName);
+  const actorEn = isSwarmChild ? `Worker ${label}` : 'Subagent';
+  const actorZh = isSwarmChild ? `Worker ${label}` : '子代理';
+  const extraEn = extraCount > 0 ? ` (+${extraCount})` : '';
+  const extraZh = extraCount > 0 ? `（另有 ${extraCount} 个）` : '';
+
+  let titleEn = '';
+  let titleZh = '';
+  if (ha.kind === 'media_timeout') {
+    titleEn = `${actorEn} media timeout (${sizeStr}${kindEn ? ` · ${kindEn}` : ''})${extraEn}`;
+    titleZh = `${actorZh}媒体过重超时（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）${extraZh}`;
+  } else if (ha.kind === 'media_bloat') {
+    titleEn = ha.severity === 'bad'
+      ? `${actorEn} heavy media (${sizeStr}${kindEn ? ` · ${kindEn}` : ''}) · timeout risk${extraEn}`
+      : `${actorEn} accumulating media (${sizeStr}${kindEn ? ` · ${kindEn}` : ''})${extraEn}`;
+    titleZh = ha.severity === 'bad'
+      ? `${actorZh}媒体过重（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）· 逼近超时${extraZh}`
+      : `${actorZh}累积媒体较重（${sizeStr}${kindZh ? ` · ${kindZh}` : ''}）${extraZh}`;
+  } else if (ha.kind === 'api_timeout') {
+    titleEn = `${actorEn} hit ${attempts > 1 ? `${attempts}× ` : ''}${ha.errorSummary || 'timeout'}${extraEn}`;
+    titleZh = `${actorZh}触发${attempts > 1 ? ` ${attempts} 次` : ''}请求超时${extraZh}`;
+  } else {
+    const errZh = retryCategoryLabelZh(ha.errorCategory, null, ha.errorSummary || 'API error');
+    titleEn = `${actorEn} hitting API retries (${attempts}× ${ha.errorSummary || 'error'})${extraEn}`;
+    titleZh = `${actorZh}接口连续重试（${attempts} 次 · ${errZh}）${extraZh}`;
+  }
+
+  const evEnBits: string[] = [];
+  const evZhBits: string[] = [];
+  if (!isSwarmChild) {
+    evEnBits.push(label);
+    evZhBits.push(label);
+  }
+  if (ttft >= 10) {
+    evEnBits.push(`TTFT ${fmtSecShort(ttft)}`);
+    evZhBits.push(`首字 ${fmtSecShort(ttft)}`);
+  }
+  if (attempts > 0 && (ha.kind === 'media_timeout' || ha.kind === 'api_timeout')) {
+    evEnBits.push(`${attempts}× timeout`);
+    evZhBits.push(`超时 ${attempts} 次`);
+  }
+
+  const tipEn = [
+    `Child session ${label} (${String(worst.id || '').slice(0, 8)}) has a ${ha.severity === 'bad' ? 'critical' : 'warning'} health alert (${ha.kind}).`,
+    sizeStr ? `Accumulated media payload: ${sizeStr}${kindEn ? ` (${kindEn})` : ''}.` : '',
+    ttft >= 10 ? `Latest child TTFT: ${fmtSecShort(ttft)}.` : '',
+    ha.errorSummary ? `Latest error: ${ha.errorSummary}${attempts > 1 ? ` (${attempts} attempts)` : ''}.` : '',
+    ha.kind === 'media_timeout' || ha.kind === 'media_bloat'
+      ? 'Recommendation: stop retrying this bloated subagent; split videos into smaller subagent batches or downscale 2K clips to 480p.'
+      : 'Click Inspect to open this child session and check its timeline.',
+  ].filter(Boolean).join('\n');
+
+  const tipZh = [
+    `子会话 ${label}（${String(worst.id || '').slice(0, 8)}）存在${ha.severity === 'bad' ? '严重' : ''}异常（${ha.kind}）。`,
+    sizeStr ? `累计媒体载荷：${sizeStr}${kindZh ? `（${kindZh}）` : ''}。` : '',
+    ttft >= 10 ? `该子会话最新首字延迟：${fmtSecShort(ttft)}。` : '',
+    ha.errorSummary ? `最近报错：${ha.errorSummary}${attempts > 1 ? `（已尝试 ${attempts} 次）` : ''}。` : '',
+    ha.kind === 'media_timeout' || ha.kind === 'media_bloat'
+      ? '建议：不要继续死等或重试这个重媒体子代理；改为拆成多个短生命周期子代理分批看，或先用 ffmpeg 压成 480p 再读取。'
+      : '点击「查看子代理」可直接切入排查详情。',
+  ].filter(Boolean).join('\n');
+
+  const canSwitch = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(worst.id || ''));
+  return {
+    id: 'child_alert',
+    severity: ha.severity,
+    sig: `${worst.id}:${ha.kind}:${ha.severity}:${Math.floor((ha.mediaBytes || 0) / (15 * 1024 * 1024))}:${attempts}:${extraCount}`,
+    titleEn,
+    titleZh,
+    evidenceEn: evEnBits.join(' · '),
+    evidenceZh: evZhBits.join(' · '),
+    tipEn,
+    tipZh,
+    ...(canSwitch
+      ? {
+          action: {
+            kind: 'switch_conversation' as const,
+            labelEn: 'Inspect',
+            labelZh: '查看子代理',
+            conversationId: worst.id,
+          },
+        }
+      : {}),
+    meta: {
+      childId: worst.id,
+      childLabel: label,
+      kind: ha.kind,
+      alertedChildrenCount: candidates.length,
+      mediaBytes: ha.mediaBytes ?? null,
+      latestTtftSec: ha.latestTtftSec ?? null,
+      retryAttempts: attempts || null,
+    },
+  };
+}
+
 export function evaluateHudAdvisories(input: EvaluateAdvisoriesInput): HudAdvisory[] {
   const nowMs = input.nowMs ?? Date.now();
   const out: HudAdvisory[] = [];
@@ -801,10 +1141,19 @@ export function evaluateHudAdvisories(input: EvaluateAdvisoriesInput): HudAdviso
   const apiRetry = evaluateApiRetryAdvisory(input.telemetry, nowMs);
   if (apiRetry?.isLive) out.push(apiRetry.advisory);
 
+  const mediaBloat = evaluateMediaBloatAdvisory(input.telemetry);
+  if (mediaBloat && mediaBloat.severity === 'bad') out.push(mediaBloat);
+
+  const childAlert = evaluateChildAlertAdvisory(input.sessionInfo, nowMs);
+  if (childAlert && childAlert.severity === 'bad') out.push(childAlert);
+
   const qWall = evaluateQuotaWallAdvisory(input.telemetry, input.accountQuota, nowMs);
   if (qWall) out.push(qWall);
 
   if (apiRetry && !apiRetry.isLive) out.push(apiRetry.advisory);
+
+  if (mediaBloat && mediaBloat.severity !== 'bad') out.push(mediaBloat);
+  if (childAlert && childAlert.severity !== 'bad') out.push(childAlert);
 
   const ttft = evaluateTtftAttributionAdvisory(input.telemetry, input.geminiPulse);
   if (ttft) out.push(ttft);

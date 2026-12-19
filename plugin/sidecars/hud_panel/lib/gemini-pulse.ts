@@ -898,6 +898,7 @@ export function buildGeminiPulseSnapshot({
   latest = null,
   currentModel = null,
   inFlightCount = 0,
+  mediaPayload = null,
   nowMs = Date.now(),
   triggerRefresh = true,
 }: {
@@ -907,6 +908,7 @@ export function buildGeminiPulseSnapshot({
   latest?: any;
   currentModel?: any;
   inFlightCount?: number;
+  mediaPayload?: any;
   nowMs?: number;
   triggerRefresh?: boolean;
 }): GeminiPulseSnapshot {
@@ -949,6 +951,7 @@ export function buildGeminiPulseSnapshot({
         localBaseline: localBaselines[activeFamily] || null,
         activeIncidents: incidents,
         inFlightCount,
+        mediaPayload,
       })
     : null;
 

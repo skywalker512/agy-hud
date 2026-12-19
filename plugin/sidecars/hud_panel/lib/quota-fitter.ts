@@ -182,6 +182,99 @@ function backfillDailyBurnIfNeeded(ps: QuotaPoolState, nowMs: number): boolean {
   return Object.keys(ps.dailyBurn).length > 0;
 }
 
+export function isTrueQuotaReset(
+  spanKey: '5h' | '7d',
+  beforeUsedPct: number,
+  afterUsedPct: number,
+): boolean {
+  if (!Number.isFinite(beforeUsedPct) || !Number.isFinite(afterUsedPct) || !(beforeUsedPct > 0)) {
+    return false;
+  }
+  const clampedAfter = Math.max(0, afterUsedPct);
+  const reclaimedPct = beforeUsedPct - clampedAfter;
+  const minReclaimed = spanKey === '5h' ? 5.0 : 2.5;
+  if (!(reclaimedPct >= minReclaimed)) return false;
+  const maxAfter = spanKey === '5h' ? 15.0 : 5.0;
+  const reclaimedRatio = reclaimedPct / beforeUsedPct;
+  return clampedAfter <= maxAfter && reclaimedRatio >= 0.70;
+}
+
+function reconcileDailyBurnRollback(
+  ps: QuotaPoolState,
+  tsMs: number,
+  rollback5h: number,
+  rollback7d: number,
+): boolean {
+  if (!(tsMs > 0) || !ps.dailyBurn || typeof ps.dailyBurn !== 'object') return false;
+  let rem5 = rollback5h > 0.0001 ? rollback5h : 0;
+  let rem7 = rollback7d > 0.0001 ? rollback7d : 0;
+  if (!(rem5 > 0) && !(rem7 > 0)) return false;
+
+  let changed = false;
+  for (let dayOffset = 0; dayOffset < 2 && (rem5 > 0.0001 || rem7 > 0.0001); dayOffset++) {
+    const dk = localDayKey(tsMs - dayOffset * 86_400_000);
+    if (!dk) continue;
+    const cur = ps.dailyBurn[dk];
+    if (!cur) continue;
+    if (rem5 > 0.0001 && cur.pct5h > 0) {
+      const sub5 = Math.min(cur.pct5h, rem5);
+      cur.pct5h = Number(Math.max(0, cur.pct5h - sub5).toFixed(6));
+      rem5 -= sub5;
+      changed = true;
+    }
+    if (rem7 > 0.0001 && cur.pct7d > 0) {
+      const sub7 = Math.min(cur.pct7d, rem7);
+      cur.pct7d = Number(Math.max(0, cur.pct7d - sub7).toFixed(6));
+      rem7 -= sub7;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function pruneSpuriousResetEvents(ps: QuotaPoolState): boolean {
+  if (!Array.isArray(ps.resetEvents) || !ps.resetEvents.length) return false;
+  const kept: QuotaResetEvent[] = [];
+  const removed: QuotaResetEvent[] = [];
+  for (const ev of ps.resetEvents) {
+    if (ev && isTrueQuotaReset(ev.spanKey, ev.beforeUsedPct, ev.afterUsedPct)) {
+      kept.push(ev);
+    } else if (ev) {
+      removed.push(ev);
+    }
+  }
+  if (!removed.length) return false;
+  ps.resetEvents = kept;
+  for (const ev of removed) {
+    const dk = localDayKey(ev.ts);
+    const cur = dk && ps.dailyBurn ? ps.dailyBurn[dk] : null;
+    if (cur) {
+      if ((cur.resets || 0) > 0) {
+        cur.resets = Math.max(0, (cur.resets || 0) - 1);
+        if (!cur.resets) delete cur.resets;
+      }
+      if (ev.spanKey === '5h' && (cur.reclaimedPct5h || 0) > 0) {
+        const next = Number(Math.max(0, (cur.reclaimedPct5h || 0) - ev.reclaimedPct).toFixed(4));
+        if (next > 0.0001) cur.reclaimedPct5h = next;
+        else delete cur.reclaimedPct5h;
+      } else if (ev.spanKey === '7d' && (cur.reclaimedPct7d || 0) > 0) {
+        const next = Number(Math.max(0, (cur.reclaimedPct7d || 0) - ev.reclaimedPct).toFixed(4));
+        if (next > 0.0001) cur.reclaimedPct7d = next;
+        else delete cur.reclaimedPct7d;
+      }
+    }
+    if (ev.kind === 'in_window_rewind' && ev.reclaimedPct > 0.0001) {
+      reconcileDailyBurnRollback(
+        ps,
+        ev.ts,
+        ev.spanKey === '5h' ? ev.reclaimedPct : 0,
+        ev.spanKey === '7d' ? ev.reclaimedPct : 0,
+      );
+    }
+  }
+  return true;
+}
+
 function recordResetEvent(ps: QuotaPoolState, ev: QuotaResetEvent): boolean {
   if (!(ev.reclaimedPct > 0.05) || !(ev.ts > 0)) return false;
   if (!Array.isArray(ps.resetEvents)) ps.resetEvents = [];
@@ -425,7 +518,11 @@ function reconcileStoreOnLoad(fitPath: string, store: QuotaFitStore) {
   const currentSig = getCurrentPricingSig();
   let reconciledOnLoad = false;
   for (const [poolKey, ps] of Object.entries(store.pools)) {
-    if (!ps || !Array.isArray(ps.samples) || !ps.samples.length) continue;
+    if (!ps) continue;
+    if (pruneSpuriousResetEvents(ps)) {
+      reconciledOnLoad = true;
+    }
+    if (!Array.isArray(ps.samples) || !ps.samples.length) continue;
     const pricingStale = ps.pricingSig !== currentSig || ps.samples.some((s) => s.pricingSig !== currentSig);
     const schemaStale = !ps.fit || ps.fit.schemaVersion !== FIT_SCHEMA_VERSION;
     if (!pricingStale && !schemaStale) continue;
@@ -812,8 +909,8 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
 
     let addedSample = false;
     let deferSnapAdvance = false;
-    let confirmedInWindowReset = false;
-    let resetFromPending: { firstSeenMs: number; w5UsedPct?: number; w7UsedPct?: number } | null = null;
+    let confirmedInWindowRewind = false;
+    let rewindFromPending: { firstSeenMs: number; w5UsedPct?: number; w7UsedPct?: number } | null = null;
     const pushSample = (sample) => {
       const { appCallCount: _ac, cliCallCount: _cc, ...persistedSample } = sample;
       const last = ps.samples[ps.samples.length - 1];
@@ -865,55 +962,75 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
       const isRewind5h = same5h && du5 !== null && du5 < -0.0005;
       const isRewind7d = same7d && du7 !== null && du7 < -0.0005;
       if (isRewind5h || isRewind7d) {
-        // Distinguish transient single-poll stale reads (e.g. degraded user_status cache) from confirmed
-        // mid-window server quota resets (2 consecutive non-user_status polls with significant drop).
-        const big5 = isRewind5h && du5! <= -1.0;
-        const big7 = isRewind7d && du7! <= -0.5;
-        if (accountQuota.source !== 'user_status' && (big5 || big7)) {
+        // Distinguish transient single-poll stale reads (e.g. degraded user_status / cold LS cache)
+        // from confirmed persistent drops (2 consecutive fresh non-user_status polls):
+        // - Genuine mid-window resets (clearing >=70% of prior usage back toward 0%) are recorded in
+        //   resetEvents while preserving pre-reset usage in dailyBurn.
+        // - Small persistent drops (e.g. 0.5%–2% server pre-hold release / settlement rollback)
+        //   advance lastSnap cleanly without fabricating a reset event and net out the phantom spike
+        //   from dailyBurn.
+        const sig5 = isRewind5h && du5! <= -0.05;
+        const sig7 = isRewind7d && du7! <= -0.05;
+        if (accountQuota.source !== 'user_status' && summaryFresh && (sig5 || sig7)) {
           const pend = ps.pendingRewind;
           const matchesPending = Boolean(
             pend
             && fetchedAtMs > pend.firstSeenMs + 1000
             && fetchedAtMs - pend.firstSeenMs <= 30 * 60_000
-            && (!big5 || (pend.w5UsedPct !== undefined && u5! >= pend.w5UsedPct - 0.05))
-            && (!big7 || (pend.w7UsedPct !== undefined && u7! >= pend.w7UsedPct - 0.05)),
+            && (!sig5 || (pend.w5UsedPct !== undefined && u5! >= pend.w5UsedPct - 0.05))
+            && (!sig7 || (pend.w7UsedPct !== undefined && u7! >= pend.w7UsedPct - 0.05)),
           );
           if (matchesPending && pend) {
-            confirmedInWindowReset = true;
-            resetFromPending = pend;
+            confirmedInWindowRewind = true;
+            rewindFromPending = pend;
             ps.pendingRewind = null;
-            if (big5 && w5) {
+            let rollback5 = 0;
+            let rollback7 = 0;
+            if (sig5 && w5) {
               const after5 = pend.w5UsedPct !== undefined ? Math.min(pend.w5UsedPct, u5!) : u5!;
-              recordResetEvent(ps, {
-                ts: pend.firstSeenMs,
-                spanKey: '5h',
-                kind: 'in_window_rewind',
-                beforeUsedPct: prev.w5UsedPct!,
-                afterUsedPct: after5,
-                reclaimedPct: Math.max(0, prev.w5UsedPct! - after5),
-                prevResetAtMs: prev.w5ResetAtMs,
-                nextResetAtMs: w5.resetAtMs,
-              });
+              const reclaimed5 = Math.max(0, prev.w5UsedPct! - after5);
+              if (isTrueQuotaReset('5h', prev.w5UsedPct!, after5)) {
+                recordResetEvent(ps, {
+                  ts: pend.firstSeenMs,
+                  spanKey: '5h',
+                  kind: 'in_window_rewind',
+                  beforeUsedPct: prev.w5UsedPct!,
+                  afterUsedPct: after5,
+                  reclaimedPct: reclaimed5,
+                  prevResetAtMs: prev.w5ResetAtMs,
+                  nextResetAtMs: w5.resetAtMs,
+                });
+              } else {
+                rollback5 = reclaimed5;
+              }
             }
-            if (big7 && w7) {
+            if (sig7 && w7) {
               const after7 = pend.w7UsedPct !== undefined ? Math.min(pend.w7UsedPct, u7!) : u7!;
-              recordResetEvent(ps, {
-                ts: pend.firstSeenMs,
-                spanKey: '7d',
-                kind: 'in_window_rewind',
-                beforeUsedPct: prev.w7UsedPct!,
-                afterUsedPct: after7,
-                reclaimedPct: Math.max(0, prev.w7UsedPct! - after7),
-                prevResetAtMs: prev.w7ResetAtMs,
-                nextResetAtMs: w7.resetAtMs,
-              });
+              const reclaimed7 = Math.max(0, prev.w7UsedPct! - after7);
+              if (isTrueQuotaReset('7d', prev.w7UsedPct!, after7)) {
+                recordResetEvent(ps, {
+                  ts: pend.firstSeenMs,
+                  spanKey: '7d',
+                  kind: 'in_window_rewind',
+                  beforeUsedPct: prev.w7UsedPct!,
+                  afterUsedPct: after7,
+                  reclaimedPct: reclaimed7,
+                  prevResetAtMs: prev.w7ResetAtMs,
+                  nextResetAtMs: w7.resetAtMs,
+                });
+              } else {
+                rollback7 = reclaimed7;
+              }
+            }
+            if (rollback5 > 0 || rollback7 > 0) {
+              reconcileDailyBurnRollback(ps, pend.firstSeenMs, rollback5, rollback7);
             }
             dirty = true;
           } else {
             deferSnapAdvance = true;
             ps.pendingRewind = {
-              ...(big5 ? { w5UsedPct: u5! } : {}),
-              ...(big7 ? { w7UsedPct: u7! } : {}),
+              ...(sig5 ? { w5UsedPct: u5! } : {}),
+              ...(sig7 ? { w7UsedPct: u7! } : {}),
               firstSeenMs: fetchedAtMs,
               count: 1,
             };
@@ -928,7 +1045,7 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
         dirty = true;
       }
 
-      if (confirmedInWindowReset || isRewind5h || isRewind7d) {
+      if (confirmedInWindowRewind || isRewind5h || isRewind7d) {
         // Never push negative or mid-reset deltas into ps.samples (keeps model parameter fit clean).
       } else if (same5h && du5 !== null && du5 >= -0.0005) {
         const agg = aggregateCallsInInterval(allCalls, pk, prev.fetchedAtMs, fetchedAtMs, aggOpts);
@@ -1048,24 +1165,57 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
       const w7StartMs = w7 ? w7.resetAtMs - 7 * 24 * 3_600_000 : 0;
       const isRemoteAnchor = (winStart: number, pct: number) =>
         pct >= 0.25 && aggregateCallsInInterval(allCalls, pk, winStart, fetchedAtMs, aggOpts).callCount === 0;
-      if (confirmedInWindowReset && resetFromPending) {
-        // Capture any fresh consumption that already occurred between the reset detection and confirmation poll.
-        const postDu5 = u5 !== null && resetFromPending.w5UsedPct !== undefined
-          ? Math.max(0, u5 - resetFromPending.w5UsedPct)
-          : 0;
-        const postDu7 = u7 !== null && resetFromPending.w7UsedPct !== undefined
-          ? Math.max(0, u7 - resetFromPending.w7UsedPct)
-          : null;
+      if (confirmedInWindowRewind && rewindFromPending) {
+        // Capture any fresh consumption that already occurred between rewind detection and confirmation poll,
+        // plus positive delta on the companion window if only one span rewound.
+        const same5hNow = Boolean(w5 && prev && prev.w5ResetAtMs && Math.abs(w5.resetAtMs - prev.w5ResetAtMs) < 60_000);
+        const same7dNow = Boolean(w7 && prev && prev.w7ResetAtMs && Math.abs(w7.resetAtMs - prev.w7ResetAtMs) < 60_000);
+        const postDu5 = u5 !== null && rewindFromPending.w5UsedPct !== undefined
+          ? Math.max(0, u5 - rewindFromPending.w5UsedPct)
+          : (same5hNow && u5 !== null && prev && prev.w5UsedPct !== null && u5 > prev.w5UsedPct
+              ? u5 - prev.w5UsedPct
+              : 0);
+        const postDu7 = u7 !== null && rewindFromPending.w7UsedPct !== undefined
+          ? Math.max(0, u7 - rewindFromPending.w7UsedPct)
+          : (same7dNow && u7 !== null && prev && prev.w7UsedPct !== null && u7 > prev.w7UsedPct
+              ? u7 - prev.w7UsedPct
+              : null);
         if (postDu5 >= 0.0003 || (postDu7 !== null && postDu7 >= 0.0003)) {
-          const postCalls = aggregateCallsInInterval(allCalls, pk, resetFromPending.firstSeenMs, fetchedAtMs, aggOpts).callCount;
+          const postCalls = aggregateCallsInInterval(allCalls, pk, rewindFromPending.firstSeenMs, fetchedAtMs, aggOpts).callCount;
           if (recordBurnInterval(ps, {
-            t0: resetFromPending.firstSeenMs,
+            t0: rewindFromPending.firstSeenMs,
             t1: fetchedAtMs,
             du5: postDu5,
             du7: postDu7,
             w5ResetAtMs: w5?.resetAtMs || 0,
             w7ResetAtMs: w7?.resetAtMs || 0,
             remoteOnly: postCalls === 0 && (postDu5 >= 0.05 || (postDu7 ?? 0) >= 0.05),
+          }, fetchedAtMs)) {
+            dirty = true;
+          }
+        }
+        if (!same5hNow && w5 && u5 !== null && u5 >= 0.0005) {
+          if (recordBurnInterval(ps, {
+            t0: Math.min(w5StartMs, fetchedAtMs - 1000),
+            t1: fetchedAtMs,
+            du5: u5,
+            du7: null,
+            w5ResetAtMs: w5.resetAtMs,
+            w7ResetAtMs: 0,
+            remoteOnly: (w5CumAgg?.callCount ?? 0) === 0 && u5 >= 0.25,
+          }, fetchedAtMs)) {
+            dirty = true;
+          }
+        }
+        if (!same7dNow && w7 && u7 !== null && u7 >= 0.0005) {
+          if (recordBurnInterval(ps, {
+            t0: Math.min(w7StartMs, fetchedAtMs - 1000),
+            t1: fetchedAtMs,
+            du5: 0,
+            du7: u7,
+            w5ResetAtMs: 0,
+            w7ResetAtMs: w7.resetAtMs,
+            remoteOnly: isRemoteAnchor(w7StartMs, u7),
           }, fetchedAtMs)) {
             dirty = true;
           }
@@ -1077,29 +1227,50 @@ export function ingestQuotaObservation(accountQuota: any, graph: any, opts: Inge
         const du7 = same7d && u7 !== null && prev.w7UsedPct !== null ? u7 - prev.w7UsedPct : null;
         const intervalCalls = aggregateCallsInInterval(allCalls, pk, prev.fetchedAtMs, fetchedAtMs, aggOpts).callCount;
 
-        // Detect early server window shifts (previous window had >5m/15m remaining yet reset early with reclaimed quota).
-        if (!same5h && w5 && prev.w5ResetAtMs > fetchedAtMs + 5 * 60_000 && (prev.w5UsedPct ?? 0) >= 1.0 && u5 !== null && u5 < prev.w5UsedPct! - 1.0) {
+        // Detect genuine early server window shifts (previous window had >5m/15m remaining, next reset moved forward,
+        // and used % actually cleared back toward 0%).
+        if (
+          !same5h
+          && w5
+          && accountQuota.source !== 'user_status'
+          && summaryFresh
+          && prev.w5ResetAtMs > fetchedAtMs + 5 * 60_000
+          && w5.resetAtMs > prev.w5ResetAtMs + 5 * 60_000
+          && prev.w5UsedPct !== null
+          && u5 !== null
+          && isTrueQuotaReset('5h', prev.w5UsedPct, u5)
+        ) {
           if (recordResetEvent(ps, {
             ts: fetchedAtMs,
             spanKey: '5h',
             kind: 'early_window_shift',
-            beforeUsedPct: prev.w5UsedPct!,
+            beforeUsedPct: prev.w5UsedPct,
             afterUsedPct: u5,
-            reclaimedPct: prev.w5UsedPct! - u5,
+            reclaimedPct: prev.w5UsedPct - u5,
             prevResetAtMs: prev.w5ResetAtMs,
             nextResetAtMs: w5.resetAtMs,
           })) {
             dirty = true;
           }
         }
-        if (!same7d && w7 && prev.w7ResetAtMs > fetchedAtMs + 15 * 60_000 && (prev.w7UsedPct ?? 0) >= 0.5 && u7 !== null && u7 < prev.w7UsedPct! - 0.5) {
+        if (
+          !same7d
+          && w7
+          && accountQuota.source !== 'user_status'
+          && summaryFresh
+          && prev.w7ResetAtMs > fetchedAtMs + 15 * 60_000
+          && w7.resetAtMs > prev.w7ResetAtMs + 15 * 60_000
+          && prev.w7UsedPct !== null
+          && u7 !== null
+          && isTrueQuotaReset('7d', prev.w7UsedPct, u7)
+        ) {
           if (recordResetEvent(ps, {
             ts: fetchedAtMs,
             spanKey: '7d',
             kind: 'early_window_shift',
-            beforeUsedPct: prev.w7UsedPct!,
+            beforeUsedPct: prev.w7UsedPct,
             afterUsedPct: u7,
-            reclaimedPct: prev.w7UsedPct! - u7,
+            reclaimedPct: prev.w7UsedPct - u7,
             prevResetAtMs: prev.w7ResetAtMs,
             nextResetAtMs: w7.resetAtMs,
           })) {

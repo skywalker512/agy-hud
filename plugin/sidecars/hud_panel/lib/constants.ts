@@ -9,7 +9,7 @@ export const DETAIL_CONTENT_MAX = 60_000;
 export const DETAIL_TOOL_ARGS_MAX = 4_000;
 export const DETAIL_COMPACT_MAX = 20_000;
 export const DETAIL_PROMPT_MAX = 4_000;
-export const SYNC_GRAPH_WARM_LIMIT = 30;
+export const SYNC_GRAPH_WARM_LIMIT = 8;
 export const QUOTA_TTL_MS = 300_000;
 
 export interface AppDataRoot {

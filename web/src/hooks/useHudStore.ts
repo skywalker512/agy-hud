@@ -29,8 +29,13 @@ import type {
 const POLL_ACTIVE_MS = 500;
 const POLL_PENDING_MS = 750;
 const POLL_IDLE_MS = 1500;
+const PANE_CONV_WATCH_MS = 180;
 const UUID_RE = /^[0-9a-f-]{8,}$/i;
 const HOST_CONV_CAP_KEY = 'agy_hud_host_conv_cap';
+const SNAP_CACHE_KEY = 'agy_hud_snap_cache_v1';
+const SNAP_CACHE_MAX_AGE_MS = 60_000;
+const SNAP_CACHE_AUTO_MAX_AGE_MS = 15_000;
+const SNAP_CACHE_MAX_BYTES = 250_000;
 
 function readStorage<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -99,6 +104,43 @@ function getPaneConvInfo(messageConvId = '', hasMessageConv = false, sidecarChan
 
 function getSidecarFetch(): typeof fetch {
   return window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+}
+
+function readCachedSnap(): StatsSnapshot | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const paneInfo = getPaneConvInfo();
+    if (paneInfo.paneEmpty) return null;
+    const raw = sessionStorage.getItem(SNAP_CACHE_KEY);
+    if (!raw || raw.length > SNAP_CACHE_MAX_BYTES) return null;
+    const parsed = JSON.parse(raw) as { savedAtMs?: number; snap?: StatsSnapshot } | null;
+    if (!parsed || typeof parsed.savedAtMs !== 'number' || !parsed.snap?.found || !parsed.snap.conversationId) {
+      return null;
+    }
+    const ageMs = Date.now() - parsed.savedAtMs;
+    if (ageMs < 0) return null;
+    if (paneInfo.convId) {
+      return ageMs <= SNAP_CACHE_MAX_AGE_MS && parsed.snap.conversationId === paneInfo.convId
+        ? parsed.snap
+        : null;
+    }
+    return ageMs <= SNAP_CACHE_AUTO_MAX_AGE_MS ? parsed.snap : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSnap(nextSnap: StatsSnapshot): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!nextSnap?.found || !nextSnap.conversationId || nextSnap.pendingSession) return;
+    const raw = JSON.stringify({ savedAtMs: Date.now(), snap: nextSnap });
+    if (raw.length <= SNAP_CACHE_MAX_BYTES) {
+      sessionStorage.setItem(SNAP_CACHE_KEY, raw);
+    }
+  } catch {
+    /* ignore quota/privacy errors */
+  }
 }
 
 export interface HudStore {
@@ -187,7 +229,8 @@ export function useHudStore(): HudStore {
   );
   const [mode, setMode] = useState<ConvMode>('auto');
   const [selectedConv, setSelectedConv] = useState<string>('');
-  const [snap, setSnap] = useState<StatsSnapshot | null>(null);
+  const [snap, setSnap] = useState<StatsSnapshot | null>(() => readCachedSnap());
+  const [firstPollDone, setFirstPollDone] = useState<boolean>(false);
   const [retrying, setRetrying] = useState<boolean>(false);
   const [clockSkewMs, setClockSkewMs] = useState<number>(0);
 
@@ -241,7 +284,8 @@ export function useHudStore(): HudStore {
   const etagRef = useRef<string>('');
   const bootIdRef = useRef<string>('');
   const assetKeyRef = useRef<string>('');
-  const activeConvIdRef = useRef<string>('');
+  const activeConvIdRef = useRef<string>(snap?.conversationId || '');
+  const firstPollDoneRef = useRef<boolean>(false);
   const lastPaneSigRef = useRef<string>('');
   const messagePaneConvRef = useRef<string>('');
   const hasMsgConvRef = useRef<boolean>(false);
@@ -294,7 +338,7 @@ export function useHudStore(): HudStore {
   }, []);
 
   useEffect(() => {
-    if (!shouldRefineLocaleFromServer()) return;
+    if (!firstPollDone || !shouldRefineLocaleFromServer()) return;
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     void refineLocaleFromServer(getSidecarFetch(), ac?.signal).then((refined) => {
       if (refined && !hasUserLangPreference()) {
@@ -304,7 +348,7 @@ export function useHudStore(): HudStore {
     return () => {
       ac?.abort();
     };
-  }, []);
+  }, [firstPollDone]);
 
   const loadCallDetail = useCallback(
     async (convId: string, kind: 'inv' | 'compact' | 'turn', id: number): Promise<CallDetailPayload | null> => {
@@ -492,6 +536,7 @@ export function useHudStore(): HudStore {
         }
         snapRef.current = nextSnap;
         setSnap(nextSnap);
+        writeCachedSnap(nextSnap);
       }
     } catch (err: unknown) {
       if (unmountedRef.current || seq !== pollSeqRef.current || (err instanceof Error && err.name === 'AbortError')) return;
@@ -503,12 +548,23 @@ export function useHudStore(): HudStore {
       setRetrying(true);
     } finally {
       if (!unmountedRef.current && seq === pollSeqRef.current) {
+        if (!firstPollDoneRef.current) {
+          firstPollDoneRef.current = true;
+          setFirstPollDone(true);
+        }
         if (pollAbortRef.current === ac) pollAbortRef.current = null;
         if (timerRef.current) clearTimeout(timerRef.current);
         if (!document?.hidden) {
+          const curQuota = snapRef.current?.accountQuota;
+          const quotaWarming = Boolean(
+            (tabRef.current === 'live' || tabRef.current === 'quota')
+            && curQuota
+            && !curQuota.available
+            && (curQuota.reason === 'init' || curQuota.deferred),
+          );
           const delay = snapRef.current?.activeStep
             ? POLL_ACTIVE_MS
-            : snapRef.current?.pendingSession
+            : (snapRef.current?.pendingSession || quotaWarming)
               ? POLL_PENDING_MS
               : POLL_IDLE_MS;
           timerRef.current = setTimeout(() => {
@@ -603,11 +659,24 @@ export function useHudStore(): HudStore {
     window.addEventListener?.('popstate', syncPaneContext);
     window.addEventListener?.('hashchange', syncPaneContext);
     window.addEventListener?.('message', onHostContextMessage);
+    // Fast lightweight watch on host-injected window.sidecar.conversationId so switching conversations
+    // updates immediately instead of waiting up to POLL_IDLE_MS (1.5s).
+    const convWatchId = typeof window !== 'undefined' && window.sidecar
+      ? setInterval(syncPaneContext, PANE_CONV_WATCH_MS)
+      : null;
+    const firstPollFallbackId = setTimeout(() => {
+      if (!unmountedRef.current && !firstPollDoneRef.current) {
+        firstPollDoneRef.current = true;
+        setFirstPollDone(true);
+      }
+    }, 1500);
     if (!document.hidden) {
       void poll();
     }
     return () => {
       unmountedRef.current = true;
+      if (convWatchId) clearInterval(convWatchId);
+      clearTimeout(firstPollFallbackId);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener?.('focus', syncPaneContext);
       window.removeEventListener?.('popstate', syncPaneContext);
@@ -1087,8 +1156,9 @@ export function useHudStore(): HudStore {
   }, [tab, pulseSubTab, runtimePaused, refreshRuntime]);
 
   useEffect(() => {
+    if (!firstPollDone) return;
     void checkForUpdates(false);
-  }, [checkForUpdates]);
+  }, [firstPollDone, checkForUpdates]);
 
   return {
     lang,

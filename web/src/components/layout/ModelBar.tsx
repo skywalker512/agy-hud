@@ -107,6 +107,24 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
   const activeChildrenCount = children.filter((c) =>
     c.isActive !== undefined ? Boolean(c.isActive) : c.swarm?.swarmState === 'working',
   ).length;
+  const alertedChildren = children.filter(
+    (c) => Boolean(c.healthAlert) && c.swarm?.swarmState !== 'killed',
+  );
+  const badAlertChildrenCount = alertedChildren.filter((c) => c.healthAlert?.severity === 'bad').length;
+  const hasChildAlert = alertedChildren.length > 0;
+  const childAlertSeverity: 'bad' | 'warn' | null =
+    badAlertChildrenCount > 0 ? 'bad' : hasChildAlert ? 'warn' : null;
+  const childAlertPillCls =
+    childAlertSeverity === 'bad'
+      ? 'border-hud-bad/40 bg-tint-bad text-hud-bad hover:bg-hud-bad/15'
+      : childAlertSeverity === 'warn'
+        ? 'border-hud-warn/40 bg-tint-warn text-hud-warn hover:bg-hud-warn/15'
+        : '';
+  const childAlertTipSuffix = hasChildAlert
+    ? (lang === 'zh'
+        ? `\n⚠ ${alertedChildren.length} 个子会话异常（媒体过重或超时），点击查看详情`
+        : `\n⚠ ${alertedChildren.length} child ${alertedChildren.length === 1 ? 'session has' : 'sessions have'} media/timeout alerts — click to inspect`)
+    : '';
   if (showFoldedSwarm && swarm && onInspectChildren) {
     const workingCount = children.length > 0 ? activeChildrenCount : swarm.workingCount;
     const effectiveWaitingCount =
@@ -115,7 +133,7 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
         : swarm.waitingCount;
     const hasWorking = workingCount > 0;
     const totalCount = swarm.memberCount || children.length;
-    const pillTip = sw.coordSwarmPillTip(
+    const pillTip = `${sw.coordSwarmPillTip(
       swarm.swarmTitle,
       workingCount,
       effectiveWaitingCount,
@@ -123,21 +141,31 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
       swarm.killedCount,
       swarm.boardSeq,
       swarm.goalTitle || swarm.goalLine,
-    );
+    )}${childAlertTipSuffix}`;
     swarmActionNode = (
       <button
         type="button"
         onClick={onInspectChildren}
         data-tip={pillTip}
         className={`swarm-interactive-pill inline-flex items-center gap-1.5 px-2 py-[1.5px] rounded-full border font-hud text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 tabular-nums transition-colors ${
-          hasWorking ? 'swarm-pill-working' : 'swarm-pill-idle'
+          childAlertPillCls || (hasWorking ? 'swarm-pill-working' : 'swarm-pill-idle')
         }`}
       >
-        {hasWorking && <span className="swarm-dot-working w-[5.5px] h-[5.5px] rounded-full shrink-0" aria-hidden="true" />}
+        {childAlertSeverity ? (
+          <span
+            className={`w-[5.5px] h-[5.5px] rounded-full shrink-0 ${
+              childAlertSeverity === 'bad' ? 'bg-hud-bad animate-pulse' : 'bg-hud-warn'
+            }`}
+            aria-hidden="true"
+          />
+        ) : (
+          hasWorking && <span className="swarm-dot-working w-[5.5px] h-[5.5px] rounded-full shrink-0" aria-hidden="true" />
+        )}
         <span>
           {hasWorking
             ? sw.coordSwarmPillWorking(workingCount, totalCount)
             : sw.coordSwarmPillIdle(totalCount)}
+          {hasChildAlert ? ` · !${alertedChildren.length}` : ''}
         </span>
       </button>
     );
@@ -147,15 +175,26 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
       <button
         type="button"
         onClick={onInspectChildren}
+        data-tip={childAlertTipSuffix ? childAlertTipSuffix.trim() : undefined}
         className={`swarm-interactive-pill inline-flex items-center gap-1.5 px-2 py-[1.5px] rounded-full border font-hud text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 tabular-nums transition-colors ${
-          hasActiveChild ? 'swarm-pill-working' : 'swarm-pill-idle'
+          childAlertPillCls || (hasActiveChild ? 'swarm-pill-working' : 'swarm-pill-idle')
         }`}
       >
-        {hasActiveChild && <span className="swarm-dot-working w-[5.5px] h-[5.5px] rounded-full shrink-0" aria-hidden="true" />}
+        {childAlertSeverity ? (
+          <span
+            className={`w-[5.5px] h-[5.5px] rounded-full shrink-0 ${
+              childAlertSeverity === 'bad' ? 'bg-hud-bad animate-pulse' : 'bg-hud-warn'
+            }`}
+            aria-hidden="true"
+          />
+        ) : (
+          hasActiveChild && <span className="swarm-dot-working w-[5.5px] h-[5.5px] rounded-full shrink-0" aria-hidden="true" />
+        )}
         <span>
           {hasActiveChild
             ? t.linkedRunningCount(activeChildrenCount, children.length)
             : t.linkedCount(children.length)}
+          {hasChildAlert ? ` · !${alertedChildren.length}` : ''}
         </span>
       </button>
     );

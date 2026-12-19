@@ -18,7 +18,8 @@ import {
   resetAccountProbeStateForTests,
 } from '../lib/ls-client.ts';
 import { resolveAccountTierMeta } from '../lib/quota-budget.ts';
-import { buildAccountTierKey } from '../lib/quota-fitter.ts';
+import { buildAccountTierKey, isTrueQuotaReset, loadQuotaFitStore } from '../lib/quota-fitter.ts';
+import { FIT_STORE_VERSION } from '../lib/quota-solver.ts';
 
 test('attachQuotaBudgetEstimates supports low-sample cold start, Bayesian prior smoothing across resets, and unpriced pollution guard', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-hud-quota-cal-'));
@@ -1007,6 +1008,180 @@ test('accountLedger preserves account-wide spend across mid-window Gemini resets
     const ps = Object.values(persisted.pools)[0] as any;
     assert.equal(ps.samples.length, 0);
     assert.equal(ps.resetEvents.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('small persistent settlement rollbacks do not fabricate server resets and net out dailyBurn cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-rollback-'));
+  const calPath = join(dir, 'quota-calibration.json');
+  const fitPath = join(dir, 'quota-model-fit.json');
+  try {
+    const HR_MS = 3_600_000;
+    const t0 = new Date(2026, 11, 14, 10, 0, 0).getTime();
+    const reset5h = t0 + 5 * HR_MS;
+    const reset7d = t0 + 7 * 24 * HR_MS;
+    const snap = (ts: number, r5: number, rem5: number, r7: number, rem7: number) => ({
+      available: true,
+      source: 'summary',
+      summaryFresh: true,
+      email: 'rollback-test@example.com',
+      planName: 'Pro',
+      tierName: 'Google AI Ultra',
+      teamsTier: 'TEAMS_TIER_PRO',
+      fetchedAtMs: ts,
+      pools: [
+        {
+          label: 'Gemini',
+          remainingPct: Math.min(rem5, rem7),
+          resetAtMs: r5,
+          windows: [
+            { spanKey: '5h', label: '5h', remainingPct: rem5, resetTime: '', resetAtMs: r5 },
+            { spanKey: '7d', label: '7d', remainingPct: rem7, resetTime: '', resetAtMs: r7 },
+          ],
+        },
+      ],
+    });
+    const emptyGraph = { indexing: false, summaries: [] };
+
+    // 1) Normal burn + server pre-hold spike: 5h reaches 12.8%, 7d reaches 15.4%
+    attachQuotaBudgetEstimates(snap(t0, reset5h, 100, reset7d, 100), emptyGraph, { calibrationPath: calPath, fitPath, nowMs: t0 });
+    attachQuotaBudgetEstimates(snap(t0 + 20 * 60_000, reset5h, 87.2, reset7d, 84.6), emptyGraph, {
+      calibrationPath: calPath,
+      fitPath,
+      nowMs: t0 + 20 * 60_000,
+    });
+
+    // 2) Server releases pre-hold: 5h drops 12.8% -> 11.8% (-1.0%), 7d drops 15.4% -> 14.2% (-1.2%)
+    // Poll 1: holds pendingRewind without advancing lastSnap
+    const p1 = attachQuotaBudgetEstimates(snap(t0 + 30 * 60_000, reset5h, 88.2, reset7d, 85.8), emptyGraph, {
+      calibrationPath: calPath,
+      fitPath,
+      nowMs: t0 + 30 * 60_000,
+    });
+    assert.equal(p1.accountLedger.recentResets.length, 0);
+
+    // Poll 2: confirms persistent rollback + slight post-rollback burn (5h 11.9%, 7d 14.25%)
+    const p2 = attachQuotaBudgetEstimates(snap(t0 + 35 * 60_000, reset5h, 88.1, reset7d, 85.75), emptyGraph, {
+      calibrationPath: calPath,
+      fitPath,
+      nowMs: t0 + 35 * 60_000,
+    });
+    assert.equal(p2.accountLedger.recentResets.length, 0, 'small 1% settlement rollback must NOT appear as a server reset');
+    assert.equal(p2.accountLedger.today.resets, 0);
+    // Net today burn should be ~11.9% on 5h and ~14.25% on 7d (phantom 1.0%/1.2% pre-hold netted out!)
+    assert.ok(
+      Math.abs(p2.accountLedger.today.pct5hSum - 11.9) < 0.05,
+      `expected ~11.9% net 5h burn after rollback reconciliation, got ${p2.accountLedger.today.pct5hSum}`,
+    );
+    assert.ok(
+      Math.abs(p2.accountLedger.today.pct7dSum - 14.25) < 0.05,
+      `expected ~14.25% net 7d burn after rollback reconciliation, got ${p2.accountLedger.today.pct7dSum}`,
+    );
+
+    // 3) Subsequent fresh burn (+0.4% on 5h, +0.1% on 7d) must track cleanly from the lowered lastSnap
+    const p3 = attachQuotaBudgetEstimates(snap(t0 + 40 * 60_000, reset5h, 87.7, reset7d, 85.65), emptyGraph, {
+      calibrationPath: calPath,
+      fitPath,
+      nowMs: t0 + 40 * 60_000,
+    });
+    assert.ok(Math.abs(p3.accountLedger.today.pct5hSum - 12.3) < 0.05);
+    assert.ok(Math.abs(p3.accountLedger.today.pct7dSum - 14.35) < 0.05);
+
+    // 4) Partial early window shift (14.35% -> 6.8% on 7d, after > 5% and ratio < 70%) must NOT fabricate a reset
+    const p4 = attachQuotaBudgetEstimates(snap(t0 + 50 * 60_000, reset5h, 87.7, reset7d + 50 * 60_000, 93.2), emptyGraph, {
+      calibrationPath: calPath,
+      fitPath,
+      nowMs: t0 + 50 * 60_000,
+    });
+    assert.equal(p4.accountLedger.recentResets.length, 0);
+    assert.equal(isTrueQuotaReset('7d', 32.54, 0.04), true);
+    assert.equal(isTrueQuotaReset('7d', 14.23, 13.28), false);
+    assert.equal(isTrueQuotaReset('5h', 8.06, 6.53), false);
+    assert.equal(isTrueQuotaReset('7d', 13.06, 6.79), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadQuotaFitStore prunes historical spurious resetEvents and reconciles dailyBurn idempotently', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-prune-resets-'));
+  const fitPath = join(dir, 'quota-model-fit.json');
+  try {
+    const tsDec01 = new Date(2026, 11, 1, 14, 20, 0).getTime();
+    const tsDec14a = new Date(2026, 11, 14, 12, 14, 0).getTime();
+    const tsDec14b = new Date(2026, 11, 14, 12, 24, 0).getTime();
+    const seed = {
+      version: FIT_STORE_VERSION,
+      pools: {
+        'acct:test:pro:google ai ultra:teams_tier_pro|gemini': {
+          gamma: 4,
+          gammaHistory: [4],
+          lastSnap: null,
+          samples: [],
+          fit: null,
+          dailyBurn: {
+            '2026-12-01': { pct5h: 44.8, pct7d: 19.4, resets: 1, reclaimedPct7d: 32.4962 },
+            '2026-12-14': { pct5h: 12.83, pct7d: 5.68, resets: 3, reclaimedPct5h: 1.0447, reclaimedPct7d: 2.0993 },
+          },
+          resetEvents: [
+            {
+              ts: tsDec01,
+              spanKey: '7d',
+              kind: 'early_window_shift',
+              beforeUsedPct: 32.5403,
+              afterUsedPct: 0.0441,
+              reclaimedPct: 32.4962,
+            },
+            {
+              ts: tsDec14a,
+              spanKey: '5h',
+              kind: 'in_window_rewind',
+              beforeUsedPct: 12.8151,
+              afterUsedPct: 11.7704,
+              reclaimedPct: 1.0447,
+            },
+            {
+              ts: tsDec14a,
+              spanKey: '7d',
+              kind: 'in_window_rewind',
+              beforeUsedPct: 15.3807,
+              afterUsedPct: 14.2308,
+              reclaimedPct: 1.1499,
+            },
+            {
+              ts: tsDec14b,
+              spanKey: '7d',
+              kind: 'in_window_rewind',
+              beforeUsedPct: 14.2308,
+              afterUsedPct: 13.2814,
+              reclaimedPct: 0.9494,
+            },
+          ],
+        },
+      },
+    };
+    writeFileSync(fitPath, JSON.stringify(seed));
+
+    const loaded = loadQuotaFitStore(fitPath);
+    const ps = loaded.pools['acct:test:pro:google ai ultra:teams_tier_pro|gemini'];
+    assert.equal(ps.resetEvents?.length, 1, 'only genuine 32.5% -> 0.04% reset should remain');
+    assert.equal(ps.resetEvents?.[0].kind, 'early_window_shift');
+    assert.equal(ps.dailyBurn?.['2026-12-01'].resets, 1);
+    assert.equal(ps.dailyBurn?.['2026-12-14'].resets, undefined);
+    assert.equal(ps.dailyBurn?.['2026-12-14'].reclaimedPct5h, undefined);
+    assert.equal(ps.dailyBurn?.['2026-12-14'].reclaimedPct7d, undefined);
+    assert.ok(Math.abs((ps.dailyBurn?.['2026-12-14'].pct5h ?? 0) - (12.83 - 1.0447)) < 0.01);
+    assert.ok(Math.abs((ps.dailyBurn?.['2026-12-14'].pct7d ?? 0) - (5.68 - 2.0993)) < 0.01);
+
+    // Reloading again must be strictly idempotent
+    const persisted = JSON.parse(readFileSync(fitPath, 'utf8'));
+    assert.equal(persisted.pools['acct:test:pro:google ai ultra:teams_tier_pro|gemini'].resetEvents.length, 1);
+    const loaded2 = loadQuotaFitStore(fitPath);
+    const ps2 = loaded2.pools['acct:test:pro:google ai ultra:teams_tier_pro|gemini'];
+    assert.equal(ps2.resetEvents?.length, 1);
+    assert.ok(Math.abs((ps2.dailyBurn?.['2026-12-14'].pct7d ?? 0) - (5.68 - 2.0993)) < 0.01);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

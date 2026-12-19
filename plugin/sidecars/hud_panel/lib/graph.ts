@@ -6,6 +6,7 @@
  * below for backwards compatibility.
  */
 import { basename, dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ACTIVE_STEP_STATUSES,
@@ -20,6 +21,13 @@ import {
 } from './constants.ts';
 import type { AppDataRoot } from './constants.ts';
 import { isCascadeStatusActive } from './ls-client.ts';
+import {
+  buildChildHealthAlert,
+  inspectMediaPayload,
+  isTimeoutLikeError,
+  type ChildHealthAlert,
+  type MediaPayloadSummary,
+} from './media-payload.ts';
 import { computeCallCost, resolveModelPricing } from './pricing.ts';
 import { computeBaseReferenceUSD, resolveModelFamily } from './quota-solver.ts';
 import {
@@ -31,6 +39,7 @@ import type { CacheGapSample, RevertCacheSample, SideColdStartSample } from './c
 import {
   iterFields,
   parseAnnotationPbtxt,
+  parseApiErrorStepPayload,
   parseGenRow,
   parseParentReference,
   parseStepMetadata,
@@ -52,10 +61,19 @@ export { buildAccountHistory, type DailyHeatmapDay } from './graph/account-histo
 
 const convSummaryCache = new Map();
 const pendingBgSummaries = new Map();
+const priorityBgIds = new Set<string>();
 const failedConvBackoff = new Map<string, { key: string; retryAfterMs: number; stub?: any }>();
 const FAILED_CONV_BACKOFF_MS = 30_000;
+const BG_WARM_DELAY_MS = 20;
+const BG_WARM_SLICE_BUDGET_MS = 12;
+const BG_WARM_MAX_PER_SLICE = 4;
+const BG_WARM_SEQ_BATCH = 24;
+const MAX_SYNC_REL_EXPANSIONS = 6;
+const MAX_SYNC_REL_BUDGET_MS = 25;
 let bgSummaryWarmScheduled = false;
 let bgSummaryWarmSeq = 0;
+let bgWarmedSinceSeqBump = 0;
+let lastKnownConvIds: Set<string> | undefined;
 
 function isMissingSchemaError(err: any): boolean {
   const msg = String(err?.message || err || '');
@@ -96,6 +114,7 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
   let trajectoryType = 0;
   let dbSourceCode = null;
   let subagentType = '';
+  let subagentRole = '';
   let fallbackTitle = '';
   let calls = 0;
   let outputTokens = 0;
@@ -112,6 +131,18 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
   let hasActiveStep = false;
   let activeStepStartMs = 0;
   let activeStepKind: '' | 'gen' | 'compact' | 'tool' = '';
+  let hasActiveBgTool = false;
+  let activeBgToolStartMs = 0;
+  let activeBgToolName = '';
+  let latestTtftSec = 0;
+  let lastCompactStepIdx = -1;
+  let trailingError: {
+    attemptCount: number;
+    summary: string;
+    category: string | null;
+    rawError: string;
+    lastAttemptAtMs: number;
+  } | null = null;
   let resolvedSource = (conv.source && conv.source !== 'app') ? conv.source : 'app';
   const dayBuckets: Record<string, any> = Object.create(null);
   const familyUsage: Record<string, any> = Object.create(null);
@@ -182,13 +213,28 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
     try {
       const tmbRow: any = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
       if (tmbRow?.data) {
+        let tmbParentId = '';
         let tmbRootId = '';
         let tmbOriginParentId = '';
         let tmbToolName = '';
+        let tmbSubagentType = '';
+        let tmbSubagentRole = '';
         for (const [fn, wt, val] of iterFields(tmbRow.data)) {
-          if (fn === 6 && wt === 2) {
+          if (fn === 5 && wt === 2) {
+            const pid = Buffer.from(val).toString('utf8');
+            if (UUID_RE.test(pid) && pid !== conv.id) tmbParentId = pid;
+          } else if (fn === 6 && wt === 2) {
             const pid = Buffer.from(val).toString('utf8');
             if (UUID_RE.test(pid) && pid !== conv.id) tmbRootId = pid;
+          } else if (fn === 8 && wt === 2) {
+            for (const [f8, w8, v8] of iterFields(val)) {
+              if (w8 !== 2) continue;
+              if (f8 === 1 && v8.length > 0 && v8.length < 120) {
+                tmbSubagentType = Buffer.from(v8).toString('utf8').trim();
+              } else if (f8 === 2 && v8.length > 0 && v8.length < 240) {
+                tmbSubagentRole = Buffer.from(v8).toString('utf8').trim();
+              }
+            }
           } else if (fn === 12 && wt === 2) {
             for (const [f12, w12, v12] of iterFields(val)) {
               if (f12 !== 1 || w12 !== 2) continue;
@@ -207,8 +253,11 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
             }
           }
         }
+        if (tmbParentId) fallbackParentIds.add(tmbParentId);
         if (tmbOriginParentId) fallbackParentIds.add(tmbOriginParentId);
         if (tmbRootId) fallbackParentIds.add(tmbRootId);
+        if (tmbSubagentType && !subagentType) subagentType = tmbSubagentType;
+        if (tmbSubagentRole && !subagentRole) subagentRole = tmbSubagentRole;
         if (tmbToolName === 'run_workflow' && !subagentType) {
           subagentType = 'workflow';
         }
@@ -233,7 +282,26 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
         const rawPrompt = prompt?.full || prompt?.preview || '';
         if (rawPrompt) fallbackTitle = cleanFallbackPromptTitle(rawPrompt) || prompt.preview;
       }
-      const stRows: any[] = db.prepare('SELECT idx, step_type, status, metadata FROM steps WHERE step_type IN (14, 15, 17, 23, 132) AND metadata IS NOT NULL ORDER BY idx ASC').all();
+      let stRows: any[];
+      if (forkStepIndex !== null) {
+        const prevPlanner: any = db.prepare(
+          'SELECT idx FROM steps WHERE step_type = 15 AND idx <= ? ORDER BY idx DESC LIMIT 1'
+        ).get(forkStepIndex);
+        const scanFromIdx = prevPlanner && Number.isFinite(prevPlanner.idx)
+          ? Math.min(prevPlanner.idx, forkStepIndex)
+          : Math.max(0, forkStepIndex - 4);
+        stRows = db.prepare(
+          'SELECT idx, step_type, status, metadata FROM steps WHERE step_type IN (14, 15, 17, 23, 132) AND metadata IS NOT NULL AND idx >= ? ORDER BY idx ASC'
+        ).all(scanFromIdx);
+        const prevCompactRow: any = db.prepare(
+          'SELECT MAX(idx) AS max_idx FROM steps WHERE step_type = 23 AND idx < ?'
+        ).get(scanFromIdx);
+        if (prevCompactRow && Number.isFinite(prevCompactRow.max_idx) && prevCompactRow.max_idx > lastCompactStepIdx) {
+          lastCompactStepIdx = prevCompactRow.max_idx;
+        }
+      } else {
+        stRows = db.prepare('SELECT idx, step_type, status, metadata FROM steps WHERE step_type IN (14, 15, 17, 23, 132) AND metadata IS NOT NULL ORDER BY idx ASC').all();
+      }
       let lastPlannerGmIdx: number | null = null;
       for (const s of stRows) {
         const meta = parseStepMetadata(s.metadata);
@@ -247,6 +315,13 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           if (gm !== null && meta.createdAtMs > 0) {
             const prev = firstToolCreatedByGmIdx.get(gm) || 0;
             if (!prev || meta.createdAtMs < prev) firstToolCreatedByGmIdx.set(gm, meta.createdAtMs);
+          }
+          const toolDone = TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0;
+          if (!toolDone && ACTIVE_STEP_STATUSES.has(s.status)) {
+            hasActiveBgTool = true;
+            const bgStart = meta.startedAtMs || meta.createdAtMs || conv.updatedMs || 0;
+            if (bgStart > activeBgToolStartMs) activeBgToolStartMs = bgStart;
+            if (meta.toolName) activeBgToolName = meta.toolName;
           }
           continue;
         }
@@ -269,8 +344,11 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
         if (s.step_type === 23) {
           compactionSpans.push({ stepIdx: s.idx, gmIdx: meta.gmIdx, ts });
           const isDone = TERMINAL_STEP_STATUSES.has(s.status) || meta.endAtMs > 0 || meta.completedAtMs > 0;
-          if (isDone && meta.usage) {
-            compactionMetas.push({ stepIdx: s.idx, ts, usage: meta.usage });
+          if (isDone) {
+            if (s.idx > lastCompactStepIdx) lastCompactStepIdx = s.idx;
+            if (meta.usage) {
+              compactionMetas.push({ stepIdx: s.idx, ts, usage: meta.usage });
+            }
           }
         }
       }
@@ -303,6 +381,57 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
           break;
         }
       }
+      // Collect trailing API error / timeout steps (step_type = 17) when the conversation ended or stalled on errors.
+      if (!hasActiveStep && stRows.length > 0 && stRows[stRows.length - 1].step_type === 17) {
+        const trailingErrIdxs: number[] = [];
+        const trailingErrTs = new Map<number, number>();
+        for (let i = stRows.length - 1; i >= 0; i--) {
+          const s = stRows[i];
+          if (s.step_type !== 17) break;
+          trailingErrIdxs.push(s.idx);
+          const meta = parseStepMetadata(s.metadata);
+          const ts = meta.completedAtMs || meta.endAtMs || meta.createdAtMs || 0;
+          if (ts > 0) trailingErrTs.set(s.idx, ts);
+        }
+        if (trailingErrIdxs.length > 0) {
+          trailingErrIdxs.reverse();
+          const placeholders = trailingErrIdxs.map(() => '?').join(',');
+          const errPayloadRows: any[] = db
+            .prepare(`SELECT idx, step_payload FROM steps WHERE idx IN (${placeholders}) ORDER BY idx ASC`)
+            .all(...trailingErrIdxs);
+          const parsedCluster: Array<{ idx: number; attempt: number | null; summary: string; category: string | null; rawError: string; ts: number }> = [];
+          for (const er of errPayloadRows) {
+            const p = parseApiErrorStepPayload(er.step_payload);
+            if (!p) continue;
+            if (
+              p.isRetryAttempt
+              || isTimeoutLikeError(p.summary, p.rawError)
+              || p.category === 'capacity'
+              || p.category === 'rate_limit'
+            ) {
+              parsedCluster.push({
+                idx: er.idx,
+                attempt: p.attempt,
+                summary: p.summary,
+                category: p.category,
+                rawError: p.rawError,
+                ts: trailingErrTs.get(er.idx) || conv.updatedMs || 0,
+              });
+            }
+          }
+          if (parsedCluster.length > 0) {
+            const lastErr = parsedCluster[parsedCluster.length - 1];
+            const maxAttempt = parsedCluster.reduce((m, x) => Math.max(m, x.attempt || 0), 0);
+            trailingError = {
+              attemptCount: Math.max(parsedCluster.length, maxAttempt || parsedCluster.length),
+              summary: lastErr.summary,
+              category: lastErr.category,
+              rawError: lastErr.rawError,
+              lastAttemptAtMs: lastErr.ts,
+            };
+          }
+        }
+      }
     } catch (err) {
       if (!isMissingSchemaError(err)) dbReadFailed = true;
     }
@@ -316,6 +445,7 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
         outputTokens += outTok;
         newInput += newIn;
         cachedInput += cachedIn;
+        if (ttftSec > 0) latestTtftSec = ttftSec;
       }
       if (cost.priced) {
         pricedCount += 1;
@@ -649,6 +779,12 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
 
   const totalOwnPrompt = cachedInput + newInput;
   const ownCacheHitPct = totalOwnPrompt > 0 ? (cachedInput / totalOwnPrompt) * 100 : null;
+  const mediaPayload: MediaPayloadSummary = inspectMediaPayload(conv.dbPath, conv.id, lastCompactStepIdx);
+  const healthAlert: ChildHealthAlert | null = buildChildHealthAlert({
+    mediaPayload,
+    latestTtftSec,
+    trailingError,
+  });
 
   return {
     id: conv.id,
@@ -663,8 +799,12 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
     hasActiveStep,
     activeStepStartMs,
     activeStepKind,
-    title: anno.title || fallbackTitle || '',
+    hasActiveBgTool,
+    activeBgToolStartMs,
+    activeBgToolName,
+    title: subagentRole || anno.title || fallbackTitle || '',
     annoTitle: anno.title || '',
+    subagentRole,
     sideQuestionIds: anno.sideQuestionIds,
     sideQuestionTitles: anno.sideQuestionTitles,
     trajectoryType,
@@ -693,36 +833,64 @@ export function summarizeConversationDb(conv, existingConvIds?: Set<string>) {
     cachePairs,
     sideColdStarts,
     revertCacheEvents,
+    latestTtftSec: Number(latestTtftSec.toFixed(2)),
+    ...(mediaPayload.totalFiles > 0 ? { mediaPayload } : {}),
+    ...(healthAlert ? { healthAlert } : {}),
   };
+}
+
+function pickNextPendingBgSummary(): [string, any, boolean] | null {
+  for (const pid of priorityBgIds) {
+    priorityBgIds.delete(pid);
+    const conv = pendingBgSummaries.get(pid);
+    if (conv) {
+      pendingBgSummaries.delete(pid);
+      return [pid, conv, true];
+    }
+  }
+  const first = pendingBgSummaries.entries().next();
+  if (first.done) return null;
+  const [id, conv] = first.value;
+  pendingBgSummaries.delete(id);
+  return [id, conv, false];
 }
 
 function scheduleBgSummaryWarm() {
   if (bgSummaryWarmScheduled || pendingBgSummaries.size === 0) return;
   bgSummaryWarmScheduled = true;
-  const step = setImmediate(() => {
+  const step = setTimeout(() => {
     bgSummaryWarmScheduled = false;
+    const sliceStart = performance.now();
     let processed = 0;
-    for (const [id, conv] of pendingBgSummaries) {
-      pendingBgSummaries.delete(id);
+    let warmedPriority = false;
+    while (processed < BG_WARM_MAX_PER_SLICE) {
+      const next = pickNextPendingBgSummary();
+      if (!next) break;
+      const [id, conv, isPriority] = next;
       const cacheKey = `${conv.key}|${conv.annoKey}`;
       const existing = convSummaryCache.get(id);
       if (!existing || existing.key !== cacheKey) {
-        const sum = summarizeConversationDb(conv);
+        const sum = summarizeConversationDb(conv, lastKnownConvIds);
         if (!sum.readFailed) {
           convSummaryCache.set(id, sum);
           failedConvBackoff.delete(id);
-          bgSummaryWarmSeq += 1;
+          bgWarmedSinceSeqBump += 1;
+          if (isPriority) warmedPriority = true;
         } else {
           failedConvBackoff.set(id, { key: cacheKey, retryAfterMs: Date.now() + FAILED_CONV_BACKOFF_MS });
         }
       }
       processed += 1;
-      if (processed >= 8) break;
+      if (performance.now() - sliceStart >= BG_WARM_SLICE_BUDGET_MS) break;
+    }
+    if (warmedPriority || bgWarmedSinceSeqBump >= BG_WARM_SEQ_BATCH || (pendingBgSummaries.size === 0 && bgWarmedSinceSeqBump > 0)) {
+      bgSummaryWarmSeq += 1;
+      bgWarmedSinceSeqBump = 0;
     }
     if (pendingBgSummaries.size > 0) {
       scheduleBgSummaryWarm();
     }
-  });
+  }, BG_WARM_DELAY_MS);
   step.unref?.();
 }
 
@@ -748,6 +916,7 @@ export function getConversationGraph(
   const byId = new Map<string, any>();
   const convById = new Map<string, any>(conversations.map((c) => [c.id, c]));
   const existingConvIds = new Set<string>(convById.keys());
+  lastKnownConvIds = existingConvIds;
 
   // Prune deleted conversations from in-memory caches so long-running processes stay bounded.
   if (convSummaryCache.size > conversations.length + 32) {
@@ -756,6 +925,9 @@ export function getConversationGraph(
     }
     for (const id of pendingBgSummaries.keys()) {
       if (!convById.has(id)) pendingBgSummaries.delete(id);
+    }
+    for (const id of priorityBgIds) {
+      if (!convById.has(id)) priorityBgIds.delete(id);
     }
     for (const id of failedConvBackoff.keys()) {
       if (!convById.has(id)) failedConvBackoff.delete(id);
@@ -819,12 +991,49 @@ export function getConversationGraph(
     }
   }
 
+  const queuePriorityBg = (conv: any) => {
+    if (!conv || !conv.id) return;
+    const cacheKey = `${conv.key}|${conv.annoKey}`;
+    if (isBackingOff(conv.id, cacheKey)) return;
+    pendingBgSummaries.set(conv.id, conv);
+    priorityBgIds.add(conv.id);
+  };
+
+  let syncRelReads = 0;
+  const syncRelStart = performance.now();
+  const canSyncExpandRel = () =>
+    syncAll || (syncRelReads < MAX_SYNC_REL_EXPANSIONS && performance.now() - syncRelStart < MAX_SYNC_REL_BUDGET_MS);
+
+  const expandSeedIds = new Set<string>();
+  if (requiredConvId) expandSeedIds.add(requiredConvId);
+  for (const c of conversations.slice(0, 3)) {
+    if (c?.id) expandSeedIds.add(c.id);
+  }
+
   for (const s of [...summaries]) {
-    for (const relId of [...(s.parentIds || []), ...(s.sideQuestionIds || [])]) {
-      if (!byId.has(relId) && convById.has(relId)) {
-        const relSum = ensureSynced(convById.get(relId));
+    const isSeed = syncAll || expandSeedIds.has(s.id);
+    const relIds = [...(s.parentIds || []), ...(s.sideQuestionIds || [])];
+    for (const relId of relIds) {
+      if (byId.has(relId) || !convById.has(relId)) continue;
+      const relConv = convById.get(relId);
+      const relKey = `${relConv.key}|${relConv.annoKey}`;
+      const relCached = convSummaryCache.get(relId);
+      if (isSummaryFresh(relCached, relKey)) {
+        summaries.push(relCached);
+        byId.set(relId, relCached);
+        continue;
+      }
+      if (isSeed && canSyncExpandRel()) {
+        const relSum = ensureSynced(relConv);
+        syncRelReads += 1;
         summaries.push(relSum);
         byId.set(relId, relSum);
+      } else {
+        queuePriorityBg(relConv);
+        if (relCached) {
+          summaries.push(relCached);
+          byId.set(relId, relCached);
+        }
       }
     }
   }
@@ -841,40 +1050,64 @@ export function getConversationGraph(
       }
     }
   }
-  const swarmIndex = loadSwarmIndex(swarmRootDirs, conversations.map((c) => c.id));
+  const prioritySwarmConvIds: string[] = [];
+  if (requiredConvId) prioritySwarmConvIds.push(requiredConvId);
+  for (const c of conversations.slice(0, 15)) {
+    if (c?.id) prioritySwarmConvIds.push(c.id);
+  }
+  const swarmIndex = loadSwarmIndex(
+    swarmRootDirs,
+    conversations.map((c) => c.id),
+    prioritySwarmConvIds,
+  );
 
-  // Ensure swarm coordinator & worker DBs are synced for any discovered swarm tied to requiredConvId or loaded summaries
-  const ensureSwarmRelatedSynced = (coordId: string) => {
+  // Ensure swarm coordinator & worker DBs are synced for any discovered swarm tied to requiredConvId or recent summaries
+  const ensureSwarmRelatedSynced = (coordId: string, allowSync: boolean) => {
     const swarm = swarmIndex.swarmsByCoordinator.get(coordId);
     if (!swarm) return;
-    if (!byId.has(coordId) && convById.has(coordId)) {
-      const coordSum = ensureSynced(convById.get(coordId));
-      summaries.push(coordSum);
-      byId.set(coordId, coordSum);
-    }
+    const idsToLoad = [coordId];
     for (const member of swarm.members.values()) {
-      const mid = member.conversationId;
-      if (mid && !byId.has(mid) && convById.has(mid)) {
-        const mSum = ensureSynced(convById.get(mid));
+      if (member.conversationId) idsToLoad.push(member.conversationId);
+    }
+    for (const mid of idsToLoad) {
+      if (!mid || byId.has(mid) || !convById.has(mid)) continue;
+      const mConv = convById.get(mid);
+      const mKey = `${mConv.key}|${mConv.annoKey}`;
+      const mCached = convSummaryCache.get(mid);
+      if (isSummaryFresh(mCached, mKey)) {
+        summaries.push(mCached);
+        byId.set(mid, mCached);
+        continue;
+      }
+      if (allowSync && canSyncExpandRel()) {
+        const mSum = ensureSynced(mConv);
+        syncRelReads += 1;
         summaries.push(mSum);
         byId.set(mid, mSum);
+      } else {
+        queuePriorityBg(mConv);
+        if (mCached) {
+          summaries.push(mCached);
+          byId.set(mid, mCached);
+        }
       }
     }
   };
   if (requiredConvId) {
     if (swarmIndex.swarmsByCoordinator.has(requiredConvId)) {
-      ensureSwarmRelatedSynced(requiredConvId);
+      ensureSwarmRelatedSynced(requiredConvId, true);
     } else {
       const wLookup = swarmIndex.memberLookup.get(requiredConvId);
-      if (wLookup) ensureSwarmRelatedSynced(wLookup.coordinatorConvId);
+      if (wLookup) ensureSwarmRelatedSynced(wLookup.coordinatorConvId, true);
     }
   }
   for (const s of [...summaries]) {
+    const allowSync = syncAll || expandSeedIds.has(s.id);
     if (swarmIndex.swarmsByCoordinator.has(s.id)) {
-      ensureSwarmRelatedSynced(s.id);
+      ensureSwarmRelatedSynced(s.id, allowSync);
     } else {
       const wLookup = swarmIndex.memberLookup.get(s.id);
-      if (wLookup) ensureSwarmRelatedSynced(wLookup.coordinatorConvId);
+      if (wLookup) ensureSwarmRelatedSynced(wLookup.coordinatorConvId, allowSync);
     }
   }
 
@@ -932,7 +1165,8 @@ export function getConversationGraph(
       id: s.id,
       kind: link.kind,
       subagentType: s.subagentType || (swarmLookup ? 'worker' : ''),
-      title: sqTitleOverrides.get(s.id) || s.title || swarmLookup?.member.meta.taskTitle || '',
+      ...(s.subagentRole ? { subagentRole: s.subagentRole } : {}),
+      title: sqTitleOverrides.get(s.id) || s.subagentRole || s.title || swarmLookup?.member.meta.taskTitle || '',
       calls: s.calls,
       inheritedCalls: s.inheritedCalls || 0,
       ownCacheHitPct: s.ownCacheHitPct ?? null,
@@ -946,6 +1180,9 @@ export function getConversationGraph(
       updatedMs: s.updatedMs,
       latestTsMs: s.latestTsMs,
       key: s.key,
+      ...(s.latestTtftSec > 0 ? { latestTtftSec: s.latestTtftSec } : {}),
+      ...(s.mediaPayload ? { mediaPayload: s.mediaPayload } : {}),
+      ...(s.healthAlert ? { healthAlert: s.healthAlert } : {}),
       ...(swarmLookup ? { swarm: swarmLookup.member.meta } : {}),
     });
   }
@@ -977,6 +1214,9 @@ export function getConversationGraph(
         updatedMs: sum?.updatedMs || fallbackMs,
         latestTsMs: sum?.latestTsMs || fallbackMs,
         key: sum?.key || `swarm:${member.rosterName}:${member.state}`,
+        ...(sum?.latestTtftSec > 0 ? { latestTtftSec: sum.latestTtftSec } : {}),
+        ...(sum?.mediaPayload ? { mediaPayload: sum.mediaPayload } : {}),
+        ...(sum?.healthAlert ? { healthAlert: sum.healthAlert } : {}),
         swarm: member.meta,
       });
       existingIds.add(memberId);

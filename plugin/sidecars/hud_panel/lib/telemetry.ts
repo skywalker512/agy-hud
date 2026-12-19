@@ -13,6 +13,12 @@ import {
   UUID_RE,
 } from './constants.ts';
 import { getLsModelCatalogVersion } from './ls-client.ts';
+import {
+  createEmptyMediaPayload,
+  inspectMediaPayload,
+  isTimeoutLikeError,
+  type MediaPayloadSummary,
+} from './media-payload.ts';
 import { computeCallCost, resolveModelPricing } from './pricing.ts';
 import {
   classifyStepError,
@@ -510,7 +516,15 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
         const { s } = stepMetaList[i];
         if (s.step_type === 17) {
           const entry = apiErrorByStepIdx.get(s.idx);
-          if (entry && entry.parsed.isRetryAttempt) {
+          if (
+            entry
+            && (
+              entry.parsed.isRetryAttempt
+              || isTimeoutLikeError(entry.parsed.summary, entry.parsed.rawError)
+              || entry.parsed.category === 'capacity'
+              || entry.parsed.category === 'rate_limit'
+            )
+          ) {
             cluster.push(entry);
             continue;
           }
@@ -1270,6 +1284,15 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       }
     }
 
+    const lastCompactStepIdx = compactions.length
+      ? compactions[compactions.length - 1].stepIdx
+      : -1;
+    const mediaPayload: MediaPayloadSummary = inspectMediaPayload(
+      dbPath,
+      ownCascadeId || baseName,
+      lastCompactStepIdx,
+    );
+
     return {
       invocations,
       latest,
@@ -1322,6 +1345,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       forkInfo,
       turns,
       contextBreakdown,
+      mediaPayload,
     };
   } finally {
     try { db?.close(); } catch { /* ignore */ }
@@ -1343,6 +1367,10 @@ export function getTelemetryCached(target, conversations) {
     && Boolean(hit.telemetry.forkInfo.promotedSourceExisted) !== conversations.some((c) => c.id === promotedId),
   );
   if (hit && hit.cacheKey === cacheKey && !promotedChanged) {
+    const lastCompactStepIdx = hit.telemetry?.compactions?.length
+      ? hit.telemetry.compactions[hit.telemetry.compactions.length - 1].stepIdx
+      : -1;
+    hit.telemetry.mediaPayload = inspectMediaPayload(target.dbPath, target.id, lastCompactStepIdx);
     telemetryCache.delete(slotKey);
     telemetryCache.set(slotKey, hit);
     return hit;
@@ -1449,6 +1477,7 @@ export function createEmptyTelemetry() {
     forkInfo: null,
     turns: [],
     contextBreakdown: null,
+    mediaPayload: createEmptyMediaPayload(),
   };
 }
 

@@ -122,6 +122,8 @@ const BOARD_HEAD_BYTES = 32_768;
 
 const swarmRecordCache = new Map<string, { sig: string; record: ParsedSwarmRecord | null }>();
 const brainDirEntriesCache = new Map<string, { mtimeMs: number; convIds: string[] }>();
+const negativeSwarmCache = new Map<string, number>();
+const NEGATIVE_SWARM_TTL_MS = 10_000;
 
 let cacheHits = 0;
 let cacheMisses = 0;
@@ -133,6 +135,7 @@ export function getSwarmCacheStats() {
 export function clearSwarmCache() {
   swarmRecordCache.clear();
   brainDirEntriesCache.clear();
+  negativeSwarmCache.clear();
   cacheHits = 0;
   cacheMisses = 0;
 }
@@ -532,6 +535,7 @@ function listBrainConvIdsCached(brainDir: string): string[] {
 export function loadSwarmIndex(
   appDataRoots: (string | AppDataRoot)[],
   candidateConvIds: Iterable<string> = [],
+  priorityConvIds: Iterable<string> = [],
 ): SwarmIndex {
   const swarmsByCoordinator = new Map<string, ParsedSwarmRecord>();
   const memberLookup = new Map<string, SwarmMemberLookup>();
@@ -539,6 +543,16 @@ export function loadSwarmIndex(
   const extraIds = new Set<string>();
   for (const id of candidateConvIds) {
     if (typeof id === 'string' && UUID_RE.test(id)) extraIds.add(id);
+  }
+  const prioritySet = new Set<string>();
+  for (const id of priorityConvIds) {
+    if (typeof id === 'string' && UUID_RE.test(id)) prioritySet.add(id);
+  }
+  const nowMs = Date.now();
+  if (negativeSwarmCache.size > 4000) {
+    for (const [k, exp] of negativeSwarmCache) {
+      if (exp <= nowMs) negativeSwarmCache.delete(k);
+    }
   }
 
   for (const root of appDataRoots || []) {
@@ -555,12 +569,19 @@ export function loadSwarmIndex(
 
     for (const convId of toCheck) {
       const swarmDir = join(brainDir, convId, '.system_generated', 'swarm');
+      // Skip stat on old non-swarm dirs within short negative TTL; always re-check known swarms & priority convs.
+      if (!swarmRecordCache.has(swarmDir) && !prioritySet.has(convId)) {
+        const negUntil = negativeSwarmCache.get(swarmDir) || 0;
+        if (negUntil > nowMs) continue;
+      }
       // Single fast stat on the swarm directory before checking individual JSON files
       const dirStat = statSafe(swarmDir);
       if (dirStat.mtimeMs === 0) {
         swarmRecordCache.delete(swarmDir);
+        negativeSwarmCache.set(swarmDir, nowMs + NEGATIVE_SWARM_TTL_MS);
         continue;
       }
+      negativeSwarmCache.delete(swarmDir);
       const parsed = parseSwarmDirectory(swarmDir, convId);
       if (!parsed) continue;
 

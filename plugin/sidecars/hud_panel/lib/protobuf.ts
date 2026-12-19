@@ -129,6 +129,9 @@ export function classifyApiError(rawError: string): {
     if (/stream was interrupted/i.test(clean)) {
       return { summary: 'Stream interrupted', category: 'network', httpStatus };
     }
+    if (/stream idle timeout/i.test(clean)) {
+      return { summary: 'Stream idle timeout', category: 'network', httpStatus };
+    }
     if (/timeout|timed out/i.test(clean)) {
       return { summary: 'Network timeout', category: 'network', httpStatus };
     }

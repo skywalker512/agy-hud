@@ -56,7 +56,7 @@ import {
   schedulePostCallQuotaSample,
 } from './lib/ls-client.ts';
 import { evaluateHudAdvisories } from './lib/advisories.ts';
-import { buildContextTaxAudit } from './lib/context-tax.ts';
+import { buildContextTaxAudit, getContextTaxWarmSeq } from './lib/context-tax.ts';
 import {
   collectRuntimeSnapshot,
   formatRuntimeMarkdown,
@@ -138,20 +138,26 @@ const STATIC_ASSETS = {
 };
 const WATCHED_ASSETS = ['index.html', 'styles.css', 'app.js'];
 const ASSET_SETTLE_MS = 250;
-const assetMemCache = new Map();
+const assetMemCache = new Map<string, { sig: string; content: string }>();
 let lastCompleteAssetKey = '';
 
-function readUiAsset(filePath, fallback = '') {
+function readUiAsset(filePath: string, fallback = '') {
+  const st = statSafe(filePath);
+  const sig = st.size > 0 ? `${st.mtimeMs}:${st.size}` : '';
+  const cached = assetMemCache.get(filePath);
+  if (cached && sig && cached.sig === sig) {
+    return cached.content;
+  }
   try {
     const content = readFileSync(filePath, 'utf-8');
     if (content && content.length > 0) {
-      assetMemCache.set(filePath, content);
+      assetMemCache.set(filePath, { sig, content });
       return content;
     }
   } catch {
     /* transient read error during rebuild; fall back to cached copy */
   }
-  return assetMemCache.get(filePath) ?? fallback;
+  return cached?.content ?? fallback;
 }
 
 function getAssetKey() {
@@ -265,12 +271,14 @@ async function startServer() {
   const appDataDir = resolveAppDataDir();
   const app = new SidecarApp();
 
-  ensureLsModelCatalogWarm();
   warmProcessAppDataDiscovery();
 
   const NO_STORE_HEADERS = {
     'Cache-Control': 'no-store, no-cache, must-revalidate',
     Pragma: 'no-cache',
+  };
+  const IMMUTABLE_ASSET_HEADERS = {
+    'Cache-Control': 'public, max-age=31536000, immutable',
   };
 
   const indexHtmlPath = join(UI_DIR, 'index.html');
@@ -290,7 +298,10 @@ async function startServer() {
   for (const [route, [filePath, contentType]] of Object.entries(STATIC_ASSETS)) {
     app.api(
       route,
-      () => new Response(readUiAsset(filePath), { contentType, headers: NO_STORE_HEADERS }),
+      (data) => new Response(readUiAsset(filePath), {
+        contentType,
+        headers: data?.v ? IMMUTABLE_ASSET_HEADERS : NO_STORE_HEADERS,
+      }),
       'GET',
     );
   }
@@ -304,37 +315,47 @@ async function startServer() {
     const paneEmpty = mode === 'auto' && !explicitConvId && data.paneEmpty === '1';
     const assetKey = getAssetKey();
 
+    // Kick off independent LS RPCs immediately so they overlap with local SQLite reads instead of serializing.
+    const forceQuota = data.refreshQuota === '1';
+    const includeQuota = data.includeQuota !== '0';
+    const checkAccount = data.checkAccount === '1';
+    const quotaPromise = (forceQuota || includeQuota)
+      ? getUserStatusCached(
+          quotaCache.fetchedAtMs === 0 || forceQuota,
+          forceQuota,
+          {
+            ...(checkAccount ? { probeAccountSwitch: true, probeCooldownMs: 15_000 } : {}),
+            ...(!forceQuota && quotaCache.fetchedAtMs === 0 ? { coldWaitMs: 250 } : {}),
+          },
+        )
+      : Promise.resolve().then(() => {
+          ensureLsModelCatalogWarm();
+          return quotaCache.fetchedAtMs > 0
+            ? quotaCache.data
+            : { available: false, deferred: true, reason: 'deferred', ttlMs: QUOTA_TTL_MS };
+        });
+    const lsSummariesPromise = !paneEmpty
+      ? getCascadeSummariesCached(600)
+      : Promise.resolve(undefined);
+
     const appDataRoots = resolveAllAppDataDirs(appDataDir);
     let conversations = listConversations(appDataRoots);
     if (explicitConvId && !conversations.some((c) => c.id === explicitConvId)) {
       // Bypass short directory cache so a freshly created conversation DB is picked up immediately.
       conversations = listConversations(appDataRoots, '', 0);
     }
-    const forceQuota = data.refreshQuota === '1';
-    const includeQuota = data.includeQuota !== '0';
-    const checkAccount = data.checkAccount === '1';
-    let accountQuota;
-    if (forceQuota || includeQuota) {
-      accountQuota = await getUserStatusCached(
-        quotaCache.fetchedAtMs === 0 || forceQuota,
-        forceQuota,
-        checkAccount ? { probeAccountSwitch: true, probeCooldownMs: 15_000 } : undefined,
-      );
-    } else {
-      ensureLsModelCatalogWarm();
-      accountQuota = quotaCache.fetchedAtMs > 0
-        ? quotaCache.data
-        : { available: false, deferred: true, reason: 'deferred', ttlMs: QUOTA_TTL_MS };
-    }
+
+    const prebuiltGraph = conversations.length
+      ? getConversationGraph(conversations, { requiredConvId: explicitConvId, appDataRoots })
+      : null;
+
+    const [accountQuota, lsSummaries] = await Promise.all([quotaPromise, lsSummariesPromise]);
 
     if (!conversations.length && !explicitConvId && !paneEmpty) {
       return { found: false, bootId: BOOT_ID, assetKey, conversations: [], accountQuota: sanitizePublicAccountQuota(accountQuota), serverTimeMs: Date.now() };
     }
 
-    const graph = getConversationGraph(conversations, { requiredConvId: explicitConvId, appDataRoots });
-    const lsSummaries = !paneEmpty
-      ? await getCascadeSummariesCached(600)
-      : undefined;
+    const graph = prebuiltGraph || getConversationGraph(conversations, { requiredConvId: explicitConvId, appDataRoots });
 
     const target = paneEmpty
       ? null
@@ -410,7 +431,7 @@ async function startServer() {
       };
     });
 
-    const histSig = `${accountHistory.totalCalls}:${accountHistory.totalCostUSD.toFixed(5)}:${getBgSummaryWarmSeq()}`;
+    const histSig = `${accountHistory.totalCalls}:${accountHistory.totalCostUSD.toFixed(5)}:${getBgSummaryWarmSeq()}:${getContextTaxWarmSeq()}`;
     const liveSig = liveOverlay?.sig || '';
     const quotaSig = accountQuota?.deferred
       ? `${quotaCache.updatedSeq}:d`
@@ -424,7 +445,10 @@ async function startServer() {
       && (nowMs - cachedTargetTel.trailingRetry.lastAttemptAtMs) <= 120_000
       ? `r1:${cachedTargetTel.trailingRetry.stepIdx}:${cachedTargetTel.trailingRetry.attemptCount}`
       : 'r0';
-    const etag = `${mode}|${targetId}|${targetKeyPart}|${childKeys}|${swarmSig || graph.swarmIndex?.sig || ''}|${recentList[0]?.id || ''}|${quotaSig}|${histSig}|${liveSig}|${retryFreshFlag}|${getLsModelCatalogVersion()}|${getGeminiPulseVersion()}`;
+    const mediaSig = cachedTargetTel?.mediaPayload?.totalFiles
+      ? `m${cachedTargetTel.mediaPayload.totalFiles}:${cachedTargetTel.mediaPayload.totalBytes}`
+      : 'm0';
+    const etag = `${mode}|${targetId}|${targetKeyPart}|${childKeys}|${swarmSig || graph.swarmIndex?.sig || ''}|${recentList[0]?.id || ''}|${quotaSig}|${histSig}|${liveSig}|${retryFreshFlag}|${mediaSig}|${getLsModelCatalogVersion()}|${getGeminiPulseVersion()}`;
     if (data.etag && data.etag === etag) {
       return { unchanged: true, etag, bootId: BOOT_ID, assetKey, serverTimeMs: Date.now() };
     }
@@ -604,6 +628,7 @@ async function startServer() {
         latest: decoratedTelemetry?.latest || null,
         currentModel: decoratedTelemetry?.currentModel || null,
         inFlightCount: graph.inFlightCount || 0,
+        mediaPayload: decoratedTelemetry?.mediaPayload || null,
       });
       const enrichedGraph = attachGraphQuotaSummaries({
         conversations: recentList,
@@ -630,6 +655,7 @@ async function startServer() {
         cacheTtl,
         geminiPulse,
         headroomTurns: headroom ? headroom.turns : null,
+        sessionInfo: enrichedGraph.sessionInfo,
       });
       const contextTax = buildContextTaxAudit({
         conversations,
@@ -637,6 +663,7 @@ async function startServer() {
         telemetry: decoratedTelemetry,
         graph,
         nowMs: respNowMs,
+        progressive: true,
       });
       return {
         found: true,
@@ -842,6 +869,22 @@ async function startServer() {
   }, 'POST');
   app.run();
   startSelfWatch();
+
+  // Pre-warm LS caches and recent SQLite summaries right after listening so the first /api/stats responds immediately.
+  void getUserStatusCached(false, false, { coldWaitMs: 0 }).catch(() => {});
+  void getCascadeSummariesCached(600).catch(() => {});
+  const bootWarmTimer = setTimeout(() => {
+    try {
+      const roots = resolveAllAppDataDirs(appDataDir);
+      const convs = listConversations(roots);
+      if (convs.length) {
+        getConversationGraph(convs, { appDataRoots: roots });
+      }
+    } catch {
+      /* non-fatal startup prewarm */
+    }
+  }, 40);
+  bootWarmTimer.unref?.();
 }
 
 function isEntrypoint() {

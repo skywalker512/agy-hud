@@ -20,6 +20,7 @@ import {
   type PulseStatusReason,
 } from '../pulse-core.ts';
 import { resolveModelFamily } from '../quota-solver.ts';
+import { isHeavyMediaPayload, type MediaPayloadSummary } from '../media-payload.ts';
 
 const LOCAL_BASELINE_DAYS = 7;
 
@@ -27,7 +28,8 @@ export type TtftVerdictKind =
   | 'normal'
   | 'upstream_degraded'
   | 'cache_miss'
-  | 'large_context';
+  | 'large_context'
+  | 'heavy_media';
 
 export interface GeminiModelGlobalPulse {
   family: string;
@@ -549,12 +551,14 @@ export function evaluateTtftAttribution({
   localBaseline,
   activeIncidents,
   inFlightCount = 0,
+  mediaPayload = null,
 }: {
   latest: any;
   globalModel: GeminiModelGlobalPulse | null;
   localBaseline: GeminiLocalBaseline | null;
   activeIncidents: GcpActiveIncident[];
   inFlightCount?: number;
+  mediaPayload?: MediaPayloadSummary | null;
 }): TtftAttribution | null {
   if (!latest || typeof latest.ttftSec !== 'number' || !Number.isFinite(latest.ttftSec) || latest.ttftSec < 0) {
     return null;
@@ -633,6 +637,8 @@ export function evaluateTtftAttribution({
 
     if (upstreamConfirmedDegraded) {
       verdict = 'upstream_degraded';
+    } else if (isHeavyMediaPayload(mediaPayload) && ttft >= 12) {
+      verdict = 'heavy_media';
     } else if (isColdPrefill) {
       verdict = 'cache_miss';
     } else if (withinElevatedGlobalBand && !isLargeContext) {

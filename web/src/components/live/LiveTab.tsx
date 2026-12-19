@@ -173,7 +173,7 @@ export function LiveTab({
       />
 
       {/* Single-slot unified Flight Advisory bar (0px when calm; max 1 item; never stacks) */}
-      <FlightAdvisorBar snap={snap} t={t} />
+      <FlightAdvisorBar snap={snap} t={t} onJumpConversation={onJumpConversation} />
 
       {/* Sentinel right below HeroSpeedCards for smart scroll-aware PulseBar */}
       <div ref={heroSentinelRef} className="h-0 -my-[5px] pointer-events-none" aria-hidden="true" />

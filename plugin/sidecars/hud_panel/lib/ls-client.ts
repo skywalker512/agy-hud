@@ -1153,7 +1153,7 @@ export async function probeAccountSwitchIfNeeded(opts: {
 export async function getUserStatusCached(
   waitIfCold = true,
   force = false,
-  opts: { probeAccountSwitch?: boolean; probeCooldownMs?: number; rpcFn?: typeof postLsRpc } = {},
+  opts: { probeAccountSwitch?: boolean; probeCooldownMs?: number; coldWaitMs?: number; rpcFn?: typeof postLsRpc } = {},
 ) {
   const rpcFn = opts.rpcFn || postLsRpc;
   const now = Date.now();
@@ -1189,10 +1189,13 @@ export async function getUserStatusCached(
     quotaCache.inFlight = myPromise;
   }
   if (force || waitIfCold || !quotaCache.fetchedAtMs) {
-    await Promise.race([
-      quotaCache.inFlight,
-      new Promise((r) => setTimeout(r, force ? 1900 : 800)),
-    ]);
+    const waitMs = force ? 1900 : (opts.coldWaitMs ?? 800);
+    if (waitMs > 0) {
+      await Promise.race([
+        quotaCache.inFlight,
+        new Promise((r) => setTimeout(r, waitMs)),
+      ]);
+    }
   }
   return quotaCache.data;
 }

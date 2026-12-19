@@ -14,6 +14,7 @@ import {
 interface FlightAdvisorBarProps {
   snap: StatsSnapshot | null;
   t: Translations;
+  onJumpConversation?: (convId: string) => void;
 }
 
 const DISMISS_PREFIX = 'agy-hud:adv-dismiss:';
@@ -137,7 +138,7 @@ function buildLiveColdCompactFallback(snap: StatsSnapshot, nowMs: number): HudAd
   };
 }
 
-export function FlightAdvisorBar({ snap, t }: FlightAdvisorBarProps) {
+export function FlightAdvisorBar({ snap, t, onJumpConversation }: FlightAdvisorBarProps) {
   const nowMs = useNowMs();
   const stopwatchMs = useStopwatchMs();
   const [dismissTick, setDismissTick] = useState(0);
@@ -264,12 +265,28 @@ export function FlightAdvisorBar({ snap, t }: FlightAdvisorBarProps) {
             className={`px-1.5 py-[2px] rounded border font-hud text-[9.5px] font-semibold leading-tight transition-colors cursor-pointer ${tone.btnCls}`}
             onClick={(e) => {
               e.stopPropagation();
-              void copyTextSafe(adv.action!.text).then((ok) => {
+              const copyAction = adv.action;
+              if (copyAction?.kind !== 'copy') return;
+              void copyTextSafe(copyAction.text).then((ok) => {
                 if (ok) setCopiedKey(key);
               });
             }}
           >
             {isCopied ? (isZh ? '已复制' : 'Copied') : isZh ? adv.action.labelZh : adv.action.labelEn}
+          </button>
+        )}
+        {adv.action?.kind === 'switch_conversation' && onJumpConversation && (
+          <button
+            type="button"
+            className={`px-1.5 py-[2px] rounded border font-hud text-[9.5px] font-semibold leading-tight transition-colors cursor-pointer ${tone.btnCls}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              const swAction = adv.action;
+              if (swAction?.kind !== 'switch_conversation') return;
+              onJumpConversation(swAction.conversationId);
+            }}
+          >
+            {isZh ? adv.action.labelZh : adv.action.labelEn}
           </button>
         )}
         <button

@@ -439,6 +439,37 @@ export interface ConversationItem {
   swarmState?: SwarmMemberState;
 }
 
+export interface MediaPayloadSummary {
+  totalFiles: number;
+  totalBytes: number;
+  videoCount: number;
+  videoBytes: number;
+  imageCount: number;
+  imageBytes: number;
+  audioCount: number;
+  audioBytes: number;
+  otherCount: number;
+  otherBytes: number;
+  afterCompactStepIdx: number;
+  severity: 'none' | 'warn' | 'bad';
+}
+
+export type ChildHealthAlertKind = 'media_timeout' | 'media_bloat' | 'api_timeout' | 'api_retry';
+
+export interface ChildHealthAlert {
+  kind: ChildHealthAlertKind;
+  severity: 'warn' | 'bad';
+  mediaBytes?: number;
+  videoCount?: number;
+  imageCount?: number;
+  totalMediaFiles?: number;
+  latestTtftSec?: number;
+  retryAttempts?: number;
+  errorSummary?: string;
+  errorCategory?: string | null;
+  lastErrorAtMs?: number;
+}
+
 export interface ChildSessionItem {
   id: string;
   kind: SessionKind;
@@ -456,6 +487,9 @@ export interface ChildSessionItem {
   unpricedCount: number;
   updatedMs: number;
   latestTsMs: number;
+  latestTtftSec?: number;
+  mediaPayload?: MediaPayloadSummary;
+  healthAlert?: ChildHealthAlert;
   isActive?: boolean;
   activeKind?: 'gen' | 'compact' | 'tool' | 'running' | '';
   quotaUsage?: SessionQuotaUsage | null;
@@ -1100,15 +1134,29 @@ export interface GeminiPulseSnapshot {
   error?: string;
 }
 
-export type AdvisoryKind = 'safety_retry' | 'api_retry' | 'quota_wall' | 'ttft_attribution' | 'cold_compact';
+export type AdvisoryKind =
+  | 'safety_retry'
+  | 'api_retry'
+  | 'media_bloat'
+  | 'child_alert'
+  | 'quota_wall'
+  | 'ttft_attribution'
+  | 'cold_compact';
 export type AdvisorySeverity = 'info' | 'warn' | 'bad';
 
-export interface AdvisoryAction {
-  kind: 'copy';
-  labelEn: string;
-  labelZh: string;
-  text: string;
-}
+export type AdvisoryAction =
+  | {
+      kind: 'copy';
+      labelEn: string;
+      labelZh: string;
+      text: string;
+    }
+  | {
+      kind: 'switch_conversation';
+      labelEn: string;
+      labelZh: string;
+      conversationId: string;
+    };
 
 export interface HudAdvisory {
   id: AdvisoryKind;
@@ -1218,6 +1266,7 @@ export interface StatsSnapshot {
   activeStep?: ActiveStep | null;
   activeRetry?: RetryContextInfo | null;
   latestTurnSafety?: LatestTurnSafetySummary | null;
+  mediaPayload?: MediaPayloadSummary | null;
   pendingCompact?: PendingCompact | null;
   compactions?: Compaction[];
   reverts?: RevertEvent[];

@@ -320,13 +320,15 @@ export async function buildInspectReport(
     accountQuota: fittedQuota,
     cacheTtl,
     headroomTurns: headroom ? headroom.turns : null,
+    sessionInfo: si,
   });
   const advisories = rawAdvisories.map((a) => ({
     id: a.id,
     severity: a.severity,
     title: a.titleEn,
     evidence: a.evidenceEn,
-    ...(a.action?.text ? { copyCommand: a.action.text } : {}),
+    ...(a.action?.kind === 'copy' ? { copyCommand: a.action.text } : {}),
+    ...(a.action?.kind === 'switch_conversation' ? { targetConversationId: a.action.conversationId } : {}),
   }));
 
   // Actionable 1-line diagnostic hints (unified advisories first, plus baseline notes)

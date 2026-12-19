@@ -246,6 +246,7 @@ export interface InspectTelemetryReport {
     title: string;
     evidence: string;
     copyCommand?: string;
+    targetConversationId?: string;
   }[];
   hints: string[];
 }

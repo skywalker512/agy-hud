@@ -168,6 +168,52 @@ interface MemberRowProps {
   onJumpConversation: (convId: string) => void;
 }
 
+function fmtChildBytes(bytes: number): string {
+  const mb = 1024 * 1024;
+  if (bytes >= 1024 * mb) return `${(bytes / (1024 * mb)).toFixed(2)} GB`;
+  if (bytes >= 100 * mb) return `${Math.round(bytes / mb)} MB`;
+  if (bytes >= mb) return `${(bytes / mb).toFixed(1).replace(/\.0$/, '')} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function formatChildAlertBadge(ha: NonNullable<ChildSessionItem['healthAlert']>, isZh: boolean): string {
+  const size = ha.mediaBytes ? fmtChildBytes(ha.mediaBytes) : '';
+  const ttft = ha.latestTtftSec && ha.latestTtftSec >= 10 ? `${Math.round(ha.latestTtftSec)}s` : '';
+  const att = ha.retryAttempts || 0;
+  if (ha.kind === 'media_timeout') {
+    return isZh
+      ? `${size} 媒体 · ${att > 1 ? `${att}× ` : ''}超时`
+      : `${size} media · ${att > 1 ? `${att}× ` : ''}timeout`;
+  }
+  if (ha.kind === 'media_bloat') {
+    const mediaTag = isZh ? `${size} 媒体` : `${size} media`;
+    return ttft ? `${mediaTag} · TTFT ${ttft}` : mediaTag;
+  }
+  if (ha.kind === 'api_timeout') {
+    return isZh ? `${att > 1 ? `${att}× ` : ''}流超时` : `${att > 1 ? `${att}× ` : ''}timeout`;
+  }
+  return isZh ? `${att}× 重试` : `${att}× retry`;
+}
+
+function formatChildAlertTip(ha: NonNullable<ChildSessionItem['healthAlert']>, isZh: boolean): string {
+  const bits: string[] = [];
+  if (ha.mediaBytes) {
+    const vid = ha.videoCount ? (isZh ? `${ha.videoCount} 视频` : `${ha.videoCount} videos`) : '';
+    bits.push(isZh ? `累计媒体 ${fmtChildBytes(ha.mediaBytes)}${vid ? `（${vid}）` : ''}` : `Media payload ${fmtChildBytes(ha.mediaBytes)}${vid ? ` (${vid})` : ''}`);
+  }
+  if (ha.latestTtftSec && ha.latestTtftSec >= 10) {
+    bits.push(isZh ? `最新首字 ${ha.latestTtftSec.toFixed(1)}s` : `Latest TTFT ${ha.latestTtftSec.toFixed(1)}s`);
+  }
+  if (ha.errorSummary) {
+    bits.push(
+      isZh
+        ? `报错：${ha.errorSummary}${ha.retryAttempts && ha.retryAttempts > 1 ? `（×${ha.retryAttempts}）` : ''}`
+        : `Error: ${ha.errorSummary}${ha.retryAttempts && ha.retryAttempts > 1 ? ` (×${ha.retryAttempts})` : ''}`,
+    );
+  }
+  return bits.join(' · ');
+}
+
 function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: MemberRowProps) {
   const m = c.swarm;
   const isRealConv = REAL_UUID_RE.test(c.id);
@@ -183,7 +229,14 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
   const qStr = c.quotaUsage ? formatSessionQuotaCompact(c.quotaUsage, true) : '';
   const actMs = memberActivityMs(c);
   const clockStr = actMs > 0 ? fmtClock(actMs) : '';
-  const tip = buildMemberTooltip(c, state, boardSeq, sw, t);
+  const isZh = t.lang === 'zh';
+  const alertInfo = c.healthAlert && !isKilled ? c.healthAlert : null;
+  const alertBadge = alertInfo ? formatChildAlertBadge(alertInfo, isZh) : '';
+  const alertTipLine = alertInfo ? formatChildAlertTip(alertInfo, isZh) : '';
+  const alertPillCls = alertInfo?.severity === 'bad'
+    ? 'text-hud-bad bg-tint-bad border border-hud-bad/30'
+    : 'text-hud-warn bg-tint-warn border border-hud-warn/30';
+  const tip = [alertTipLine, buildMemberTooltip(c, state, boardSeq, sw, t)].filter(Boolean).join('\n\n') || undefined;
 
   if (!m) {
     const isRunning = Boolean(c.isActive);
@@ -256,8 +309,13 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
           </span>
         </div>
         <div className="flex items-center justify-between gap-2 font-hud-mono text-[10px] text-hud-muted tabular-nums pl-[13px]">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <span className="truncate">{fullMeta}</span>
+            {alertBadge && (
+              <span className={`px-1 py-[0.5px] rounded font-hud-mono text-[9px] font-semibold shrink-0 whitespace-nowrap ${alertPillCls}`}>
+                {alertBadge}
+              </span>
+            )}
             {hasSideCold && (
               <span className="px-1 py-[0.5px] rounded font-hud-mono text-[9px] font-semibold text-hud-warn bg-tint-warn shrink-0 whitespace-nowrap">
                 {t.sideChildColdBadge(firstHitStr, coldCostStr)}
@@ -339,6 +397,11 @@ function SwarmMemberRow({ item: c, boardSeq, sw, t, onJumpConversation }: Member
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
           <span>{metricsText}</span>
           {qStr && <span className="text-hud-accent-ink font-semibold">{qStr}</span>}
+          {alertBadge && (
+            <span className={`px-1 py-[0.5px] rounded font-hud-mono text-[9px] font-semibold shrink-0 whitespace-nowrap ${alertPillCls}`}>
+              {alertBadge}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0 text-hud-faint">
           {m.lastPostSeq !== undefined && m.lastPostSeq > 0 && (
@@ -411,6 +474,18 @@ function SubagentsCardImpl({
       const bB = bucketRank(b);
       if (bA !== bB) return bA - bB;
 
+      // For non-Swarm linked children (subagents / side-questions), keep running children at the top,
+      // followed by alerted children, then most recently active.
+      if (!isSwarmCockpit) {
+        const runDiff = (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0);
+        if (runDiff !== 0) return runDiff;
+        const sevA = a.healthAlert?.severity === 'bad' ? 2 : a.healthAlert?.severity === 'warn' ? 1 : 0;
+        const sevB = b.healthAlert?.severity === 'bad' ? 2 : b.healthAlert?.severity === 'warn' ? 1 : 0;
+        if (sevA !== sevB) return sevB - sevA;
+        const actDiff = memberActivityMs(b) - memberActivityMs(a);
+        if (actDiff !== 0) return actDiff;
+      }
+
       const nameA = String(a.swarm?.rosterName || a.title || a.id).toLowerCase();
       const nameB = String(b.swarm?.rosterName || b.title || b.id).toLowerCase();
       const idxA = planOrder.has(nameA) ? planOrder.get(nameA)! : Number.MAX_SAFE_INTEGER;
@@ -421,7 +496,7 @@ function SubagentsCardImpl({
       if (cmp !== 0) return cmp;
       return a.id.localeCompare(b.id);
     });
-  }, [children, swarm?.threads]);
+  }, [children, swarm?.threads, isSwarmCockpit]);
 
   const canGroupByThread = Boolean(
     isSwarmCockpit && swarm && (swarm.threads?.length || 0) >= 2 && sortedChildren.length >= 3,

@@ -116,6 +116,14 @@ function computeSessionTreeMetrics(rootId: string, graph: any) {
 }
 
 const CHILD_SQLITE_ACTIVE_MAX_AGE_MS = 300_000;
+const CHILD_BG_TOOL_MAX_AGE_MS = 24 * 3600_000;
+
+function hasLiveBackgroundTool(sum: any, nowMs: number): boolean {
+  if (!sum?.hasActiveBgTool) return false;
+  const startMs = Number(sum.activeBgToolStartMs || 0);
+  if (startMs > 0 && nowMs - startMs >= CHILD_BG_TOOL_MAX_AGE_MS) return false;
+  return true;
+}
 
 function resolveChildActiveState(
   child: any,
@@ -125,6 +133,11 @@ function resolveChildActiveState(
 ): { isActive: boolean; activeKind: '' | 'gen' | 'compact' | 'tool' | 'running' } {
   const hasLsMap = Boolean(lsSummaries && typeof lsSummaries === 'object' && Object.keys(lsSummaries).length > 0);
   const lsSum = hasLsMap && child?.id && UUID_RE.test(child.id) ? lsSummaries![child.id] : null;
+  const bgToolLive = hasLiveBackgroundTool(sum, nowMs);
+
+  if (lsSum?.killed === true) {
+    return { isActive: false, activeKind: '' };
+  }
 
   if (child?.swarm) {
     const st = child.swarm.swarmState;
@@ -134,11 +147,17 @@ function resolveChildActiveState(
     if (lsSum) {
       const lsActive = isCascadeStatusActive(lsSum.status);
       if (lsActive) {
-        return { isActive: true, activeKind: sum?.activeStepKind || 'running' };
+        return { isActive: true, activeKind: sum?.activeStepKind || (bgToolLive ? 'tool' : 'running') };
+      }
+      if (bgToolLive) {
+        return { isActive: true, activeKind: 'tool' };
       }
       if (st === 'working') {
         return { isActive: false, activeKind: '' };
       }
+    }
+    if (bgToolLive) {
+      return { isActive: true, activeKind: 'tool' };
     }
     return st === 'working'
       ? { isActive: true, activeKind: sum?.activeStepKind || 'running' }
@@ -148,7 +167,12 @@ function resolveChildActiveState(
   if (hasLsMap) {
     if (lsSum) {
       if (isCascadeStatusActive(lsSum.status)) {
-        return { isActive: true, activeKind: sum?.activeStepKind || 'running' };
+        return { isActive: true, activeKind: sum?.activeStepKind || (bgToolLive ? 'tool' : 'running') };
+      }
+      // Subagent waiting on a background run_command/schedule reports CASCADE_RUN_STATUS_IDLE
+      // while its step_type=132 tool step remains RUNNING (status=2) until notification wakes it.
+      if (bgToolLive) {
+        return { isActive: true, activeKind: 'tool' };
       }
       return { isActive: false, activeKind: '' };
     }
@@ -158,6 +182,9 @@ function resolveChildActiveState(
     }
   }
 
+  if (bgToolLive) {
+    return { isActive: true, activeKind: 'tool' };
+  }
   const sqliteActive = Boolean(
     sum?.hasActiveStep
     && sum.activeStepStartMs > 0
@@ -194,7 +221,10 @@ export function buildSessionInfo(
               : s?.forkOrigin === 'fork'
                 ? 'fork'
                 : 'main'));
+  const lsSelfRole = String(lsSummaries?.[targetId]?.trajectoryMetadata?.subagentSpec?.role || '').trim();
   const title = graph.sqTitleOverrides.get(targetId)
+    || s?.subagentRole
+    || lsSelfRole
     || s?.title
     || (coordSwarm?.swarmTitle || workerLookup?.member.meta.taskTitle || '');
   const rawChildren = graph.childrenByParent.get(targetId) || [];
@@ -203,8 +233,13 @@ export function buildSessionInfo(
     const childSum = graph.byId.get(rest.id);
     const activeState = resolveChildActiveState(rest, childSum, lsSummaries, nowMs);
     if (activeState.isActive) activeChildCount += 1;
+    const lsChildRole = String(lsSummaries?.[rest.id]?.trajectoryMetadata?.subagentSpec?.role || '').trim();
+    const resolvedTitle = rest.kind === 'subagent' && !rest.swarm
+      ? (rest.subagentRole || lsChildRole || rest.title || '')
+      : (rest.title || lsChildRole || '');
     return {
       ...rest,
+      title: resolvedTitle,
       isActive: activeState.isActive,
       ...(activeState.activeKind ? { activeKind: activeState.activeKind } : {}),
     };
@@ -265,7 +300,13 @@ export function buildSessionInfo(
           }
         : null);
 
-  const activeSigById = new Map(childSessions.map((c) => [c.id, `${c.isActive ? '1' : '0'}:${c.activeKind || ''}`]));
+  const activeSigById = new Map(
+    childSessions.map((c) => {
+      const ha = c.healthAlert;
+      const alertSig = ha ? `${ha.kind}:${ha.severity}:${ha.mediaBytes || 0}:${ha.retryAttempts || 0}` : '';
+      return [c.id, `${c.isActive ? '1' : '0'}:${c.activeKind || ''}:${alertSig}`];
+    }),
+  );
   const descendantKeys = descendants.map((c) => `${c.id}:${c.key}:${activeSigById.get(c.id) || ''}`).join(',');
   return {
     id: targetId,

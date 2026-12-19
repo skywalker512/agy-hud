@@ -11,6 +11,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
 import {
   inferAppDataSource,
@@ -96,9 +97,44 @@ interface CachedConvTaxScan {
 
 const MAX_CACHE_ENTRIES = 120;
 const convTaxCache = new Map<string, CachedConvTaxScan>();
+const pendingBgTaxScans = new Map<string, { conv: { id: string; dbPath: string; key?: string; updatedMs?: number }; graphSummary?: any }>();
+const BG_TAX_DELAY_MS = 25;
+const BG_TAX_SLICE_BUDGET_MS = 10;
+const BG_TAX_MAX_PER_SLICE = 3;
+let bgTaxWarmScheduled = false;
+let bgTaxWarmSeq = 0;
+
+export function getContextTaxWarmSeq(): number {
+  return bgTaxWarmSeq;
+}
 
 export function clearContextTaxCache(): void {
   convTaxCache.clear();
+  pendingBgTaxScans.clear();
+}
+
+function scheduleBgTaxWarm(): void {
+  if (bgTaxWarmScheduled || pendingBgTaxScans.size === 0) return;
+  bgTaxWarmScheduled = true;
+  const step = setTimeout(() => {
+    bgTaxWarmScheduled = false;
+    const sliceStart = performance.now();
+    let processed = 0;
+    for (const [id, item] of pendingBgTaxScans) {
+      pendingBgTaxScans.delete(id);
+      scanConversationForContextTax(item.conv, item.graphSummary);
+      processed += 1;
+      if (processed >= BG_TAX_MAX_PER_SLICE || performance.now() - sliceStart >= BG_TAX_SLICE_BUDGET_MS) {
+        break;
+      }
+    }
+    if (pendingBgTaxScans.size === 0 && processed > 0) {
+      bgTaxWarmSeq += 1;
+    } else if (pendingBgTaxScans.size > 0) {
+      scheduleBgTaxWarm();
+    }
+  }, BG_TAX_DELAY_MS);
+  step.unref?.();
 }
 
 export function classifyToolGroup(toolName: string): string {
@@ -236,6 +272,7 @@ export interface BuildContextTaxInput {
   nowMs?: number;
   maxSessions?: number;
   windowDays?: number;
+  progressive?: boolean;
 }
 
 export function buildContextTaxAudit(input: BuildContextTaxInput): ContextTaxAudit {
@@ -293,10 +330,20 @@ export function buildContextTaxAudit(input: BuildContextTaxInput): ContextTaxAud
   const maxTokensByTool = new Map<string, number>();
 
   let sessionScan: CachedConvTaxScan | null = null;
+  let auditedSessionsCount = 0;
 
   for (const conv of picked) {
     const gSum = input.graph?.byId?.get(conv.id);
+    if (input.progressive && conv.id !== input.targetConvId) {
+      const key = conv.key || `${conv.dbPath}:${conv.updatedMs || 0}`;
+      const cached = convTaxCache.get(conv.id);
+      if (!cached || cached.key !== key) {
+        pendingBgTaxScans.set(conv.id, { conv, graphSummary: gSum });
+        continue;
+      }
+    }
     const scan = scanConversationForContextTax(conv, gSum);
+    auditedSessionsCount += 1;
     if (conv.id === input.targetConvId) {
       sessionScan = scan;
     }
@@ -313,6 +360,9 @@ export function buildContextTaxAudit(input: BuildContextTaxInput): ContextTaxAud
     for (const [toolName, cnt] of Object.entries(scan.toolCallCounts)) {
       recentCallsByTool.set(toolName, (recentCallsByTool.get(toolName) || 0) + cnt);
     }
+  }
+  if (pendingBgTaxScans.size > 0) {
+    scheduleBgTaxWarm();
   }
 
   const sessionCalls = Math.max(
@@ -453,7 +503,7 @@ export function buildContextTaxAudit(input: BuildContextTaxInput): ContextTaxAud
     available,
     generatedAtMs: nowMs,
     windowDays,
-    auditedSessions: picked.length,
+    auditedSessions: auditedSessionsCount,
     auditedSessionsWithSchema,
     conversationId: input.targetConvId,
     modelDisplay,
