@@ -2,6 +2,20 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.9.0 — Silent Background Auto-Update
+
+### Added
+
+- **Silent Background Auto-Update Engine (`lib/updater.ts`, `server.ts`, `test/updater.test.ts`)**:
+  - Adds `maybeRunSilentAutoUpdate`, persistent `update-prefs.json` (`autoUpdateEnabled: true` by default, safely skipped in `--link` dev symlink mode), and `AGY_HUD_AUTO_UPDATE=0|1` environment variable override.
+  - Schedules a delayed startup check (`12s` after boot, zero cold-start overhead) and hourly background ticks (gated by the existing 6-hour GitHub release cache) to verify, download, atomically swap, and gracefully restart/hot-reload on new releases.
+  - Enforces a 6-hour per-version failure cooldown (`lastAutoAttempt`) so transient network/lock errors never cause retry loops while immediately retrying if a newer version is published or when re-enabled.
+- **Auto-Update Toggle & Background Status in HUD (`AccountTab.tsx`, `useHudStore.ts`, `types/telemetry.ts`, `i18n/`, `demo-bridge.js`)**:
+  - Adds `POST /api/update-prefs` and a compact `Auto / 自动更新` toggle pill in **Quota → Plugin & Updates** (reflecting env-locked state when overridden).
+  - Surfaces silent background update progress, recent `Auto-updated silently: vX → vY` confirmation banners, and graceful cooldown error fallback with manual CLI commands, plus hourly status sync for long-lived HUD panes.
+
+---
+
 ## v1.8.0 — Effort-Switch Cache Attribution, Short-Range Global Calls Windows & Auto-Compaction Fallback Detection
 
 ### Added
