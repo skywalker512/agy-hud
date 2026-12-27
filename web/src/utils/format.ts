@@ -204,6 +204,7 @@ export function formatSessionQuotaTip(q: SessionQuotaUsage | null | undefined, t
 export function friendlyFamilyName(family: string): string {
   const f = String(family || '').toLowerCase();
   if (f === 'gemini-4-carbon') return 'Gemini 4 Carbon';
+  if (f === 'gemini-4-helium') return 'Gemini 4 Helium';
   if (f === 'gemini-4-neon') return 'Gemini 4 Neon';
   if (f === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
   if (f === 'gemini-4-argon') return 'Gemini 4 Argon';

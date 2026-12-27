@@ -15,6 +15,7 @@ export function shortArenaModelName(label: string): string {
     .replace(/^Gemini\s+/i, '')
     .replace(/^4\s+Hydrogen$/i, 'Hydro')
     .replace(/^4\s+Carbon$/i, 'Carbon')
+    .replace(/^4\s+Helium$/i, 'Helium')
     .replace(/^4\s+Neon$/i, 'Neon')
     .replace(/^4\s+Argon$/i, 'Argon');
 }
@@ -51,7 +52,7 @@ export function shortTierSuffix(probe: string): string {
   return '';
 }
 
-export function shortModelName(r: Invocation): string {
+export function shortModelName(r: { modelId?: string; modelDisplay?: string; model?: string }): string {
   const fullTag = formatModelTag(r.modelId, r.modelDisplay, r.model);
   const probe = `${r.modelDisplay || ''} ${fullTag} ${r.model || ''}`.toLowerCase();
   const tier = shortTierSuffix(fullTag || r.modelDisplay || '');
@@ -59,6 +60,7 @@ export function shortModelName(r: Invocation): string {
     if (probe.includes('carbon')) return 'Orch·Carbon';
     if (probe.includes('neon')) return 'Orch·Neon';
     if (probe.includes('argon')) return 'Orch·Argon';
+    if (probe.includes('helium')) return 'Orch·Helium';
     if (probe.includes('hydrogen')) return 'Orch·Hydro';
     return 'Orchestrator';
   }
@@ -66,6 +68,7 @@ export function shortModelName(r: Invocation): string {
   if (probe.includes('3.8-flash') || probe.includes('3.8 flash')) return `3.8 Flash${tier}`;
   if (probe.includes('carbon')) return `Carbon${tier}`;
   if (probe.includes('argon')) return `Argon${tier}`;
+  if (probe.includes('helium')) return `Helium${tier}`;
   if (probe.includes('hydrogen')) return `Hydrogen${tier}`;
   if (probe.includes('neon')) return `Neon${tier}`;
   if (probe.includes('opus')) return `Opus${tier}`;
@@ -82,7 +85,7 @@ export function preferredModelColor(r: Invocation): string {
   if (probe.includes('neon') || probe.includes('sonnet')) {
     return 'var(--seg-input)';
   }
-  if (probe.includes('orchestrator') || probe.includes('carbon') || probe.includes('argon') || probe.includes('opus')) {
+  if (probe.includes('orchestrator') || probe.includes('carbon') || probe.includes('argon') || probe.includes('helium') || probe.includes('opus')) {
     return 'var(--seg-think)';
   }
   return 'var(--seg-out)';

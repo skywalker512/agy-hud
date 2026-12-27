@@ -55,6 +55,11 @@ export interface ParsedApiErrorStep {
   httpStatus: number | null;
 }
 
+export interface ParsedExecutorMetadata {
+  plannerModelEnum: number | null;
+  executionModelEnum: number | null;
+}
+
 export function classifyApiError(rawError: string): {
   summary: string;
   category: RetryErrorCategory;
@@ -1203,4 +1208,35 @@ export function parseApiErrorStepPayload(payloadBuf: Uint8Array | null | undefin
     category: cls.category,
     httpStatus: cls.httpStatus,
   };
+}
+
+/**
+ * Parse a SQLite `executor_metadata.data` protobuf blob to extract the configured
+ * planner model enum (`f17.1.1`) and optional Plan/Execute execution model enum
+ * (`f17.1.60.1`, `PlanExecuteConfig.execution_model`).
+ */
+export function parseExecutorMetadata(raw: Uint8Array | null | undefined): ParsedExecutorMetadata | null {
+  if (!raw || !raw.length) return null;
+  const f17 = iterFields(raw).find((f): f is [number, 2, Uint8Array] => f[0] === 17 && f[1] === 2);
+  if (!f17) return null;
+  const f17_1 = iterFields(f17[2]).find((f): f is [number, 2, Uint8Array] => f[0] === 1 && f[1] === 2);
+  if (!f17_1) return null;
+
+  let plannerModelEnum: number | null = null;
+  let executionModelEnum: number | null = null;
+  for (const [fn, wt, val] of iterFields(f17_1[2])) {
+    if (fn === 1 && wt === 0) {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) plannerModelEnum = n;
+    } else if (fn === 60 && wt === 2) {
+      for (const [sf, sw, sv] of iterFields(val)) {
+        if (sf === 1 && sw === 0) {
+          const n = Number(sv);
+          if (Number.isFinite(n) && n > 0) executionModelEnum = n;
+        }
+      }
+    }
+  }
+  if (plannerModelEnum === null && executionModelEnum === null) return null;
+  return { plannerModelEnum, executionModelEnum };
 }

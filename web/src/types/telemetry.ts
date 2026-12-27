@@ -320,6 +320,19 @@ export interface CurrentModelInfo {
   statusName?: string;
 }
 
+export interface PlanExecuteModelRef {
+  modelEnum: number;
+  model: string;
+  modelId: string;
+  modelDisplay: string;
+}
+
+export interface PlanExecuteInfo {
+  planModel: PlanExecuteModelRef | null;
+  executionModel: PlanExecuteModelRef;
+  activePhase: 'plan' | 'execute';
+}
+
 export interface TelemetrySummary {
   count: number;
   inheritedCount?: number;
@@ -1269,6 +1282,7 @@ export interface StatsSnapshot {
   latest?: Invocation | null;
   latestSustained?: Invocation | null;
   currentModel?: CurrentModelInfo | null;
+  planExecute?: PlanExecuteInfo | null;
   summary?: TelemetrySummary;
   activeStep?: ActiveStep | null;
   activeRetry?: RetryContextInfo | null;

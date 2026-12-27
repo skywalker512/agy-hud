@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import {
   parseErrorStepPayload,
+  parseExecutorMetadata,
 } from '../lib/protobuf.ts';
+import { poolKeyForModel, resolveLimitFallback } from '../lib/pricing.ts';
+import { resolveModelFamily } from '../lib/quota-solver.ts';
 import { computeHeadroomFromInvocations } from '../lib/statusline/format.ts';
 import {
   classifyApiError,
@@ -468,6 +471,24 @@ test('resolveLsGeneratorModel resolves -high/-low tier suffixes and placeholder 
   const m537 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M537');
   assert.equal(m537.modelId, 'gemini-pro-orchestrator-neon');
   assert.equal(m537.modelDisplay, 'Orchestrator (Neon)');
+
+  const m556 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M556');
+  assert.equal(m556.modelId, 'gemini-4-helium');
+  assert.equal(m556.modelDisplay, 'Gemini Helium (High)');
+
+  const m530 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M530');
+  assert.equal(m530.modelId, 'gemini-4-hydrogen-tiered-high');
+  assert.equal(m530.modelDisplay, 'Gemini Hydrogen (High)');
+
+  const m669 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M669');
+  assert.equal(m669.modelId, 'gemini-flash-worker-agy');
+  assert.equal(m669.modelDisplay, 'Gemini 4 Hydrogen (Orchestrator)');
+
+  // Helium family, pool, and context limit fallback
+  assert.equal(resolveModelFamily('gemini-4-helium', 'Gemini Helium (High)', 'gemini-4-helium'), 'gemini-4-helium');
+  assert.equal(resolveModelFamily('gemini-helium-high', 'Gemini Helium (High)', 'gemini-helium-high'), 'gemini-4-helium');
+  assert.equal(poolKeyForModel('gemini-helium-high', 'Gemini Helium (High)', 'gemini-helium-high'), 'gemini');
+  assert.equal(resolveLimitFallback('gemini-helium-xhigh'), 512_000);
 
   // Unknown future placeholder never leaks raw MODEL_PLACEHOLDER_* when fallback exists
   const futurePlaceholder = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M999', {
@@ -1124,11 +1145,11 @@ test('readTelemetry tracks trailingPayloadBytes after latest planner step and co
 
     db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
       0,
-      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1535, cached: 450_000, newIn: 20_000, output: 1_000, reportedCtx: 490_000, ctxLimit: 512_000, extraKv: [['last_step_index', '0']] }),
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelDisplay: 'Gemini 4 Neon (XHigh)', modelEnum: 1535, cached: 450_000, newIn: 20_000, output: 1_000, reportedCtx: 490_000, ctxLimit: 512_000, extraKv: [['last_step_index', '0']] }),
     );
     db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
       1,
-      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelEnum: 1535, cached: 495_000, newIn: 14_000, output: 1_200, reportedCtx: 542_000, ctxLimit: 512_000, extraKv: [['last_step_index', '2']] }),
+      buildGenMetadataBlob({ modelId: 'gemini-4-neon', modelDisplay: 'Gemini 4 Neon (XHigh)', modelEnum: 1535, cached: 495_000, newIn: 14_000, output: 1_200, reportedCtx: 542_000, ctxLimit: 512_000, extraKv: [['last_step_index', '2']] }),
     );
     db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
       0, 14, 3, buildStepMetadata({ createdSec: t0 }), null,
@@ -1153,6 +1174,70 @@ test('readTelemetry tracks trailingPayloadBytes after latest planner step and co
     assert.ok(hr);
     assert.equal(hr.turns, 0);
     assert.equal(hr.medianDelta, 52_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseExecutorMetadata and readTelemetry extract custom Plan/Execute model pairs across phase transitions', () => {
+  const buildExecMetaBlob = (plannerEnum: number, execEnum: number | null) => {
+    const innerParts = [vField(1, plannerEnum)];
+    if (execEnum !== null) {
+      innerParts.push(bField(60, vField(1, execEnum)));
+    }
+    return bField(17, bField(1, Buffer.concat(innerParts)));
+  };
+
+  const parsedPlan = parseExecutorMetadata(buildExecMetaBlob(1427, 1535));
+  assert.deepEqual(parsedPlan, { plannerModelEnum: 1427, executionModelEnum: 1535 });
+  const parsedSingle = parseExecutorMetadata(buildExecMetaBlob(1667, null));
+  assert.deepEqual(parsedSingle, { plannerModelEnum: 1667, executionModelEnum: null });
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-hud-plan-exec-'));
+  try {
+    const dbPath = join(dir, '11111111-2222-3333-4444-555555555555.db');
+    const db = createSchema(dbPath);
+    db.exec('CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+
+    // 1. Planning phase (Carbon High planning -> Neon XHigh execution)
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      buildGenMetadataBlob({
+        modelEnum: 1427,
+        modelId: 'gemini-4-carbon',
+        modelDisplay: 'Gemini Carbon (High)',
+        newIn: 10_000,
+        cached: 0,
+        output: 500,
+        ttftSec: 2.0,
+        genSec: 4.0,
+      }),
+    );
+    db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(0, buildExecMetaBlob(1427, 1535));
+
+    const telPlan = readTelemetry(dbPath);
+    assert.ok(telPlan.planExecute);
+    assert.equal(telPlan.planExecute.activePhase, 'plan');
+    assert.equal(telPlan.planExecute.planModel?.modelEnum, 1427);
+    assert.equal(telPlan.planExecute.planModel?.modelDisplay, 'Gemini Carbon (High)');
+    assert.equal(telPlan.planExecute.executionModel.modelEnum, 1535);
+    assert.equal(telPlan.planExecute.executionModel.modelId, 'gemini-4-neon');
+    assert.equal(telPlan.planExecute.executionModel.modelDisplay, 'Gemini 4 Neon (XHigh)');
+
+    // 2. Execution phase (plannerModelEnum becomes 1535, still recovers planModel=1427 from history)
+    db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(1, buildExecMetaBlob(1535, 1535));
+    const telExec = readTelemetry(dbPath);
+    assert.ok(telExec.planExecute);
+    assert.equal(telExec.planExecute.activePhase, 'execute');
+    assert.equal(telExec.planExecute.planModel?.modelEnum, 1427);
+    assert.equal(telExec.planExecute.executionModel.modelEnum, 1535);
+
+    // 3. Switched back to single-model mode (no f17.1.60) -> planExecute clears to null
+    db.prepare('INSERT INTO executor_metadata (idx, data) VALUES (?, ?)').run(2, buildExecMetaBlob(1532, null));
+    const telSingle = readTelemetry(dbPath);
+    assert.equal(telSingle.planExecute, null);
+
+    db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

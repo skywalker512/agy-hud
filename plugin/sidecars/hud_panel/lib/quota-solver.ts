@@ -125,6 +125,7 @@ export function resolveModelFamily(modelId, modelDisplay, model) {
   if (probe.includes('claude') && probe.includes('opus')) return 'claude-opus-5-5';
   if (probe.includes('claude') && probe.includes('sonnet')) return 'claude-sonnet-5-5';
   if (probe.includes('argon')) return 'gemini-4-argon';
+  if (probe.includes('helium')) return 'gemini-4-helium';
   if (probe.includes('hydrogen')) return 'gemini-4-hydrogen';
   if (probe.includes('neon')) return 'gemini-4-neon';
   if (probe.includes('carbon') || probe.includes('orchestrator')) return 'gemini-4-carbon';

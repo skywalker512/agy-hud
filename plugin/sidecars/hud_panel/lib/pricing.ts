@@ -99,6 +99,7 @@ export function poolKeyForModel(modelId, modelDisplay, model) {
     || s.includes('neon')
     || s.includes('carbon')
     || s.includes('argon')
+    || s.includes('helium')
     || s.includes('hydrogen')
     || s.includes('orchestrator')
   ) return 'gemini';
@@ -108,7 +109,7 @@ export function poolKeyForModel(modelId, modelDisplay, model) {
 export function poolKeyForGroupLabel(label) {
   const s = String(label || '').toLowerCase();
   if (s.includes('claude') || s.includes('gpt')) return 'claude_gpt';
-  if (s.includes('gemini') || s.includes('argon') || s.includes('neon') || s.includes('carbon') || s.includes('hydrogen')) {
+  if (s.includes('gemini') || s.includes('argon') || s.includes('helium') || s.includes('neon') || s.includes('carbon') || s.includes('hydrogen')) {
     return 'gemini';
   }
   return 'other';

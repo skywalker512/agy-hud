@@ -55,7 +55,7 @@ function modelDotClass(model: string): string {
   const m = model.toLowerCase();
   if (m.includes('flash') || m.includes('hydrogen')) return 'bg-seg-cache';
   if (m.includes('neon') || m.includes('sonnet')) return 'bg-seg-input';
-  if (m.includes('carbon') || m.includes('argon') || m.includes('opus') || m.includes('orchestrator')) {
+  if (m.includes('carbon') || m.includes('argon') || m.includes('helium') || m.includes('opus') || m.includes('orchestrator')) {
     return 'bg-seg-think';
   }
   return 'bg-seg-out';

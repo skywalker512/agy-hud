@@ -2,6 +2,7 @@ import type { Translations } from '../../i18n';
 import { getSwarmStrings } from '../../i18n/swarm';
 import type { Lang, StatsSnapshot } from '../../types/telemetry';
 import { formatModelTag, kindBadgeClass, kindBadgeText } from '../../utils/format';
+import { shortModelName } from '../calls/trend/modelLabels';
 
 interface ModelBarProps {
   snap: StatsSnapshot | null;
@@ -40,6 +41,7 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
   const s = snap.summary;
   const metaText = t.sessionMeta(s?.userTurns || 0, s?.totalSteps || 0, s?.count || 0);
   const cm = snap.currentModel;
+  const planExecute = snap.planExecute || null;
   const info = snap.sessionInfo;
   const children = info?.childSessions || [];
   const kind = info?.kind || 'main';
@@ -200,10 +202,33 @@ export function ModelBar({ snap, lang = 'en', t, onInspectChildren }: ModelBarPr
     );
   }
 
+  const renderPlanExecutePill = () => {
+    if (!planExecute?.executionModel) return null;
+    const execDisp = planExecute.executionModel.modelDisplay || planExecute.executionModel.model;
+    const planDisp = planExecute.planModel?.modelDisplay || planExecute.planModel?.model || '';
+    const execShort = shortModelName(planExecute.executionModel);
+    const planShort = planExecute.planModel ? shortModelName(planExecute.planModel) : '';
+    const isExecPhase = planExecute.activePhase === 'execute';
+    const label = isExecPhase
+      ? (planShort ? t.planExecBadgePlan(planShort) : '')
+      : (execShort ? t.planExecBadgeExec(execShort) : '');
+    if (!label) return null;
+    const tip = t.planExecTip(planExecute.activePhase, planDisp, execDisp);
+    return (
+      <span
+        data-tip={tip}
+        className="inline-flex items-center px-1.5 py-[1.5px] rounded-[6px] border border-hud-line bg-hud-surface-2 font-hud-mono text-[9.5px] text-hud-muted whitespace-nowrap shrink-0 max-w-full truncate"
+      >
+        {label}
+      </span>
+    );
+  };
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         {renderModelPill()}
+        {renderPlanExecutePill()}
         {!isChildSession && (showFoldedSwarm || showFoldedLinked || kind !== 'main') && (
           <span className={`rel-kind-pill ${kindBadgeClass(kind)}`}>
             {kindBadgeText(kind, t)}

@@ -102,6 +102,10 @@ export const en: Translations = {
         : `Safety retry #${attempt} · ${m}`,
   modelCompact: (m) => `Compacting · ${m}`,
   modelTool: (m, tool) => (tool ? `${m} · ${tool}` : `${m} · tool`),
+  planExecBadgeExec: (m) => `Exec → ${m}`,
+  planExecBadgePlan: (m) => `Plan: ${m}`,
+  planExecTip: (phase, planName, execName) =>
+    `Plan / Execute model pair (${phase === 'execute' ? 'Executing now' : 'Planning now'})\nPlan: ${planName || '—'}\nExecute: ${execName}`,
   chartMeta: (n) => `${n} calls`,
   genSubSust: (sust, ms, tok) => `LAST STR ${sust} · BUF ${ms}ms (${tok} tok)`,
   genSubBuf: (ms, tok) => `BUF ${ms}ms · OUT ${tok} tok`,

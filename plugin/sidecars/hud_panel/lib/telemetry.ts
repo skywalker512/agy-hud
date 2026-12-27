@@ -28,6 +28,7 @@ import {
   parseCompactPayload,
   parseContextBreakdown,
   parseErrorStepPayload,
+  parseExecutorMetadata,
   parseGenRow,
   parseParentReference,
   parsePlannerPayload,
@@ -37,9 +38,23 @@ import {
   type ForkOrigin,
   type ParentReference,
   type ParsedApiErrorStep,
+  type ParsedExecutorMetadata,
   type RetryErrorCategory,
   type StepErrorKind,
 } from './protobuf.ts';
+
+export interface PlanExecuteModelRef {
+  modelEnum: number;
+  model: string;
+  modelId: string;
+  modelDisplay: string;
+}
+
+export interface PlanExecuteInfo {
+  planModel: PlanExecuteModelRef | null;
+  executionModel: PlanExecuteModelRef;
+  activePhase: 'plan' | 'execute';
+}
 
 export interface RetryContextInfo {
   kind: StepErrorKind;
@@ -1139,7 +1154,7 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       }
 
       // 6. Gemini ~2,048-token implicit cache tail floor (delta ≈ -2049 on short follow-ups)
-      const isGemini = /gemini|neon|hydrogen|carbon|argon|flash/i.test(`${inv.modelId} ${inv.modelDisplay} ${inv.model}`);
+      const isGemini = /gemini|neon|helium|hydrogen|carbon|argon|flash/i.test(`${inv.modelId} ${inv.modelDisplay} ${inv.model}`);
       const deltaFromPrev = inv.cachedInput - prevTotal;
       const promptGrowth = inv.totalPromptTokens - prevTotal;
       if (
@@ -1334,11 +1349,68 @@ export function readTelemetry(dbPath: string, conversations: any[] = [], fallbac
       lastCompactStepIdx,
     );
 
+    let planExecute: PlanExecuteInfo | null = null;
+    try {
+      const emRows: any[] = db.prepare('SELECT idx, data FROM executor_metadata ORDER BY idx ASC').all();
+      const parsedEm: ParsedExecutorMetadata[] = [];
+      for (const em of emRows) {
+        if (!em?.data) continue;
+        const parsed = parseExecutorMetadata(em.data);
+        if (parsed) parsedEm.push(parsed);
+      }
+      if (parsedEm.length > 0) {
+        const latestEm = parsedEm[parsedEm.length - 1];
+        if (latestEm.executionModelEnum !== null) {
+          const execEnum = latestEm.executionModelEnum;
+          let planEnum: number | null =
+            latestEm.plannerModelEnum !== null && latestEm.plannerModelEnum !== execEnum
+              ? latestEm.plannerModelEnum
+              : null;
+          if (planEnum === null) {
+            for (let i = parsedEm.length - 2; i >= 0; i--) {
+              const prev = parsedEm[i];
+              if (prev.executionModelEnum !== execEnum) break;
+              if (prev.plannerModelEnum !== null && prev.plannerModelEnum !== execEnum) {
+                planEnum = prev.plannerModelEnum;
+                break;
+              }
+            }
+          }
+          const execResolved = resolveEnumModel(execEnum, localEnumMap, conversations);
+          const planResolved = planEnum !== null
+            ? resolveEnumModel(planEnum, localEnumMap, conversations)
+            : null;
+          const activeEnum = activeStep?.modelEnum ?? latestEm.plannerModelEnum ?? latest?.modelEnum ?? null;
+          const activePhase: 'plan' | 'execute' = activeEnum === execEnum ? 'execute' : 'plan';
+          if (execResolved) {
+            planExecute = {
+              planModel: planEnum !== null && planResolved
+                ? {
+                    modelEnum: planEnum,
+                    model: planResolved.model,
+                    modelId: planResolved.modelId,
+                    modelDisplay: planResolved.modelDisplay,
+                  }
+                : null,
+              executionModel: {
+                modelEnum: execEnum,
+                model: execResolved.model,
+                modelId: execResolved.modelId,
+                modelDisplay: execResolved.modelDisplay,
+              },
+              activePhase,
+            };
+          }
+        }
+      }
+    } catch { /* executor_metadata table missing */ }
+
     return {
       invocations,
       latest,
       latestSustained,
       currentModel,
+      planExecute,
       summary: {
         count: summaryInvocations.length,
         inheritedCount,
@@ -1477,6 +1549,7 @@ export function createEmptyTelemetry() {
     latest: null,
     latestSustained: null,
     currentModel: null,
+    planExecute: null,
     summary: {
       count: 0,
       inheritedCount: 0,

@@ -102,6 +102,10 @@ export const zh: Translations = {
         : `安全拦截重试 #${attempt} · ${m}`,
   modelCompact: (m) => `压缩中 · ${m}`,
   modelTool: (m, tool) => (tool ? `${m} · ${tool}` : `${m} · 工具中`),
+  planExecBadgeExec: (m) => `执行 → ${m}`,
+  planExecBadgePlan: (m) => `规划: ${m}`,
+  planExecTip: (phase, planName, execName) =>
+    `Plan / Execute 双模型配对（当前：${phase === 'execute' ? '执行阶段' : '规划阶段'}）\n规划模型: ${planName || '—'}\n执行模型: ${execName}`,
   chartMeta: (n) => `${n} 次调用`,
   genSubSust: (sust, ms, tok) => `上次流式 ${sust} · 本次单包 ${ms}ms (${tok} tok)`,
   genSubBuf: (ms, tok) => `单包缓冲 ${ms}ms · 输出 ${tok} tok`,

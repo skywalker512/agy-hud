@@ -79,6 +79,9 @@ export interface Translations {
   modelSafetyRetry: (m: string, rem: number | null, attempt: number) => string;
   modelCompact: (m: string) => string;
   modelTool: (m: string, tool: string) => string;
+  planExecBadgeExec: (m: string) => string;
+  planExecBadgePlan: (m: string) => string;
+  planExecTip: (phase: 'plan' | 'execute', planName: string, execName: string) => string;
   chartMeta: (n: number) => string;
   genSubSust: (sust: string, ms: string, tok: number) => string;
   genSubBuf: (ms: string, tok: string) => string;
