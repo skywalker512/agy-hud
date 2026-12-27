@@ -2,6 +2,22 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.9.2 — Plan/Execute Model Pair Badge & Helium / M669 Model Mappings
+
+### Added
+
+- **Plan / Execute Model Pair Detection & Badge (`lib/protobuf.ts`, `lib/telemetry.ts`, `ModelBar.tsx`)**:
+  - Parses `executor_metadata` (`PlanExecuteConfig.execution_model` at `f17.1.60.1`) to extract custom Plan/Execute model pairs (`planModel`, `executionModel`, `activePhase`), recovering the planning model across execute-phase transitions and clearing automatically when returning to single-model mode.
+  - Displays a compact pairing badge next to the active model pill in `ModelBar` (`Exec → …` during planning, `Plan: …` during execution) with full bilingual hover details.
+
+### Fixed & Improved
+
+- **New Model Placeholders & Gemini Helium Support (`lib/constants.ts`, `lib/pricing.ts`, `lib/quota-solver.ts`, `lib/advisories.ts`, `modelLabels.ts`, `LiveTab.tsx`, `format.ts`)**:
+  - Added missing placeholder and enum mappings for `MODEL_PLACEHOLDER_M669` (`gemini-flash-worker-agy`), `MODEL_PLACEHOLDER_M556` / `1556` (`gemini-4-helium`), `MODEL_PLACEHOLDER_M530` / `1530` (`gemini-4-hydrogen-tiered-high`), and `MODEL_PLACEHOLDER_M525..M528`.
+  - Normalized `gemini-helium` / `gemini-4-helium` into the `gemini-4-helium` family, `gemini` quota pool, 512k context limit fallback, and trend/mix UI labels and colors.
+
+---
+
 ## v1.9.1 — Fix Auto-Update Toggle Persistence
 
 ### Fixed
