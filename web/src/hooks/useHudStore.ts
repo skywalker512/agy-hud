@@ -25,6 +25,7 @@ import type {
   UpdateApplyResponse,
   UpdateStatusResponse,
 } from '../types/telemetry';
+import { readSavedChartMetric, saveChartMetric } from '../utils/metricPrefs';
 
 const POLL_ACTIVE_MS = 500;
 const POLL_PENDING_MS = 750;
@@ -225,9 +226,7 @@ export function useHudStore(): HudStore {
     }
     return readStorage('agy_hud_tab', ['live', 'calls', 'quota', 'pulse'] as const, 'live');
   });
-  const [metric, setMetricState] = useState<ChartMetric>(() =>
-    readStorage('agy_hud_metric', ['tps', 'ttft', 'out', 'cache', 'ctx', 'quota'] as const, 'tps'),
-  );
+  const [metric, setMetricState] = useState<ChartMetric>(() => readSavedChartMetric());
   const [mode, setMode] = useState<ConvMode>('auto');
   const [selectedConv, setSelectedConv] = useState<string>('');
   const [snap, setSnap] = useState<StatsSnapshot | null>(() => readCachedSnap());
@@ -726,11 +725,7 @@ export function useHudStore(): HudStore {
 
   const setMetric = useCallback((m: ChartMetric) => {
     setMetricState(m);
-    try {
-      localStorage.setItem('agy_hud_metric', m);
-    } catch {
-      /* ignore */
-    }
+    saveChartMetric(m);
   }, []);
 
   const selectConversationOption = useCallback(

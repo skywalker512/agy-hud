@@ -1,6 +1,6 @@
 export type Lang = 'en' | 'zh';
 export type HudTab = 'live' | 'calls' | 'quota' | 'pulse';
-export type ChartMetric = 'tps' | 'ttft' | 'out' | 'cache' | 'ctx' | 'quota';
+export type ChartMetric = 'ttft' | 'tps' | 'out' | 'cache' | 'ctx' | 'quota';
 export type ConvMode = 'auto' | 'latest' | 'custom';
 export type SessionKind = 'main' | 'side_question' | 'subagent' | 'fork' | 'promoted';
 export type ForkOrigin = 'side_question' | 'fork' | 'promoted_side';

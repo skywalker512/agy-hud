@@ -953,6 +953,25 @@ async function startServer() {
       triggerSilentAutoUpdate(false);
     }, AUTO_UPDATE_POLL_INTERVAL_MS);
     autoUpdateInterval.unref?.();
+
+    // Orphan-sidecar watchdog: exit cleanly if the parent Antigravity host disappears
+    // (e.g. after ShipIt upgrade or unclean exit), preventing leaked PPID=1 sidecars.
+    if (process.platform !== 'win32' && process.ppid > 1) {
+      const initialPpid = process.ppid;
+      const orphanGuardTimer = setInterval(() => {
+        if (process.ppid === 1 || process.ppid !== initialPpid) {
+          process.exit(0);
+        }
+        try {
+          process.kill(initialPpid, 0);
+        } catch (err: any) {
+          if (err?.code === 'ESRCH') {
+            process.exit(0);
+          }
+        }
+      }, 10_000);
+      orphanGuardTimer.unref?.();
+    }
   }
 }
 
