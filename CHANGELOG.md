@@ -2,6 +2,18 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.9.3 — Default Calls Trend to TTFT & Orphan Sidecar Watchdog
+
+### Fixed & Improved
+
+- **Default Calls Trend Metric to TTFT (`web/src/utils/metricPrefs.ts`, `useHudStore.ts`, `test/metric-prefs.test.ts`)**:
+  - Changes the default chart metric on open from token speed (`tps`) to first-token latency (`ttft` / 首字) across both **Calls → Session Trend** and **Calls → Global Calls**, aligning with **Gemini Pulse** and the left-first tab order.
+  - Migrates the persisted metric storage key to `agy_hud_metric_v2` so existing installations switch to TTFT cleanly after updating while continuing to remember explicit user selections.
+- **Orphan Sidecar Watchdog (`plugin/sidecars/hud_panel/server.ts`)**:
+  - Adds a lightweight 10-second parent-PID (`ppid`) watchdog on Unix platforms when running inside Antigravity (`ANTIGRAVITY_SIDECAR_WEB_PORT`), exiting cleanly if the parent host process disappears (e.g. after ShipIt upgrades or unclean host termination) to prevent leaked `PPID=1` sidecar processes.
+
+---
+
 ## v1.9.2 — Plan/Execute Model Pair Badge & Helium / M669 Model Mappings
 
 ### Added
