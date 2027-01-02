@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { KNOWN_MODEL_ENUMS } from '../lib/constants.ts';
 import {
   parseErrorStepPayload,
   parseExecutorMetadata,
@@ -476,6 +477,33 @@ test('resolveLsGeneratorModel resolves -high/-low tier suffixes and placeholder 
   assert.equal(m556.modelId, 'gemini-4-helium');
   assert.equal(m556.modelDisplay, 'Gemini Helium (High)');
 
+  const m557 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M557');
+  assert.equal(m557.modelId, 'gemini-4-helium');
+  assert.equal(m557.modelDisplay, 'Gemini Helium (Medium)');
+
+  const m558 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M558');
+  assert.equal(m558.modelId, 'gemini-4-helium');
+  assert.equal(m558.modelDisplay, 'Gemini Helium (Low)');
+
+  const m559 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M559');
+  assert.equal(m559.modelId, 'gemini-4-helium');
+  assert.equal(m559.modelDisplay, 'Gemini Helium (XHigh)');
+
+  const m562 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M562');
+  assert.equal(m562.modelId, 'gemini-helium-tiered-xhigh');
+  assert.equal(m562.modelDisplay, 'Gemini Helium (XHigh)');
+
+  const m198 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M198');
+  assert.equal(m198.modelId, 'gemini-3.5-flash-lite');
+  assert.equal(m198.modelDisplay, 'Gemini 3.5 Flash Lite');
+
+  assert.equal(KNOWN_MODEL_ENUMS.get(1198)?.modelId, 'gemini-3.5-flash-lite');
+  assert.equal(KNOWN_MODEL_ENUMS.get(1557)?.modelDisplay, 'Gemini Helium (Medium)');
+  assert.equal(KNOWN_MODEL_ENUMS.get(1558)?.modelDisplay, 'Gemini Helium (Low)');
+  assert.equal(KNOWN_MODEL_ENUMS.get(1559)?.modelDisplay, 'Gemini Helium (XHigh)');
+  assert.equal(KNOWN_MODEL_ENUMS.get(1562)?.modelId, 'gemini-helium-tiered-xhigh');
+  assert.equal(KNOWN_MODEL_ENUMS.get(1562)?.modelDisplay, 'Gemini Helium (XHigh)');
+
   const m530 = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M530');
   assert.equal(m530.modelId, 'gemini-4-hydrogen-tiered-high');
   assert.equal(m530.modelDisplay, 'Gemini Hydrogen (High)');
@@ -487,8 +515,11 @@ test('resolveLsGeneratorModel resolves -high/-low tier suffixes and placeholder 
   // Helium family, pool, and context limit fallback
   assert.equal(resolveModelFamily('gemini-4-helium', 'Gemini Helium (High)', 'gemini-4-helium'), 'gemini-4-helium');
   assert.equal(resolveModelFamily('gemini-helium-high', 'Gemini Helium (High)', 'gemini-helium-high'), 'gemini-4-helium');
+  assert.equal(resolveModelFamily('gemini-helium-tiered-xhigh', 'Gemini Helium (XHigh)', 'gemini-helium-tiered-xhigh'), 'gemini-4-helium');
   assert.equal(poolKeyForModel('gemini-helium-high', 'Gemini Helium (High)', 'gemini-helium-high'), 'gemini');
+  assert.equal(poolKeyForModel('gemini-helium-tiered-xhigh', 'Gemini Helium (XHigh)', 'gemini-helium-tiered-xhigh'), 'gemini');
   assert.equal(resolveLimitFallback('gemini-helium-xhigh'), 512_000);
+  assert.equal(resolveLimitFallback('gemini-helium-tiered-xhigh'), 512_000);
 
   // Unknown future placeholder never leaks raw MODEL_PLACEHOLDER_* when fallback exists
   const futurePlaceholder = resolveLsGeneratorModel('MODEL_PLACEHOLDER_M999', {
