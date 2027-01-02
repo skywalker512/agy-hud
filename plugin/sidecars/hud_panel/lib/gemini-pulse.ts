@@ -137,7 +137,7 @@ function readPluginVersion(): string {
   } catch {
     /* fallback below */
   }
-  return '1.9.3';
+  return '1.9.4';
 }
 
 const PLUGIN_VERSION = readPluginVersion();

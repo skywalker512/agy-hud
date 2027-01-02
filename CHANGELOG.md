@@ -2,6 +2,16 @@
 
 All notable changes to **AGY-HUD** are documented in this file.
 
+## v1.9.4 — Complete Helium & Flash Lite Placeholder / Enum Mappings
+
+### Fixed & Improved
+
+- **Complete Gemini Helium & Flash Lite Mappings (`plugin/sidecars/hud_panel/lib/constants.ts`, `test/telemetry.test.ts`)**:
+  - Adds missing Language Server placeholder and SQLite `modelEnum` mappings for the remaining Gemini Helium effort tiers: `MODEL_PLACEHOLDER_M557` / `1557` (Medium), `MODEL_PLACEHOLDER_M558` / `1558` (Low), `MODEL_PLACEHOLDER_M559` / `1559` (XHigh), and `MODEL_PLACEHOLDER_M562` / `1562` (`gemini-helium-tiered-xhigh`, routed by the `"pro"` tier alias).
+  - Adds `MODEL_PLACEHOLDER_M198` / `1198` (`gemini-3.5-flash-lite` / `Gemini 3.5 Flash Lite`) so offline enum-only fallback paths (compaction estimates, Plan/Execute badges, and cold-start snapshots) resolve cleanly without raw `Model #...` fallbacks.
+
+---
+
 ## v1.9.3 — Default Calls Trend to TTFT & Orphan Sidecar Watchdog
 
 ### Fixed & Improved

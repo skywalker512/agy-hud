@@ -259,7 +259,7 @@ export function TopBar({
   const showUpdatePill = Boolean(
     updateStatus?.updateAvailable && !updateStatus.isLinked && updateStatus.latestVersion,
   );
-  const installedVersion = updateStatus?.currentVersion || '1.9.3';
+  const installedVersion = updateStatus?.currentVersion || '1.9.4';
 
   return (
     <header className="flex flex-col gap-1.5 min-w-0">
